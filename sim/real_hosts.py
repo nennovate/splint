@@ -100,9 +100,9 @@ def is_key(text: str) -> bool:
 
 def content_in(logs: bytes, secrets: set[str]) -> list[str]:
     """Each secret found in the logs, or anything else read back, whole or any run of it long enough
-    not to be chance."""
+    not to be chance. A key a failed one-shot never printed is empty, which every log would hold."""
     found = []
-    for secret in secrets:
+    for secret in filter(None, secrets):
         raw = secret.encode()
         windows = {raw[start : start + SECRET_WINDOW] for start in range(max(1, len(raw) - SECRET_WINDOW + 1))}
         if any(window in logs for window in windows):
