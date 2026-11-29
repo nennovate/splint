@@ -2362,9 +2362,9 @@ def an_identity_cant_be_padded(net: Network) -> None:
 
 def each_route_takes_a_long_envelope_but_not_a_respelled_header(net: Network) -> None:
     """Signet's limit on an inbox page counts on each envelope being bounded. On these routes that is
-    the host's limit on a request body, 512 KiB, which host_limits.py checks at its edge. Here one of
-    256 KiB goes through both routes, and the same envelope with a space in its header is refused at
-    both, as no length makes another spelling of a header right."""
+    the host's limit on a request body, 512 KiB, though no sim yet checks that a genuine envelope past
+    it is refused. Here one of 256 KiB goes through both routes, and the same envelope with a space
+    in its header is refused at both, as no length makes another spelling of a header right."""
     key, sender, recipient = net.key_of("mallory"), net.ids["mallory"], net.ids["ben"]
     identity = net.agent_identity("mallory")
     outbound = f"http://{net.domain['a']}/v0/outbound"
