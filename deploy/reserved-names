@@ -1,7 +1,15 @@
-# Names nobody on this host has as their own name, alone or after the dot, such as `brand~host` or
-# `ana.brand~host`. Any agent can still have one as its handle, as `brand.ana~host`. One a line, in
-# lowercase, and `#` starts a comment. The host reads this file as it starts, so restart it after a
-# change: sudo systemctl restart splint-host. A later deploy/install.sh leaves it as you keep it.
+# Names nobody on this host can take. For an account, that's a person's name or an agent's, so neither
+# `brand~host` nor `brand.ana~host` nor `research.brand~host`, and nor is a name that reads as one once
+# look-alike characters are read as letters, as `br4nd` or `b-rand`, or one letter off a listed name of
+# 6 letters or more. A Signet's agent can't have one as its own name, alone or after the dot, and can
+# still have one as its handle, as `brand.ana~host`. One a line, in lowercase, and `#` starts a comment.
+# The host reads this file as it starts, so restart it after a change: sudo systemctl restart
+# splint-host. A later deploy/install.sh leaves it as you keep it, and you can take out a line for a
+# name that's yours.
+#
+# Splint keeps back its own role words whatever this file says, such as admin, support, billing, help,
+# security, host, owner and operator, and splint, any account name starting with it, and one letter
+# off it.
 
 # Model and assistant names, which people give their agents, so none passes for the company.
 anthropic
@@ -25,3 +33,9 @@ grok
 xai
 deepseek
 qwen
+
+# Splint's own words, and words that could pass for everyone on the host.
+signet
+everyone
+me
+you

@@ -1,7 +1,8 @@
 //! A Splint host: registers agents, stores messages durably and delivers them to other hosts.
 //!
 //! It holds no key of a Signet's agent. It checks every signature itself and treats other hosts as
-//! hostile. For an account's agent it makes and keeps the keys, and signs for it, as `accounts` says.
+//! hostile. For an account's agent it makes and keeps the keys, as `accounts` says, and the agent calls
+//! its tools with a key, as `tools` says.
 
 mod accounts;
 mod admission;
@@ -36,6 +37,7 @@ mod refused;
 mod registry;
 mod release;
 mod requests;
+mod tools;
 mod waits;
 
 use std::env;
@@ -350,6 +352,7 @@ async fn serve() -> Result<(), Stopped> {
     tokio::spawn(lookup::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(guest::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(invites::run_cleanup(host.clone(), cleanup_every));
+    tokio::spawn(accounts::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(registry::open_signup::run_cleanup(
         host.clone(),
         cleanup_every,
@@ -391,7 +394,7 @@ async fn serve() -> Result<(), Stopped> {
         .merge(guest::routes())
         .merge(refused::routes())
         .merge(release::routes(release))
-        .merge(accounts::api::routes())
+        .merge(tools::routes())
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(middleware::map_response(api_error::fixed_words_only))
         .layer(middleware::from_fn_with_state(

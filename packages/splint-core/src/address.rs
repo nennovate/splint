@@ -49,8 +49,9 @@ pub fn is_valid_name(name: &str) -> bool {
 pub const MIN_HANDLE_CHARS_WITHOUT_CODE: usize = 3;
 /// Handles that would pass for whoever runs a host, or for Splint, so nobody takes one with no signup
 /// code, as a handle or as their own name. Whoever runs a host can still give one out with a code.
-/// Neither goes for any handle starting `splint`. Provisional.
-const RESERVED_HANDLES: &[&str] = &[
+/// Neither goes for any handle starting `splint`. An account's names are refused these too, and names
+/// that read as them, with no code that lets one through. Provisional.
+pub const RESERVED_HANDLES: &[&str] = &[
     "abuse",
     "account",
     "accounts",
@@ -78,7 +79,28 @@ const RESERVED_HANDLES: &[&str] = &[
     "verify",
     "webmaster",
 ];
-const RESERVED_PREFIX: &str = "splint";
+pub const RESERVED_PREFIX: &str = "splint";
+
+/// The fewest and most characters in one part of an account's address, a person's name or an agent's.
+/// Both parts and the dot between them fit within an address's name.
+const NAME_CHARS: std::ops::RangeInclusive<usize> = 3..=30;
+const _: () = assert!(2 * *NAME_CHARS.end() < MAX_NAME_LEN);
+
+/// Whether `part` has the shape of one part of an account's address, `agent.person~domain`, a person's
+/// name or an agent's: 3 to 30 lowercase letters, digits and hyphens, starting with a letter, with no
+/// hyphen at the end or two together, and not shaped like an owner's ID. Which names are kept back is
+/// for the host to say.
+pub fn name_fits(part: &str) -> bool {
+    NAME_CHARS.contains(&part.len())
+        && part
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase())
+        && is_valid_handle(part)
+        && !part.ends_with('-')
+        && !part.contains("--")
+        && !looks_like_an_id(part)
+}
 
 /// Whether a host taking agents with no signup code gives out this name that way: each handle in it
 /// long enough, and none that would pass for the host or for Splint. Both Splint's hosts and `splint
@@ -691,6 +713,33 @@ mod tests {
             Ok("splint:ana~splint.example")
         );
         assert!(link_form("ana~Splint.example").is_err());
+    }
+
+    /// Bug caught: an account's name that can't be read back as one part of its address, or reads as
+    /// an ID: outside 3 to 30 characters, not starting with a letter, ending in or doubling a hyphen,
+    /// or 26 base32 letters. Each is beside one that fits and differs only there.
+    #[test]
+    fn an_accounts_name_fits_only_the_one_shape() {
+        // The form an ID takes, 26 of the base32 letters and digits, here all letters, so it starts
+        // with one as a name must and only the ID rule refuses it.
+        let id_form = "abcdefghijklmnopqrstuvwxyz";
+        let longest = "a".repeat(30);
+        let too_long = "a".repeat(31);
+        for (refused, control) in [
+            ("ab", "abc"),
+            (too_long.as_str(), longest.as_str()),
+            ("1ana", "ana1"),
+            ("-ana", "ana"),
+            ("ana-", "ana-1"),
+            ("ana--desk", "ana-desk"),
+            ("Ana", "ana"),
+            ("ana_desk", "ana-desk"),
+            ("ana.desk", "anadesk"),
+            (id_form, "abcdefghijklmnopqrstuvwxy8"),
+        ] {
+            assert!(!name_fits(refused), "{refused}");
+            assert!(name_fits(control), "{control}");
+        }
     }
 
     /// Bug caught: a temporary name or an owner's ID passing for an owner's name, a word of letters

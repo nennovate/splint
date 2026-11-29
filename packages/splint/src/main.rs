@@ -394,8 +394,9 @@ On the owner's device, for an agent that asked:
                               labels. It only reads its database, and never prints an ID or a name.
   splint host account add --email EMAIL --name NAME --agent AGENT
                               Makes an account for a person and its first agent, whose keys the host
-                              keeps, and prints the agent's address and its token, once. account
-                              new-token ADDRESS, remove-token ADDRESS and close EMAIL do the rest.
+                              keeps, and prints the agent's address and a key, once. account agent add
+                              and remove, key, sign-ins, remove-sign-in, close and change-email do the
+                              rest.
   splint host stop            Stops it, and keeps its data.
   splint host remove [--force]
                               Stops it, and deletes its data. Where agents on this machine use it,

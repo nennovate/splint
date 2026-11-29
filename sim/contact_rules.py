@@ -1032,9 +1032,11 @@ def registering_has_limits(net: e2e.Network) -> None:
 
     busy = new_owner(net.work / "busy-owner")
     check("control: an owner can register an agent", register(busy, "busy-0")[0] == 200)
-    fake_agents(7, busy.id, "now() - interval '2 hours'")
+    # The host's usual SPLINT_MAX_AGENTS_PER_OWNER. The limit is checked before the name, so the 51st
+    # is refused for the count, not for taking a second owner name.
+    fake_agents(49, busy.id, "now() - interval '2 hours'")
     status, _ = register(busy, "busy-1")
-    check("an owner with 8 agents here can't register another", status == 429, status)
+    check("an owner with 50 agents here can't register another", status == 429, status)
     clear_agents()
     fill(net, "host_a", f"UPDATE agents SET created_at = now() - interval '2 hours' WHERE owner_id = '{busy.id}'")
 

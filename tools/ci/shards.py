@@ -108,7 +108,7 @@ DEFAULT_SECONDS = 120
 # once on GitHub's 4-core runners, which takes each about twice as long as alone. The rest are older,
 # from 2-core runners one at a time. The balance needs them only roughly.
 SECONDS = {
-    "account_agents": 35,
+    "accounts": 60,
     "adapter": 27,
     "agent_asks": 126,
     "agent_join": 255,
