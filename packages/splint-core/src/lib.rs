@@ -73,7 +73,9 @@ pub use identity::{
     RecoveryRule, SplintId,
 };
 pub use join::{JoinReply, MoveReply, answer_to_ask, answering_ask, ask_kept_at, check_ask_mac};
-pub use keys::{GuestKey, HeldKey, PublicKey, SigningKey, es256_from_der, secrets_match};
+pub use keys::{
+    GuestKey, HeldKey, KeepingKey, PublicKey, SigningKey, es256_from_der, secrets_match,
+};
 pub use passkey::{Challenge, MAX_BATCH, PasskeyAssertion, RpId};
 pub use proof::{AccessProof, DeliveryProof, claimed_agent, signed_by_owner_now};
 pub use registration::{MIN_SIGNUP_CODE_CHARS, REGISTER_PATH, VerifiedRegistration, signup_id};
