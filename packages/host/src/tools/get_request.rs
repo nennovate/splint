@@ -42,8 +42,9 @@ async fn get_request(
         after,
         from_char,
     } = super::arguments(arguments)?;
-    // Past an i32, `substr` can't take it, and no message has that many characters.
-    if after < 0 || from_char < 0 || i32::try_from(from_char).is_err() {
+    // The read starts `substr` at the character after `from_char`, which has to fit an i32, and no
+    // message has that many characters.
+    if after < 0 || from_char < 0 || i32::try_from(from_char.saturating_add(1)).is_err() {
         return Err(ApiError::BadRequest(NOT_A_COUNT));
     }
     let read = state::read(host, &caller.signed_in.agent, &request, after, from_char).await?;

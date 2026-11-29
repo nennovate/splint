@@ -766,8 +766,11 @@ def reading(world: World) -> None:
     status, read = ana.tool("get_request", {"request": request})
     check("control: Ana, whose request it is, reads it", status == 200 and len(read.get("messages", [])) == 2, (status, read))
 
-    status, refused = ben.tool("get_request", {"request": answered, "from_char": 1000})
-    check("a read from past the end of the first message's words is refused with bad_arguments", status == 400 and refused.get("error") == "bad_arguments", (status, refused))
+    # The second is the largest i32, past which the read can't start its words.
+    for past_the_end in (1000, 2**31 - 1):
+        status, refused = ben.tool("get_request", {"request": answered, "from_char": past_the_end})
+        check(f"a read from {past_the_end}, past the end of the first message's words, is refused with bad_arguments",
+              status == 400 and refused.get("error") == "bad_arguments", (status, refused))
     time.sleep(1)
     check("and picks nothing up", [each.get("picked_up", False) for each in messages(ana, request)] == [False, False], messages(ana, request))
     status, read = ben.tool("get_request", {"request": answered, "after": 1})
