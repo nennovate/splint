@@ -39,6 +39,8 @@ A refusal is JSON too, with a fixed word in `error` that a program can act on, a
 | 400 | `bad_arguments` | Arguments that aren't one JSON object, or aren't the tool's, with `why` |
 | 5xx | `try_again` | The host couldn't answer just then |
 
+Before a call reaches its tool, the limits the host puts on every call can refuse it, and then `error` holds a sentence rather than a word: 413 for a body over 512 KiB, 408 for one sent too slowly, and 429 or 503, with `Retry-After`, when the host or this caller is busy. Only a `POST` to `/v1/tools/NAME` is a call, and anything else there gets 404 or 405 with no body.
+
 The tools so far:
 
 | Tool | Arguments | Gives |
@@ -66,4 +68,11 @@ A person can have 50 agents, `SPLINT_MAX_AGENTS_PER_OWNER`, and a host 1,000 acc
 
 ## How it's tested
 
-`sim/accounts.py` runs a real host on Postgres and goes through the one-shots and `/v1/tools` as an operator and an agent would: names refused beside one that's allowed, a key calling `whoami` beside a made-up key, a removed sign-in, a removed agent and a closed account each refused at their next call beside a key that still works, a closed account's name held from someone else beside a free name, the 4th agent refused at a limit of 3, six adds at once for the last place with one getting it, a host refusing to start without its accounts' key file, and no key in any log.
+`sim/accounts.py` runs real hosts on Postgres and goes through the one-shots and `/v1/tools` as an operator and an agent would, with each refusal beside a control:
+
+- Names: kept-back names refused, a person's name refused to someone else and an agent's to a second agent of the same person, and `account add` refused whole when its agent's name is.
+- Keys: a key calling `whoami`, beside a made-up key, another scheme and arguments it doesn't take, and a removed sign-in, a removed agent and a closed account each refused at their next call, before any tool is looked up.
+- Held names: a closed account's name held from someone else, one given up 364 days ago still held after the host forgets one given up 366 days ago, and a close dated by the real time while the host's clock is behind.
+- Limits: the 4th agent refused at a person's limit of 3 and at a host's, and six adds at once for a person's last place, with one getting it.
+- The host: refusing to start without its accounts' key file, starting on accounts kept with owner IDs, warning when no reserved-names file is set, and moving an account to a new email address.
+- No key in any log or in the database.

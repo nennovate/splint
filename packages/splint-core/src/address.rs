@@ -720,9 +720,9 @@ mod tests {
     /// or 26 base32 letters. Each is beside one that fits and differs only there.
     #[test]
     fn an_accounts_name_fits_only_the_one_shape() {
-        let id_form =
-            owner_id_form(crate::test_identity(&crate::SigningKey::generate().unwrap()).id())
-                .unwrap();
+        // The form an ID takes, 26 of the base32 letters and digits, here all letters, so it starts
+        // with one as a name must and only the ID rule refuses it.
+        let id_form = "abcdefghijklmnopqrstuvwxyz";
         let longest = "a".repeat(30);
         let too_long = "a".repeat(31);
         for (refused, control) in [
@@ -735,12 +735,11 @@ mod tests {
             ("Ana", "ana"),
             ("ana_desk", "ana-desk"),
             ("ana.desk", "anadesk"),
-            (id_form.as_str(), "abcdefghijklmnopqrstuvwxy8"),
+            (id_form, "abcdefghijklmnopqrstuvwxy8"),
         ] {
             assert!(!name_fits(refused), "{refused}");
             assert!(name_fits(control), "{control}");
         }
-        assert_eq!(id_form.len(), 26);
     }
 
     /// Bug caught: a temporary name or an owner's ID passing for an owner's name, a word of letters

@@ -8,7 +8,8 @@
 # name that's yours.
 #
 # Splint keeps back its own role words whatever this file says, such as admin, support, billing, help,
-# security, host, owner and operator, and any account name starting with splint.
+# security, host, owner and operator, and splint, any account name starting with it, and one letter
+# off it.
 
 # Model and assistant names, which people give their agents, so none passes for the company.
 anthropic

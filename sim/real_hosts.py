@@ -13,6 +13,7 @@ Needs Docker. Everything is on 127.0.0.1 over plain HTTP, which a real host refu
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -39,6 +40,8 @@ ONE_SHOT_SECONDS = 60
 REFUSED_WITHIN = 20
 # Shorter runs of a secret match ordinary log wording.
 SECRET_WINDOW = 16
+# A key an agent signs in with: spl_ and 32 random bytes in base64url.
+KEY_SHAPE = re.compile(r"spl_[A-Za-z0-9_-]{43}")
 
 failures = 0
 
@@ -73,12 +76,13 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def http(method: str, url: str, body: object = None, token: str | None = None, timeout: float = 10) -> tuple[int, dict]:
+def http(method: str, url: str, body: object = None, token: str | None = None, timeout: float = 10,
+         scheme: str = "Bearer") -> tuple[int, dict]:
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method)
     request.add_header("Content-Type", "application/json")
     if token:
-        request.add_header("Authorization", f"Bearer {token}")
+        request.add_header("Authorization", f"{scheme} {token}")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, json.loads(response.read() or b"{}")
@@ -90,8 +94,13 @@ def http(method: str, url: str, body: object = None, token: str | None = None, t
             return error.code, {"raw": content.decode(errors="replace")}
 
 
+def is_key(text: str) -> bool:
+    return bool(KEY_SHAPE.fullmatch(text))
+
+
 def content_in(logs: bytes, secrets: set[str]) -> list[str]:
-    """Each secret found in the logs, whole or any run of it long enough not to be chance."""
+    """Each secret found in the logs, or anything else read back, whole or any run of it long enough
+    not to be chance."""
     found = []
     for secret in secrets:
         raw = secret.encode()
@@ -160,6 +169,13 @@ class Postgres:
             session.stdin.close()
             session.wait(timeout=WAIT_SECONDS)
 
+    def dump(self, database: str) -> bytes:
+        """Everything the database holds, as a backup of it would."""
+        return subprocess.run(
+            ["docker", "exec", self.name, "pg_dump", "-U", "splint", "-d", database, "--data-only"],
+            check=True, capture_output=True,
+        ).stdout
+
     def stop(self) -> None:
         # -v too, or every run leaves its data volume behind until the Docker disk fills.
         subprocess.run(["docker", "rm", "-f", "-v", self.name], capture_output=True)
@@ -173,8 +189,8 @@ class Agent:
     address: str
     key: str
 
-    def tool(self, name: str, arguments: dict | None = None) -> tuple[int, dict]:
-        return self.host.tool(self.key, name, arguments)
+    def tool(self, name: str, arguments: dict | None = None, scheme: str = "Bearer") -> tuple[int, dict]:
+        return self.host.tool(self.key, name, arguments, scheme)
 
 
 class Host:
@@ -263,13 +279,20 @@ class Host:
         done = self.one_shot("account", "add", "--email", email, "--name", name, "--agent", agent)
         address, key = said(done, "Address"), said(done, "Key")
         check(f"the operator makes {name}'s account, with {agent} as its first agent",
-              done.returncode == 0 and address == f"{agent}.{name}~{self.domain}" and key.startswith("spl_"),
+              done.returncode == 0 and address == f"{agent}.{name}~{self.domain}" and is_key(key),
               done.stderr[-400:] or done.stdout)
         self.run.secrets.add(key)
         return Agent(self, address, key)
 
-    def tool(self, key: str | None, name: str, arguments: dict | None = None) -> tuple[int, dict]:
-        return http("POST", f"http://{self.domain}/v1/tools/{name}", arguments, token=key)
+    def tool(self, key: str | None, name: str, arguments: dict | None = None, scheme: str = "Bearer") -> tuple[int, dict]:
+        return http("POST", f"http://{self.domain}/v1/tools/{name}", arguments, token=key, scheme=scheme)
+
+    def warned_of(self, setting: str) -> bool:
+        """Whether its log has a warning naming this setting."""
+        return any(b"WARN" in line and setting.encode() in line for line in self.logged().splitlines())
+
+    def dump(self) -> bytes:
+        return self.run.postgres.dump(self.name)
 
 
 class Run:

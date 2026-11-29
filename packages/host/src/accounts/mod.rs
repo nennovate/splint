@@ -600,7 +600,6 @@ async fn removed(
 /// held for a year, and the account goes, so the email address is free. It gives how many agents went.
 pub async fn close(host: &Host, email: &str) -> Result<usize, ApiError> {
     let email = email_of(email).ok_or(ApiError::NotFound)?;
-    let now = host.clock.now_for_sql().await;
     let mut closing = database::begin(&host.db).await?;
     // So an agent added at the same moment is either seen here or refused for want of the account.
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -620,9 +619,10 @@ pub async fn close(host: &Host, email: &str) -> Result<usize, ApiError> {
     for agent in &agents {
         removed(&mut closing, &id_from(agent.clone())?).await?;
     }
-    sqlx::query("UPDATE names SET released_at = to_timestamp($2) WHERE account = $1")
+    // Dated by the wall clock, which the cleanup clock can lag after a host was down, so the year
+    // never starts before the close. What's measured against it is the cleanup clock.
+    sqlx::query("UPDATE names SET released_at = now() WHERE account = $1")
         .bind(&account)
-        .bind(now)
         .execute(&mut *closing)
         .await?;
     sqlx::query("DELETE FROM accounts WHERE id = $1")
