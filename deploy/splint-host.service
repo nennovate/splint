@@ -27,6 +27,9 @@ LimitNOFILE=65536
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/splint
+# The backups' rclone config holds the destination's credential. The host runs as the user backups
+# run as, and has no use for it, so taking over the host alone can't reach the copies off this server.
+InaccessiblePaths=-/etc/splint/backup-rclone.conf
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

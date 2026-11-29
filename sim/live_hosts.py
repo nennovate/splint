@@ -311,7 +311,8 @@ def backup_and_restore(net: live_network.LiveNetwork) -> None:
     dump = f"/var/backups/splint/sets/{taken}/splint.sql.gz.age"
     print(f"     {server.run(f'du -h {dump}')}", flush=True)
     check("no plain copy of the host key is kept with the backups", not server.try_run("test -e /var/backups/splint/host.key"))
-    for name in (dump, f"/var/backups/splint/sets/{taken}/host.key.age"):
+    for file in ("splint.sql.gz.age", "host.key.age", "host.key.identity.age", "host.key.accounts.age"):
+        name = f"/var/backups/splint/sets/{taken}/{file}"
         check(f"{name} reads as age, not as a dump or a key", server.run(f"head -c 21 {name}") == "age-encryption.org/v1", name)
     check("a dump can't be read without the key off the server", not server.try_run(f"zcat {dump} >/dev/null 2>&1"))
     counted = "SELECT (SELECT count(*) FROM agents), (SELECT count(*) FROM inbox), (SELECT count(*) FROM rules), (SELECT count(*) FROM peer_keys)"

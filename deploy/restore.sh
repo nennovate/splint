@@ -15,8 +15,14 @@
 set -euo pipefail
 umask 077
 readonly USAGE="usage: splint-restore list, or splint-restore SET IDENTITY_FILE"
+if [ "$(id -u)" != 0 ]; then
+    echo "splint-restore reads the host's settings and stops the host, which needs root: sudo splint-restore $*" >&2
+    exit 1
+fi
 sets=/var/backups/splint/sets
-destination=$(sed -n 's/^SPLINT_BACKUP_TO=//p' /etc/splint/host.env 2>/dev/null | tail -n 1)
+# As systemd reads it for a backup run, which takes off any quotes and trailing spaces.
+destination=$(systemd-run --quiet --wait --pipe --collect --property=EnvironmentFile=-/etc/splint/host.env \
+    printenv SPLINT_BACKUP_TO || true)
 machine=$(head -c 8 /etc/machine-id 2>/dev/null || true)
 rclone=(rclone --config /etc/splint/backup-rclone.conf)
 
@@ -99,17 +105,23 @@ if [ ! -f "$folder/splint.sql.gz.age" ]; then
     fi
     fetched=$(mktemp -d /var/backups/splint/fetched.XXXXXX)
     folder=$fetched
-    if ! "${rclone[@]}" copy "$destination/sets/$name" "$folder" || [ ! -f "$folder/splint.sql.gz.age" ]; then
+    if ! "${rclone[@]}" copy "$destination/sets/$name" "$folder"; then
         echo "Couldn't fetch set $name from $destination. splint-restore list shows the sets there." >&2
         exit 1
     fi
 fi
-# Decrypt everything first, so a wrong key or a damaged set stops this before the database is touched.
+# Every file, and every one decrypting, before anything is stopped. A set at the destination is only
+# as whole as the copy that put it there, and one without its key files would bring back accounts
+# whose keys open for nobody.
+for file in splint.sql.gz.age host.key.age host.key.identity.age host.key.accounts.age; do
+    if [ ! -f "$folder/$file" ]; then
+        echo "Set $name has no $file, so it isn't whole, and nothing was changed. splint-restore list shows the other sets." >&2
+        exit 1
+    fi
+done
 age -d -i "$identity" "$folder/splint.sql.gz.age" | gzip -t
 for file in host.key host.key.identity host.key.accounts; do
-    if [ -f "$folder/$file.age" ]; then
-        age -d -i "$identity" -o /dev/null "$folder/$file.age"
-    fi
+    age -d -i "$identity" -o /dev/null "$folder/$file.age"
 done
 stopped=yes
 systemctl stop splint-backup.timer splint-backup.service splint-host
@@ -119,27 +131,18 @@ age -d -i "$identity" "$folder/splint.sql.gz.age" | gunzip |
         -v ON_ERROR_STOP=1 --single-transaction -q >/dev/null
 # The host's key and ID go back as a pair, and the host decides: a fresh install's own ID gives way to
 # the backup's, and a key and ID newer than the backup's stay.
-if [ -f "$folder/host.key.age" ]; then
-    age -d -i "$identity" "$folder/host.key.age" >"$from_backup"
-    chown splint:splint "$from_backup"
-    pair=(--key "$from_backup")
-    if [ -f "$folder/host.key.identity.age" ]; then
-        age -d -i "$identity" "$folder/host.key.identity.age" >"$from_backup.identity"
-        chown splint:splint "$from_backup.identity"
-        pair+=(--identity "$from_backup.identity")
-    fi
-    /usr/local/bin/splint-hostctl key restore "${pair[@]}"
-fi
+age -d -i "$identity" "$folder/host.key.age" >"$from_backup"
+age -d -i "$identity" "$folder/host.key.identity.age" >"$from_backup.identity"
+chown splint:splint "$from_backup" "$from_backup.identity"
+/usr/local/bin/splint-hostctl key restore --key "$from_backup" --identity "$from_backup.identity"
 # The dump's account keys open only under the key they were sealed under, so the backup's goes in
 # place of any other, which is kept beside it.
 accounts=/var/lib/splint/host.key.accounts
-if [ -f "$folder/host.key.accounts.age" ]; then
-    if [ -f "$accounts" ]; then
-        mv "$accounts" "$accounts.replaced"
-    fi
-    age -d -i "$identity" "$folder/host.key.accounts.age" >"$accounts"
-    chown splint:splint "$accounts"
+if [ -f "$accounts" ]; then
+    mv "$accounts" "$accounts.replaced"
 fi
+age -d -i "$identity" "$folder/host.key.accounts.age" >"$accounts"
+chown splint:splint "$accounts"
 systemctl start splint-host
 # The timer the installer turned on, which a restore that stopped partway may have left stopped.
 if systemctl is-enabled --quiet splint-backup.timer; then

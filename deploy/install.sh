@@ -389,23 +389,26 @@ write_settings() {
 }
 
 # A destination that refuses what's in the rclone config would otherwise show only in the log of the
-# first backup, hours from now. So this writes a small file there as the user backups run as, reads
-# it back and deletes it, and says plainly if any of that failed, or rclone logged an error on the
-# way, such as wanting to write to its config. The install carries on either way.
+# first backup, hours from now. So this writes a small file there, reads it back and deletes it, the
+# way a backup run would reach it: with splint-backup.service's own settings, so as its user, in its
+# sandbox and with SPLINT_BACKUP_TO as systemd reads it from host.env. It says plainly if any of
+# that failed, and the install carries on either way.
 check_backup_destination() {
-    local to check said
-    to=$(setting SPLINT_BACKUP_TO)
+    local to check said like_a_backup
+    mapfile -t like_a_backup < <(sed -n '/^\[Service\]/,/^\[/s/^\([A-Z][A-Za-z]*=.*\)/--property=\1/p' \
+        "$here/splint-backup.service" | grep -v '^--property=\(Type\|ExecStart\)=')
+    local run=(systemd-run --quiet --wait --pipe --collect "${like_a_backup[@]}")
+    to=$("${run[@]}" printenv SPLINT_BACKUP_TO || true)
     if [ -z "$to" ]; then
         return
     fi
     check=$to/install-check-$(head -c 8 /etc/machine-id)
-    local rclone=(runuser -u splint -- rclone --config "$BACKUP_RCLONE_CONF" --quiet)
-    if said=$(echo splint | "${rclone[@]}" rcat "$check" 2>&1 && "${rclone[@]}" cat "$check" 2>&1 &&
-        "${rclone[@]}" deletefile "$check" 2>&1) && [ "$said" = splint ]; then
+    local rclone=("${run[@]}" rclone --config "$BACKUP_RCLONE_CONF" --quiet)
+    if echo splint | "${rclone[@]}" rcat "$check" && said=$("${rclone[@]}" cat "$check") &&
+        [ "$said" = splint ] && "${rclone[@]}" deletefile "$check"; then
         echo "Backups are copied to $to, which took a test file, gave it back and deleted it."
         return
     fi
-    printf '%s\n' "$said" >&2
     echo "Backups can't be copied to $to, by what rclone said above, so they stay on this server until that's put right in $BACKUP_RCLONE_CONF or SPLINT_BACKUP_TO. Then run this again, or check with: sudo systemctl start splint-backup" >&2
 }
 
