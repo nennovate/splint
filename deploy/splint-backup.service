@@ -8,8 +8,15 @@ After=postgresql.service
 Type=oneshot
 User=splint
 Group=splint
+# For SPLINT_BACKUP_TO and SPLINT_BACKUP_KEEP_SECS. Without the file, the sets stay on this server.
+EnvironmentFile=-/etc/splint/host.env
 ExecStart=/usr/local/bin/splint-backup
+# A long first copy to the destination shouldn't slow the host.
+Nice=10
+IOSchedulingClass=idle
 NoNewPrivileges=yes
+# rclone reads its config in /etc/splint, and with everything it needs in there it writes nothing
+# else, so the sets' folder is the one place the run writes.
 ProtectSystem=strict
 ReadWritePaths=/var/backups/splint
 ProtectHome=yes

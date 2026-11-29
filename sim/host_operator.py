@@ -481,7 +481,7 @@ def counts_follow_what_agents_do_and_name_nobody() -> None:
 
 def what_a_server_installs_is_at_least_well_formed() -> None:
     """Not run for real here, which needs a server with systemd."""
-    for script in ("install.sh", "hostctl.sh"):
+    for script in ("install.sh", "hostctl.sh", "backup.sh", "restore.sh"):
         syntax = subprocess.run(["bash", "-n", str(DEPLOY / script)], capture_output=True, text=True)
         check(f"deploy/{script} parses", syntax.returncode == 0, syntax.stderr)
 
