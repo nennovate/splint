@@ -258,29 +258,48 @@ pub(crate) fn verify(compact: &str, key: &PublicKey, typ: &str) -> Result<Vec<u8
 mod tests {
     use super::*;
 
-    /// Bug caught: the envelope's room spreading to every type, so any signed object could make a
-    /// reader decode and check megabytes. One key signs a 300 KiB object as rules and as an envelope,
-    /// and only the envelope is read, while rules under 256 KiB still are.
+    /// Bug caught: a cap that drifts, or the envelope's room spreading to other types, so a signed
+    /// object could make a reader decode and check more than it should, or a reader refuse one the
+    /// protocol allows. For each type, the longest genuine object of at most 256 KiB is read and the
+    /// shortest past it is refused, while an envelope past it is still read.
     #[test]
     fn only_an_envelope_may_be_over_256_kib() {
-        const RULES: &str = "splint-rules";
+        // The protocol's number, written out rather than read from the code under test.
+        const CAP: usize = 256 * 1024;
         let key = SigningKey::generate().unwrap();
         let signer = crate::test_identity(&key);
-        let signed = |typ: &str, compact_len: usize| {
-            let payload = vec![b'a'; compact_len * 3 / 4];
-            let compact = sign(&key, typ, &payload).unwrap();
-            assert!(compact.len().abs_diff(compact_len) < 200);
-            compact
-        };
-        assert!(signer.verify(&signed(RULES, 200 * 1024), RULES).is_ok());
-        assert_eq!(
-            signer.verify(&signed(RULES, 300 * 1024), RULES).err(),
-            Some(Error::Malformed)
-        );
-        assert!(
-            signer
-                .verify(&signed(ENVELOPE_TYPE, 300 * 1024), ENVELOPE_TYPE)
-                .is_ok()
-        );
+        let signed =
+            |typ: &str, payload_len: usize| sign(&key, typ, &vec![b'a'; payload_len]).unwrap();
+        let mut lengths = Vec::new();
+        for typ in [
+            "splint-rules",
+            "splint-delivery",
+            "splint-host-id",
+            "splint-access",
+            "splint-key-add",
+        ] {
+            // The longest payload whose object fits, found by halving; base64 skips some lengths.
+            let (mut fits, mut over) = (0, CAP);
+            while over - fits > 1 {
+                let middle = fits + (over - fits) / 2;
+                if signed(typ, middle).len() <= CAP {
+                    fits = middle;
+                } else {
+                    over = middle;
+                }
+            }
+            let (largest, smallest_over) = (signed(typ, fits), signed(typ, over));
+            assert!(signer.verify(&largest, typ).is_ok(), "{typ}");
+            assert_eq!(
+                signer.verify(&smallest_over, typ).err(),
+                Some(Error::Malformed),
+                "{typ}"
+            );
+            lengths.extend([largest.len(), smallest_over.len()]);
+        }
+        // Control: across the types, the edge is met exactly, at the cap and one past it.
+        assert!(lengths.contains(&CAP) && lengths.contains(&(CAP + 1)));
+        let envelope = signed(ENVELOPE_TYPE, CAP);
+        assert!(envelope.len() > CAP && signer.verify(&envelope, ENVELOPE_TYPE).is_ok());
     }
 }

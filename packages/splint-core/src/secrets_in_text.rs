@@ -48,8 +48,8 @@ impl SecretKind {
     }
 }
 
-/// Text longer than this can't be in any envelope, so it's refused unread, and an agent can't hold its
-/// own Signet up with a scan of something no host would take.
+/// Text longer than this is refused unread, so an agent can't hold its own Signet up with a long scan.
+/// It's the 256 KiB every signed object but an envelope is held to, far more than a note needs.
 pub const MAX_SCANNED_BYTES: usize = crate::jws::MAX_COMPACT_LEN;
 /// A token shorter than this would match ordinary words. Tokens Splint makes are 64 characters.
 const MIN_TOKEN_BYTES: usize = 8;
@@ -70,8 +70,8 @@ const BASE64_BITS: usize = 6;
 /// bytes, so text this full of them is refused rather than tried one by one, and a key can't be hidden
 /// past what's tried.
 const MAX_WRAPPED_CANDIDATES: usize = MAX_SCANNED_BYTES / 64;
-/// More runs' ends than the largest envelope of ordinary lines holds. Each run of 43 characters or more
-/// gives at most two, so only text made to be nothing but such runs comes near it.
+/// More runs' ends than the longest text scanned holds in ordinary lines. Each run of 43 characters
+/// or more gives at most two, so only text made to be nothing but such runs comes near it.
 const MAX_RUN_END_CANDIDATES: usize = MAX_SCANNED_BYTES / 16;
 /// How many characters of other words can touch a key in one run, before and after it together, with
 /// every place in the run still tried, so a short word glued to a key doesn't hide it. A longer run has

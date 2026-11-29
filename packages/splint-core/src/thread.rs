@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::envelope::is_sha256_hex;
+use crate::identity::is_sha256_hex;
 use crate::jws::MAX_ENVELOPE_LEN;
 use crate::{Error, MessageId, parse_address};
 
@@ -35,50 +35,133 @@ const MAX_TYPE_CHARS: usize = 127;
 // need under 200 bytes and are allowed 8 KiB.
 const _: () = assert!((2 * MAX_BODY_BYTES + 64 * 1024) * 4 / 3 + 8 * 1024 < MAX_ENVELOPE_LEN);
 
-/// One message's body, or a receipt's. The keys are written in this order, and one that is absent or
-/// empty is left out, so a body has one encoding. Which keys it may have depends on its [`Shape`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// One message's body, or a receipt's. Which fields it may have depends on its [`Shape`].
+///
+/// Bytes become a body only through [`Body::parse`], and a body becomes bytes only through
+/// [`Body::encode`], so nothing reads or writes one past their checks. Neither of these compiles:
+///
+/// ```compile_fail
+/// let body: splint_core::thread::Body = serde_json::from_str("{}").unwrap();
+/// ```
+///
+/// ```compile_fail
+/// # fn wrong(body: &splint_core::thread::Body) -> String {
+/// serde_json::to_string(body).unwrap()
+/// # }
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Body {
     /// The thread, named by its first message's ID. On every body but the first message's.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<MessageId>,
     /// The asker's address, in its one spelling. On the first message, and only there.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// An earlier thread this one follows up, as a follow-up to a closed request is a new request.
     /// On the first message only.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub follows: Option<MessageId>,
     /// The sending side's own claim of how its person approved this message. Nothing checks it, and
     /// a reader shows it as their claim. Not on a receipt.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approved>,
     /// This message closes the thread. A first message can't: one that closed as it opened would
     /// never be counted as waiting, which would let a stranger get round a limit on waiting requests.
-    #[serde(skip_serializing_if = "is_false")]
     pub close: bool,
     /// On a receipt only: the asker's messages the answerer's agent has now picked up, newest first.
     /// Each is listed, since one side's messages may arrive out of order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub picked_up: Vec<MessageId>,
     /// Words, kept exactly as sent. Only U+0000 is refused, as a database's text can't hold it.
     /// Hidden and bidi characters are kept, for tools to show escaped.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileRef>,
 }
 
 /// A file a message carries. The bytes travel separately, and are checked against `size` and `sha256`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Like a [`Body`], one is read from bytes only as part of a body [`Body::parse`] accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRef {
     pub name: String,
     /// The type the sender gave, kept as they gave it.
     pub r#type: String,
     pub size: u64,
     pub sha256: String,
+}
+
+/// A body as JSON, which only [`Body::parse`] and [`Body::encode`] use. The keys are written in this
+/// order, and one that is absent or empty is left out, so a body has one encoding.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Wire {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on: Option<MessageId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follows: Option<MessageId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approved: Option<Approved>,
+    #[serde(skip_serializing_if = "is_false")]
+    close: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    picked_up: Vec<MessageId>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<WireFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireFile {
+    name: String,
+    r#type: String,
+    size: u64,
+    sha256: String,
+}
+
+impl From<Wire> for Body {
+    fn from(wire: Wire) -> Self {
+        Self {
+            on: wire.on,
+            from: wire.from,
+            follows: wire.follows,
+            approved: wire.approved,
+            close: wire.close,
+            picked_up: wire.picked_up,
+            text: wire.text,
+            files: wire
+                .files
+                .into_iter()
+                .map(|file| FileRef {
+                    name: file.name,
+                    r#type: file.r#type,
+                    size: file.size,
+                    sha256: file.sha256,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<&Body> for Wire {
+    fn from(body: &Body) -> Self {
+        Self {
+            on: body.on.clone(),
+            from: body.from.clone(),
+            follows: body.follows.clone(),
+            approved: body.approved,
+            close: body.close,
+            picked_up: body.picked_up.clone(),
+            text: body.text.clone(),
+            files: body
+                .files
+                .iter()
+                .map(|file| WireFile {
+                    name: file.name.clone(),
+                    r#type: file.r#type.clone(),
+                    size: file.size,
+                    sha256: file.sha256.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// How the sending side says its person approved a message.
@@ -117,7 +200,7 @@ impl Body {
         if body.len() > MAX_BODY_BYTES {
             return Err(Error::Malformed);
         }
-        let parsed: Self = serde_json::from_str(body).map_err(|_| Error::Malformed)?;
+        let parsed = Self::from(serde_json::from_str::<Wire>(body).map_err(|_| Error::Malformed)?);
         if parsed.encode()? == body {
             Ok(parsed)
         } else {
@@ -129,7 +212,7 @@ impl Body {
     /// here, so a host finds out before it signs.
     pub fn encode(&self) -> Result<String, Error> {
         self.validate()?;
-        let encoded = serde_json::to_string(self).map_err(|_| Error::Malformed)?;
+        let encoded = serde_json::to_string(&Wire::from(self)).map_err(|_| Error::Malformed)?;
         if encoded.len() > MAX_BODY_BYTES {
             return Err(Error::Malformed);
         }
@@ -291,7 +374,8 @@ pub struct Summary {
 ///
 /// - closed: the host holds a close;
 /// - failed: this agent's newest message failed for good with nothing newer since, or the route or
-///   the first message failed the thread;
+///   the first message failed the thread. When both did, the reason is the thread's, as it is what
+///   a reply on the thread would be refused for;
 /// - expired: the deadline is past and the answerer hasn't written, so a late reply still counts;
 /// - replied: the newest message is the answerer's;
 /// - picked up: the newest is the asker's, and the answerer's agent has picked it up;
@@ -381,6 +465,11 @@ mod tests {
         serde_json::to_string(value).unwrap()
     }
 
+    /// A body written as JSON with none of encode's checks, as a hostile host could write one.
+    fn unchecked(body: &Body) -> String {
+        json(&Wire::from(body))
+    }
+
     /// A body's fields as written, in order, so a test can change one and write the rest as they were.
     fn fields_of(body: &Body) -> Vec<(&'static str, String)> {
         let mut fields = Vec::new();
@@ -406,7 +495,7 @@ mod tests {
             fields.push(("text", json(&body.text)));
         }
         if !body.files.is_empty() {
-            fields.push(("files", json(&body.files)));
+            fields.push(("files", json(&Wire::from(body).files)));
         }
         fields
     }
@@ -482,6 +571,7 @@ mod tests {
         let hex = MessageId::of(b"the first message").to_string();
         let upper = hex.to_uppercase();
         let short = hex.get(1..).unwrap().to_owned();
+        let long = format!("{hex}0");
         let quoted = |text: &str| json(&text);
         let file_with = |key: &str, value: String| {
             let fields: Vec<(&str, String)> = file_fields()
@@ -528,13 +618,15 @@ mod tests {
             ("type", quoted("text/pl\u{e4}in")),
             ("type", quoted("text\tplain")),
             ("type", quoted("text\u{7f}")),
-            ("size", (MAX_FILE_BYTES + 1).to_string()),
+            ("type", quoted("text\u{1f}")),
+            ("size", "104857601".to_owned()),
             ("size", "-1".to_owned()),
             ("size", "1.0".to_owned()),
             ("size", "1e3".to_owned()),
             ("size", quoted("1")),
             ("sha256", quoted(&"9B2D".repeat(16))),
             ("sha256", quoted("9b2d".repeat(16).get(1..).unwrap())),
+            ("sha256", quoted(&format!("{}0", "9b2d".repeat(16)))),
             ("sha256", quoted("")),
         ] {
             bad_files.push((format!("a file's {key} {value}"), file_with(key, value)));
@@ -542,6 +634,7 @@ mod tests {
         let bad_values: Vec<(&str, String)> = [
             ("on", quoted(&upper)),
             ("on", quoted(&short)),
+            ("on", quoted(&long)),
             ("on", format!("[{}]", quoted(&hex))),
             ("from", quoted("Research.ana~splint.example")),
             ("from", quoted("research.ana~Splint.example")),
@@ -552,6 +645,7 @@ mod tests {
             ("from", quoted("research.ana")),
             ("follows", quoted(&upper)),
             ("follows", quoted("")),
+            ("follows", quoted(&long)),
             ("approved", quoted("Person")),
             ("approved", quoted("owner")),
             ("approved", "true".to_owned()),
@@ -560,6 +654,7 @@ mod tests {
             ("close", "1".to_owned()),
             ("picked_up", "[]".to_owned()),
             ("picked_up", format!("[{}]", quoted(&upper))),
+            ("picked_up", format!("[{}]", quoted(&long))),
             ("picked_up", quoted(&hex)),
             ("text", quoted("")),
             ("text", quoted("a\u{0}b")),
@@ -606,13 +701,19 @@ mod tests {
         }
     }
 
-    /// Bug caught: a limit off by one, or counted in characters where it means bytes, lets a body or
-    /// a file past what a host has room for. Each is read at its limit and refused one past it.
+    /// Bug caught: a limit off by one, counted in characters where it means bytes, or moved from the
+    /// number both hosts go by, lets a body or a file past what a host has room for, or refuses one
+    /// another host sent. Each is read at the protocol's number and refused one past it.
     #[test]
     fn each_limit_holds_at_its_edge() {
+        // The protocol's numbers, written out rather than read from the code under test.
+        const BODY_BYTES: usize = 1_048_576;
+        const FILES: usize = 100;
+        const FILE_BYTES: u64 = 104_857_600;
+        const PICKED_UP: usize = 1_000;
         let refused = |body: &Body| {
             assert_eq!(body.encode(), Err(Error::Malformed));
-            assert_eq!(Body::parse(&json(body)), Err(Error::Malformed));
+            assert_eq!(Body::parse(&unchecked(body)), Err(Error::Malformed));
         };
         let read = |body: &Body| {
             let encoded = body.encode().unwrap();
@@ -625,32 +726,32 @@ mod tests {
             ..Body::default()
         };
         let overhead = with_text("a".to_owned()).encode().unwrap().len() - 1;
-        let room = MAX_BODY_BYTES - overhead;
-        assert_eq!(read(&with_text("a".repeat(room))).len(), MAX_BODY_BYTES);
+        let room = BODY_BYTES - overhead;
+        assert_eq!(read(&with_text("a".repeat(room))).len(), BODY_BYTES);
         let over = with_text("a".repeat(room + 1));
-        assert_eq!(json(&over).len(), MAX_BODY_BYTES + 1);
+        assert_eq!(unchecked(&over).len(), BODY_BYTES + 1);
         refused(&over);
         // Two bytes a character: well under the limit in characters, one byte over it in bytes.
         let odd = if room.is_multiple_of(2) { "a" } else { "" };
         let wide = with_text(format!("{odd}{}", "\u{e9}".repeat(room.div_ceil(2))));
-        assert!(wide.text.chars().count() < MAX_BODY_BYTES);
-        assert_eq!(json(&wide).len(), MAX_BODY_BYTES + 1);
+        assert!(wide.text.chars().count() < BODY_BYTES);
+        assert_eq!(unchecked(&wide).len(), BODY_BYTES + 1);
         refused(&wide);
 
         let with_files = |count| Body {
             files: vec![file(); count],
             ..with_text(String::new())
         };
-        read(&with_files(MAX_FILES));
-        refused(&with_files(MAX_FILES + 1));
+        read(&with_files(FILES));
+        refused(&with_files(FILES + 1));
 
         let sized = |size| Body {
             files: vec![FileRef { size, ..file() }],
             ..with_text(String::new())
         };
         read(&sized(0));
-        read(&sized(MAX_FILE_BYTES));
-        refused(&sized(MAX_FILE_BYTES + 1));
+        read(&sized(FILE_BYTES));
+        refused(&sized(FILE_BYTES + 1));
 
         let named = |name: String| Body {
             files: vec![FileRef { name, ..file() }],
@@ -664,6 +765,8 @@ mod tests {
         };
         read(&typed("a".repeat(127)));
         refused(&typed("a".repeat(128)));
+        // Printable ASCII runs from the space to `~`, so a type with parameters is kept as given.
+        read(&typed("text/plain; charset=utf-8 ~".to_owned()));
 
         let naming = |count: usize| Body {
             picked_up: (0..count)
@@ -671,8 +774,8 @@ mod tests {
                 .collect(),
             ..receipt()
         };
-        read(&naming(MAX_PICKED_UP));
-        refused(&naming(MAX_PICKED_UP + 1));
+        read(&naming(PICKED_UP));
+        refused(&naming(PICKED_UP + 1));
     }
 
     /// Bug caught: words changed on the way, or refused for holding characters a person can write.
@@ -685,14 +788,14 @@ mod tests {
             text: text.to_owned(),
             ..Body::default()
         };
-        let kept = "two\nlines\r\n\ta \u{1F469}\u{200D}\u{1F4BB}, \u{202E}reversed\u{202C}, \u{FEFF}\u{1}\u{1f}\u{7f}\u{85}\u{2028} \"quoted\" \\ /";
+        let kept = "two\nlines\r\n\ta \u{1F469}\u{200D}\u{1F4BB}, \u{202E}reversed\u{202C}, \u{FEFF}\u{1}\u{8}\u{c}\u{1f}\u{7f}\u{85}\u{2028} \"quoted\" \\ /";
         let encoded = with_text(kept).encode().unwrap();
         assert_eq!(Body::parse(&encoded).unwrap().text, kept);
         // The one spelling, which another implementation has to write byte for byte.
         assert_eq!(
             encoded,
             "{\"from\":\"research.ana~splint.example\",\"text\":\"two\\nlines\\r\\n\\ta \u{1F469}\u{200D}\u{1F4BB}, \
-             \u{202E}reversed\u{202C}, \u{FEFF}\\u0001\\u001f\u{7f}\u{85}\u{2028} \\\"quoted\\\" \\\\ /\"}"
+             \u{202E}reversed\u{202C}, \u{FEFF}\\u0001\\b\\f\\u001f\u{7f}\u{85}\u{2028} \\\"quoted\\\" \\\\ /\"}"
         );
         for respelled in ["\\u001F", "\\/", "\\u00e9"] {
             let changed = encoded.replacen("\\u001f", respelled, 1);
@@ -701,7 +804,7 @@ mod tests {
         for refused in ["\0", "a\0b", "\0\0"] {
             assert_eq!(with_text(refused).encode(), Err(Error::Malformed));
             assert_eq!(
-                Body::parse(&json(&with_text(refused))),
+                Body::parse(&unchecked(&with_text(refused))),
                 Err(Error::Malformed)
             );
         }
@@ -865,6 +968,13 @@ mod tests {
                 },
             ),
             (
+                "a receipt with no on",
+                Body {
+                    on: None,
+                    ..receipt()
+                },
+            ),
+            (
                 "a body with neither from nor on",
                 Body {
                     text: words(),
@@ -873,7 +983,11 @@ mod tests {
             ),
         ] {
             assert_eq!(body.encode(), Err(Error::Malformed), "{what}");
-            assert_eq!(Body::parse(&json(&body)), Err(Error::Malformed), "{what}");
+            assert_eq!(
+                Body::parse(&unchecked(&body)),
+                Err(Error::Malformed),
+                "{what}"
+            );
         }
     }
 
@@ -906,7 +1020,8 @@ mod tests {
     }
 
     /// Bug caught: two hosts reading different closers for one thread when its closes arrived in
-    /// different orders, or a repeated close from one side passing for both.
+    /// different orders, a repeated close from either side passing for both, or a close after both
+    /// had closed passing for one side's.
     #[test]
     fn who_closed_depends_only_on_which_sides_closed() {
         let held = |closes: &[bool]| {
@@ -917,9 +1032,11 @@ mod tests {
         assert_eq!(held(&[true]), Some(ClosedBy::Me));
         assert_eq!(held(&[false]), Some(ClosedBy::Them));
         assert_eq!(held(&[false, false]), Some(ClosedBy::Them));
+        assert_eq!(held(&[true, true]), Some(ClosedBy::Me));
         assert_eq!(held(&[true, false]), Some(ClosedBy::Both));
         assert_eq!(held(&[false, true]), Some(ClosedBy::Both));
         assert_eq!(held(&[false, true, false]), Some(ClosedBy::Both));
+        assert_eq!(held(&[true, false, true]), Some(ClosedBy::Both));
     }
 
     fn asker() -> Summary {
@@ -1051,6 +1168,17 @@ mod tests {
                 Summary {
                     failed: Some(CantReach),
                     ..delivered
+                },
+                before,
+                (Failed, Some(CantReach), false),
+            ),
+            (
+                "the route failed the thread after this agent's latest failed too",
+                Summary {
+                    mine_latest: true,
+                    mine_failed: Some(RanOut),
+                    failed: Some(CantReach),
+                    ..they_wrote
                 },
                 before,
                 (Failed, Some(CantReach), false),

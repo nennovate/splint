@@ -43,9 +43,9 @@ const MAX_SHORT_ANSWER_BYTES: usize = 256 * 1024;
 /// 256 KiB, each with identities of a small bounded size, with room for the fields around them, so
 /// this is what Signet reads of one page, and of all the pages of one listing together. A page over
 /// this can't be read or cleared, so it would jam the inbox if a sender could cause one. Every field
-/// a sender controls has to stay bounded for that reason: the e2e run checks the real routes refuse
-/// an envelope one character over 256 KiB and an identity with padding, and reads a flood of the
-/// largest messages through them.
+/// a sender controls has to stay bounded for that reason. A host reads no body over 512 KiB, so it
+/// holds no longer message, and the e2e run checks the real routes refuse an identity with padding
+/// and reads a flood of long messages through them.
 const MAX_INBOX_PAGE_BYTES: usize = 32 * 1024 * 1024;
 /// How many pages of one listing Signet follows. A host cuts a page at about 1 MiB, so this is past
 /// anything it holds for one agent. A host that still says there's more isn't taken at its word for

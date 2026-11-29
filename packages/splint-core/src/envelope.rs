@@ -16,7 +16,6 @@ use crate::{
 pub(crate) const ENVELOPE_TYPE: &str = "splint-envelope";
 const ENVELOPE_VERSION: u8 = 1;
 const NONCE_LEN: usize = 16;
-const MESSAGE_ID_HEX_LEN: usize = 64;
 
 /// Hash of the signed payload. It never covers the signature, because ECDSA signatures are
 /// randomized and can be altered, while the ID has to stay the same across retries.
@@ -42,16 +41,8 @@ impl MessageId {
     /// A hash in lowercase hex. An ID in a signed field that nothing else reads could hold anything,
     /// so it's checked wherever one comes from a counterparty, or from an agent naming one to ack.
     pub fn is_well_formed(&self) -> bool {
-        is_sha256_hex(&self.0)
+        crate::identity::is_sha256_hex(&self.0)
     }
-}
-
-/// A SHA-256 written the one way Splint writes one: 64 lowercase hex digits.
-pub(crate) fn is_sha256_hex(text: &str) -> bool {
-    text.len() == MESSAGE_ID_HEX_LEN
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Serialize, Deserialize)]

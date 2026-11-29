@@ -46,9 +46,6 @@ const HOST_B: &str = "b.example:7002";
 const ACCESS_METHOD: &str = "POST";
 const ACCESS_PATH: &str = "/v0/inbox/ack";
 const ACCESS_BODY: &[u8] = b"{\"seqs\":[1]}";
-const MAX_COMPACT_LEN: usize = 256 * 1024;
-/// An envelope has more room, for a thread body of up to a mebibyte.
-const MAX_ENVELOPE_LEN: usize = 3 * 1024 * 1024;
 const DEFAULT_SECS: u64 = 600;
 /// No call here should take more than a moment, even on a busy machine.
 const HANG_AFTER: Duration = Duration::from_secs(60);
@@ -148,13 +145,6 @@ impl Kind {
             Self::Envelope => ENVELOPE_TYPE,
             Self::Delivery => DELIVERY_TYPE,
             Self::Access => ACCESS_TYPE,
-        }
-    }
-
-    fn max_len(self) -> usize {
-        match self {
-            Self::Envelope => MAX_ENVELOPE_LEN,
-            Self::Delivery | Self::Access => MAX_COMPACT_LEN,
         }
     }
 }
@@ -1062,8 +1052,10 @@ fn hostile_key_document(world: &World, rng: &mut Rng, tally: &mut Tally) {
     tally.outcome("key document", "parse", &result);
 }
 
-/// The limit and the clock, against a model of what each should do at its edge.
-fn clock_and_size_edges(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(), String> {
+/// The clock, against a model of what each kind should do at its edge. Each size cap is shown by a
+/// genuinely signed object at it and one past it, in splint-core's own tests, as anything padded here
+/// would break its signature whatever the cap.
+fn clock_edges(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(), String> {
     let kind = KINDS
         .get(rng.below(KINDS.len()))
         .copied()
@@ -1077,19 +1069,6 @@ fn clock_and_size_edges(world: &World, rng: &mut Rng, tally: &mut Tally) -> Resu
     };
     if result.is_ok() != should_pass {
         return Err(format!("{kind} at clock {now} gave {result:?}"));
-    }
-    if rng.below(64) == 0 {
-        let padding = kind.max_len().saturating_sub(world.compact(kind).len());
-        let oversized = format!(
-            "{}{}",
-            world.compact(kind),
-            "A".repeat(padding + 1 + rng.below(16))
-        );
-        let result = world.verify(kind, &oversized, NOW);
-        tally.outcome("over the size limit", &kind.to_string(), &result);
-        if result != Err(Error::Malformed) {
-            return Err(format!("{kind} over the limit gave {result:?}"));
-        }
     }
     Ok(())
 }
@@ -1170,7 +1149,7 @@ fn one_iteration(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(), 
             hostile_key_document(world, rng, tally);
             hostile_wire_types(world, rng, tally)
         }
-        _ => clock_and_size_edges(world, rng, tally),
+        _ => clock_edges(world, rng, tally),
     }
 }
 
