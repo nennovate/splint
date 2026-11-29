@@ -13,10 +13,9 @@ use crate::{
     CLOCK_TOLERANCE_SECS, Error, Identity, MAX_MESSAGE_LIFETIME_SECS, SigningKey, SplintId, jws,
 };
 
-const ENVELOPE_TYPE: &str = "splint-envelope";
+pub(crate) const ENVELOPE_TYPE: &str = "splint-envelope";
 const ENVELOPE_VERSION: u8 = 1;
 const NONCE_LEN: usize = 16;
-const MESSAGE_ID_HEX_LEN: usize = 64;
 
 /// Hash of the signed payload. It never covers the signature, because ECDSA signatures are
 /// randomized and can be altered, while the ID has to stay the same across retries.
@@ -42,11 +41,7 @@ impl MessageId {
     /// A hash in lowercase hex. An ID in a signed field that nothing else reads could hold anything,
     /// so it's checked wherever one comes from a counterparty, or from an agent naming one to ack.
     pub fn is_well_formed(&self) -> bool {
-        self.0.len() == MESSAGE_ID_HEX_LEN
-            && self
-                .0
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        crate::identity::is_sha256_hex(&self.0)
     }
 }
 
@@ -467,11 +462,11 @@ mod tests {
         .unwrap()
     }
 
-    /// A genuine, correctly signed envelope over 256 KiB is refused and one at it is read, so a sender
+    /// A genuine, correctly signed envelope over 3 MiB is refused and one at it is read, so a sender
     /// can't make a reader decode and verify an object of any size, and a cap that drifts is noticed.
     #[test]
     fn a_genuine_envelope_over_the_size_cap_is_refused() {
-        const CAP: usize = 256 * 1024;
+        const CAP: usize = 3 * 1024 * 1024;
         let (key, ana) = agent();
         let (_, ben) = agent();
         let signed = |body_len: usize| {

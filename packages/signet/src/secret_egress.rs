@@ -12,13 +12,14 @@ use crate::Signet;
 use crate::agent_api::ApiError;
 use crate::host_client::HostError;
 
-/// Said of text no envelope could carry, which is refused before anything looks at it.
+/// Said of text longer than Signet sends, which is refused before anything looks at it.
 const TOO_LONG: &str =
-    "too_long: that's longer than any envelope carries, so nothing was signed or sent";
+    "too_long: that's more than Signet sends in one message, so nothing was signed or sent";
 
 /// Refuses `text` if it holds a secret. It names only the kind, so nothing of the text goes back,
-/// and nothing of it is logged. Text longer than any envelope is refused unread, and the look itself
-/// runs off the threads that answer calls, so a fooled agent's long text holds up nothing else.
+/// and nothing of it is logged. Text longer than [`MAX_SCANNED_BYTES`] is refused unread, and the
+/// look itself runs off the threads that answer calls, so a fooled agent's long text holds up nothing
+/// else.
 pub async fn refuse_secrets(signet: &Signet, text: &str) -> Result<(), ApiError> {
     if text.is_empty() {
         return Ok(());

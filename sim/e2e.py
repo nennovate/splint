@@ -60,10 +60,11 @@ REACHED = ("at_their_host", "delivered")
 WAIT_SECONDS = 30
 MIB = 1024 * 1024
 DAY = 24 * 60 * 60
-# The most messages a host puts in one page of an inbox, and the longest envelope it can hold. A page
-# of the longest holds only a few, as a host cuts one at about a megabyte.
+# The most messages a host puts in one page of an inbox, and a long envelope: 256 KiB, the most one
+# could be before an envelope had room for a thread body. A page of them holds only a few, as a host
+# cuts one at about a megabyte.
 INBOX_PAGE_MESSAGES = 100
-MAX_ENVELOPE_CHARS = 256 * 1024
+LONG_ENVELOPE_CHARS = 256 * 1024
 # What five contacts can send of words in a day, at 20 each.
 FLOOD_MESSAGES = 100
 # Enough to take a page past Signet's limit, and well within a host's limit on a request.
@@ -2359,32 +2360,32 @@ def an_identity_cant_be_padded(net: Network) -> None:
     check("control: and his host holds it", held == "1", held)
 
 
-def the_envelope_limit_holds_at_each_route(net: Network) -> None:
-    """Signet's limit on an inbox page counts on this limit, so a longer envelope could jam an inbox."""
+def each_route_takes_a_long_envelope_but_not_a_respelled_header(net: Network) -> None:
+    """Signet's limit on an inbox page counts on each envelope being bounded. On these routes that is
+    the host's limit on a request body, 512 KiB, though no sim yet checks that a genuine envelope past
+    it is refused. Here one of 256 KiB goes through both routes, and the same envelope with a space
+    in its header is refused at both, as no length makes another spelling of a header right."""
     key, sender, recipient = net.key_of("mallory"), net.ids["mallory"], net.ids["ben"]
     identity = net.agent_identity("mallory")
     outbound = f"http://{net.domain['a']}/v0/outbound"
-    at_limit = body_to_reach(key, sender, recipient, MAX_ENVELOPE_CHARS)
-    # Base64 can't make a payload of every length, and a space in the header reaches the ones it can't.
-    over_limit = body_to_reach(key, sender, recipient, MAX_ENVELOPE_CHARS + 1, header_spaces=1)
+    long_body = body_to_reach(key, sender, recipient, LONG_ENVELOPE_CHARS)
 
-    def longest() -> str:
-        return signed_envelope(key, sender, recipient, at_limit)
+    def long() -> str:
+        return signed_envelope(key, sender, recipient, long_body)
 
-    def too_long() -> str:
-        return signed_envelope(key, sender, recipient, over_limit, header_spaces=1)
+    def respelled() -> str:
+        return signed_envelope(key, sender, recipient, long_body, header_spaces=1)
 
-    fields = {"envelope": too_long(), "recipient_host": net.domain["b"]}
-    check("control: that envelope is one character over", len(fields["envelope"]) == MAX_ENVELOPE_CHARS + 1)
+    fields = {"envelope": respelled(), "recipient_host": net.domain["b"]}
     status = http("POST", outbound, fields)[0]
-    check("a host won't send an envelope one character over the limit", status == 400, status)
-    status = net.deliver(too_long(), identity)
+    check("a host won't send an envelope with a space in its header", status == 400, status)
+    status = net.deliver(respelled(), identity)
     check("a peer can't deliver one either", status == 400, status)
 
-    fields = {"envelope": longest(), "recipient_host": net.domain["b"]}
+    fields = {"envelope": long(), "recipient_host": net.domain["b"]}
     status = http("POST", outbound, fields)[0]
-    check("control: a host sends one at the limit", status == 200, status)
-    status = net.deliver(longest(), identity)
+    check("control: with its header as signed, a host sends it", status == 200, status)
+    status = net.deliver(long(), identity)
     check("control: and a peer can deliver one", status == 200, status)
     arrived = wait_until(lambda: len(net.bodies("ben")) == 2)
     check("control: and Ben gets both", arrived, len(net.bodies("ben")))
@@ -2397,8 +2398,8 @@ FLOOD_SENDERS = 5
 def a_flooded_inbox_comes_in_pages_and_all_of_it_is_read(net: Network) -> None:
     """Senders flood Ben through the real routes, with nothing but what any agent can send.
 
-    the_envelope_limit_holds_at_each_route shows each message is as long as a host accepts, and
-    an_identity_cant_be_padded that an identity can't be padded. One contact can send 20 messages of
+    Each message is 256 KiB, as long as an envelope could be before thread bodies, and
+    an_identity_cant_be_padded shows an identity can't be padded. One contact can send 20 messages of
     words a day, so the flood takes five of them. A host used to give all hundred in one page, over
     25 MiB, and now gives as many as fit in about a megabyte, so Ben reads and clears it page by page.
     """
@@ -2414,7 +2415,7 @@ def a_flooded_inbox_comes_in_pages_and_all_of_it_is_read(net: Network) -> None:
     for flood in floods:
         net.put_rules(flood, net.sign_rules(flood, [net.contact_entry("ben")]))
         sender = net.ids[flood]
-        body = body_to_reach(net.key_of(flood), sender, recipient, MAX_ENVELOPE_CHARS)
+        body = body_to_reach(net.key_of(flood), sender, recipient, LONG_ENVELOPE_CHARS)
         for _ in range(per_sender):
             envelope = signed_envelope(net.key_of(flood), sender, recipient, body)
             fields = {"envelope": envelope, "recipient_host": net.domain["b"]}
@@ -2423,7 +2424,7 @@ def a_flooded_inbox_comes_in_pages_and_all_of_it_is_read(net: Network) -> None:
             statuses.add(http("POST", outbound, fields)[0])
             sent.add(message_id_of(envelope))
     check("control: the host takes every message at that length", statuses == {200}, statuses)
-    check("control: and they are exactly at the limit", len(envelope) == MAX_ENVELOPE_CHARS, len(envelope))
+    check("control: and each is 256 KiB", len(envelope) == LONG_ENVELOPE_CHARS, len(envelope))
 
     def waiting(agent: str) -> int:
         return int(net.postgres.sql("host_b", f"SELECT count(*) FROM inbox WHERE recipient = '{net.ids[agent]}' AND NOT acked"))
@@ -2447,7 +2448,7 @@ def a_flooded_inbox_comes_in_pages_and_all_of_it_is_read(net: Network) -> None:
         ids = [message["verified"]["message_id"] for message in messages]
         net.agent("ben", "POST", "/v0/inbox/ack", {"message_ids": ids}, timeout=120)
     seen = [message["verified"]["message_id"] for messages in pages for message in messages]
-    check("a host gives a flood of the largest messages a few at a time", len(pages) > 1 and len(pages[0]) < FLOOD_MESSAGES, [len(messages) for messages in pages][:5])
+    check("a host gives a flood of long messages a few at a time", len(pages) > 1 and len(pages[0]) < FLOOD_MESSAGES, [len(messages) for messages in pages][:5])
     check("Signet reads and clears page after page, and Ben gets every message", set(seen) == sent, (len(set(seen)), len(sent)))
     check("each of them once", len(seen) == len(set(seen)), len(seen))
     first_page = [message["untrusted"]["body"] for message in pages[0]] if pages else []
@@ -2964,7 +2965,7 @@ def main() -> int:
             a_peer_cant_swap_its_key_once_pinned,
             oversized_responses_are_refused,
             an_identity_cant_be_padded,
-            the_envelope_limit_holds_at_each_route,
+            each_route_takes_a_long_envelope_but_not_a_respelled_header,
             a_flooded_inbox_comes_in_pages_and_all_of_it_is_read,
             a_signet_holds_only_so_many_bodies_at_once,
             registration_cant_take_over_a_handle,

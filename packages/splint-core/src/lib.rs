@@ -1,4 +1,4 @@
-//! Splint's core objects: keys, identities, signed envelopes, proofs and requests.
+//! Splint's core objects: keys, identities, signed envelopes, proofs, requests and threads.
 //!
 //! Wire formats here are working versions and can change until the owner freezes them.
 
@@ -46,6 +46,7 @@ mod sealing;
 pub mod secrets_in_text;
 #[cfg(test)]
 mod spec_vectors;
+pub mod thread;
 pub mod transport;
 #[cfg(test)]
 mod wycheproof;

@@ -258,8 +258,8 @@ def every_place_words_leave_refuses_every_secret(net: e2e.Network) -> None:
     for step, field in (("clarify", "reason"), ("progress", "status"), ("decline", "reason")):
         refused = refused_by_kind(move(net, "val", request, step, {field: code}))
         check(f"a {step} word that's a recovery code is refused", refused == (403, "holds_secret", "recovery_code"), refused)
-    refused = refused_by_kind(net.send("uma", "val", f"{net.tokens['uma']} {'x' * e2e.MAX_ENVELOPE_CHARS}"))
-    check("a note too long for any envelope is refused before it's looked at", refused[:2] == (400, "too_long"), refused)
+    refused = refused_by_kind(net.send("uma", "val", f"{net.tokens['uma']} {'x' * e2e.LONG_ENVELOPE_CHARS}"))
+    check("a note longer than Signet sends is refused before it's looked at", refused[:2] == (400, "too_long"), refused)
     # A proposed type's words are its writer's too, looked at run together. Review of the v0 stack:
     # nothing showed the look runs on a proposal at all.
     key = scalar_of(net, "uma").hex()

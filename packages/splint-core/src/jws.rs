@@ -9,13 +9,29 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
+use crate::envelope::ENVELOPE_TYPE;
 use crate::passkey::MAX_SEGMENT_CHARS;
 use crate::{Error, PublicKey, SigningKey};
 
 const ES256: &str = "ES256";
 const WA256: &str = "WA256";
 const P256_SIGNATURE_LEN: usize = 64;
+/// The most a signed object can be, apart from an envelope.
 pub(crate) const MAX_COMPACT_LEN: usize = 256 * 1024;
+/// The most an envelope can be, so that it can carry a thread body of up to a mebibyte. A `const`
+/// assertion beside `thread::MAX_BODY_BYTES` shows one fits.
+pub(crate) const MAX_ENVELOPE_LEN: usize = 3 * 1024 * 1024;
+
+/// The longest compact form read as `typ`, the type the caller expects, whatever the header claims.
+/// Only an envelope gets more than 256 KiB, so every other signed object, such as a host ID or a
+/// delivery proof, stays as small as it was.
+fn max_len(typ: &str) -> usize {
+    if typ == ENVELOPE_TYPE {
+        MAX_ENVELOPE_LEN
+    } else {
+        MAX_COMPACT_LEN
+    }
+}
 
 /// What an owner key signs, and nothing else may be signed by a passkey. Each is verified only through
 /// the owner's identity, never under a bare key, so nothing can check one the wrong way.
@@ -162,7 +178,7 @@ pub(crate) struct Parts<'a> {
 }
 
 pub(crate) fn parse<'a>(compact: &'a str, typ: &str) -> Result<Parts<'a>, Error> {
-    if compact.len() > MAX_COMPACT_LEN {
+    if compact.len() > max_len(typ) {
         return Err(Error::Malformed);
     }
     let (signing_input, signature) = compact.rsplit_once('.').ok_or(Error::Malformed)?;
@@ -236,4 +252,54 @@ pub(crate) fn verify(compact: &str, key: &PublicKey, typ: &str) -> Result<Vec<u8
         Signature::Passkey(_) => return Err(Error::BadSignature),
     }
     Ok(parts.payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bug caught: a cap that drifts, or the envelope's room spreading to other types, so a signed
+    /// object could make a reader decode and check more than it should, or a reader refuse one the
+    /// protocol allows. For each type, the longest genuine object of at most 256 KiB is read and the
+    /// shortest past it is refused, while an envelope past it is still read.
+    #[test]
+    fn only_an_envelope_may_be_over_256_kib() {
+        // The protocol's number, written out rather than read from the code under test.
+        const CAP: usize = 256 * 1024;
+        let key = SigningKey::generate().unwrap();
+        let signer = crate::test_identity(&key);
+        let signed =
+            |typ: &str, payload_len: usize| sign(&key, typ, &vec![b'a'; payload_len]).unwrap();
+        let mut lengths = Vec::new();
+        for typ in [
+            "splint-rules",
+            "splint-delivery",
+            "splint-host-id",
+            "splint-access",
+            "splint-key-add",
+        ] {
+            // The longest payload whose object fits, found by halving; base64 skips some lengths.
+            let (mut fits, mut over) = (0, CAP);
+            while over - fits > 1 {
+                let middle = fits + (over - fits) / 2;
+                if signed(typ, middle).len() <= CAP {
+                    fits = middle;
+                } else {
+                    over = middle;
+                }
+            }
+            let (largest, smallest_over) = (signed(typ, fits), signed(typ, over));
+            assert!(signer.verify(&largest, typ).is_ok(), "{typ}");
+            assert_eq!(
+                signer.verify(&smallest_over, typ).err(),
+                Some(Error::Malformed),
+                "{typ}"
+            );
+            lengths.extend([largest.len(), smallest_over.len()]);
+        }
+        // Control: across the types, the edge is met exactly, at the cap and one past it.
+        assert!(lengths.contains(&CAP) && lengths.contains(&(CAP + 1)));
+        let envelope = signed(ENVELOPE_TYPE, CAP);
+        assert!(envelope.len() > CAP && signer.verify(&envelope, ENVELOPE_TYPE).is_ok());
+    }
 }
