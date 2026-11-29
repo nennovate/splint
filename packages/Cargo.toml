@@ -19,7 +19,7 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 # The pieces `axum::serve` is made of, already built for it, named so a host can set what that leaves out.
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "server", "service", "tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
-rlimit = "0.11"
+rlimit = "0.12"
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
