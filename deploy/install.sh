@@ -10,6 +10,10 @@
 # BINARY_DIR holds binaries already built for this machine, so a small server needn't compile.
 # SPLINT_BACKUP_RECIPIENT is the public half of an age key whose private half stays off this server.
 # Without it, or one saved by an earlier run, there are no backups, rather than plain ones.
+# SPLINT_BACKUP_TO=REMOTE:PATH is where each backup is copied, off this server, with rclone, and
+# SPLINT_BACKUP_RCLONE_CONF=FILE is the rclone config that says what REMOTE is, which goes to
+# /etc/splint/backup-rclone.conf. Each is kept for later runs, and given again it changes. Given with
+# nothing after it, SPLINT_BACKUP_TO stops the copies, and backups stay on this server.
 # SPLINT_SIGNUP is open, the usual, where agents join with no code under the limits in limits.env,
 # or code, where every agent needs a signup code. Given on a later run it changes which, and left
 # out it keeps what the host has.
@@ -45,6 +49,11 @@ case "$signup" in
     exit 1
     ;;
 esac
+rclone_conf=${SPLINT_BACKUP_RCLONE_CONF:-}
+if [ -n "$rclone_conf" ] && [ ! -f "$rclone_conf" ]; then
+    echo "SPLINT_BACKUP_RCLONE_CONF names $rclone_conf, which isn't a file" >&2
+    exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 checkout=$(dirname "$here")
 # Where a person who opens this host in a browser is sent, if anywhere: what this run was given, or
@@ -62,6 +71,7 @@ readonly MAX_CONNECTIONS_PER_ADDRESS=128
 readonly SETTINGS=/etc/splint/host.env
 readonly LIMITS=/etc/splint/limits.env
 readonly KEPT_NAMES=/etc/splint/reserved-names
+readonly BACKUP_RCLONE_CONF=/etc/splint/backup-rclone.conf
 # What a first install makes, for a host to hand out past its open limits or where it takes codes alone.
 readonly FIRST_SIGNUP_CODES=20
 
@@ -94,7 +104,7 @@ secure_the_server() {
     limit_connections_per_address
     ufw --force enable >/dev/null
     apt-get update -qq
-    apt-get install -y -qq unattended-upgrades postgresql curl gnupg age \
+    apt-get install -y -qq unattended-upgrades postgresql curl gnupg age rclone \
         debian-keyring debian-archive-keyring apt-transport-https ca-certificates >/dev/null
     printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' \
         >/etc/apt/apt.conf.d/20auto-upgrades
@@ -365,6 +375,41 @@ write_settings() {
         chmod 644 /etc/splint/backup-recipient.new
         mv /etc/splint/backup-recipient.new /etc/splint/backup-recipient
     fi
+    if [ -n "${SPLINT_BACKUP_TO+given}" ]; then
+        sed -i '/^SPLINT_BACKUP_TO=/d' "$SETTINGS"
+        if [ -n "$SPLINT_BACKUP_TO" ]; then
+            printf 'SPLINT_BACKUP_TO=%s\n' "$SPLINT_BACKUP_TO" >>"$SETTINGS"
+        fi
+    fi
+    # It holds the destination's credential, so only root and the backup's user can read it.
+    if [ -n "$rclone_conf" ]; then
+        install -m 640 -o root -g splint "$rclone_conf" "$BACKUP_RCLONE_CONF.new"
+        mv "$BACKUP_RCLONE_CONF.new" "$BACKUP_RCLONE_CONF"
+    fi
+}
+
+# A destination that refuses what's in the rclone config would otherwise show only in the log of the
+# first backup, hours from now. So this writes a small file there, reads it back and deletes it, the
+# way a backup run would reach it: with splint-backup.service's own settings, so as its user, in its
+# sandbox and with SPLINT_BACKUP_TO as systemd reads it from host.env. It says plainly if any of
+# that failed, and the install carries on either way.
+check_backup_destination() {
+    local to check said like_a_backup
+    mapfile -t like_a_backup < <(sed -n '/^\[Service\]/,/^\[/s/^\([A-Z][A-Za-z]*=.*\)/--property=\1/p' \
+        "$here/splint-backup.service" | grep -v '^--property=\(Type\|ExecStart\)=')
+    local run=(systemd-run --quiet --wait --pipe --collect "${like_a_backup[@]}")
+    to=$("${run[@]}" printenv SPLINT_BACKUP_TO || true)
+    if [ -z "$to" ]; then
+        return
+    fi
+    check=$to/install-check-$(head -c 8 /etc/machine-id)
+    local rclone=("${run[@]}" rclone --config "$BACKUP_RCLONE_CONF" --quiet)
+    if echo splint | "${rclone[@]}" rcat "$check" && said=$("${rclone[@]}" cat "$check") &&
+        [ "$said" = splint ] && "${rclone[@]}" deletefile "$check"; then
+        echo "Backups are copied to $to, which took a test file, gave it back and deleted it."
+        return
+    fi
+    echo "Backups can't be copied to $to, by what rclone said above, so they stay on this server until that's put right in $BACKUP_RCLONE_CONF or SPLINT_BACKUP_TO. Then run this again, or check with: sudo systemctl start splint-backup" >&2
 }
 
 # The new host reads this server's settings before the one running is stopped, so a setting it
@@ -421,6 +466,7 @@ else
     systemctl disable --now splint-backup.timer 2>/dev/null || true
     echo "No SPLINT_BACKUP_RECIPIENT, so no backups are taken." >&2
 fi
+check_backup_destination
 systemctl restart splint-host.service
 systemctl restart caddy
 settle_signup_codes

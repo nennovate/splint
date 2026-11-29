@@ -3,13 +3,32 @@ Description=Splint database and host key backup
 # Ordered after Postgres and not tied to it. Requires= would start a Postgres someone stopped by hand.
 # A backup while it's stopped fails, and the next timer run tries again.
 After=postgresql.service
+# The copy needs the network, and a run the server missed while it was off starts as it boots.
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot
 User=splint
 Group=splint
+# For SPLINT_BACKUP_TO and SPLINT_BACKUP_KEEP_SECS. Without the file, the sets stay on this server.
+EnvironmentFile=-/etc/splint/host.env
 ExecStart=/usr/local/bin/splint-backup
+# rclone waits 30 seconds to connect, gives up on a connection that has sent nothing for 2 minutes,
+# and on a step it has tried 3 times. So a destination that takes the connection and then hangs fails
+# a run about 8 minutes on when it hangs partway through a file. It takes longer when it hangs as a
+# set's folder is made there, as each of the set's files waits for the one before to give up. A line
+# in host.env changes any of these. Whatever holds a run, systemd stops it after 5 hours, before the
+# next is due, and a long copy cut off that way carries on at the next run from the files already
+# there.
+Environment=RCLONE_CONTIMEOUT=30s RCLONE_TIMEOUT=2m RCLONE_LOW_LEVEL_RETRIES=3 RCLONE_RETRIES=1
+TimeoutStartSec=5h
+# A long first copy to the destination shouldn't slow the host.
+Nice=10
+IOSchedulingClass=idle
 NoNewPrivileges=yes
+# rclone reads its config in /etc/splint, and with everything it needs in there it writes nothing
+# else, so the sets' folder is the one place the run writes.
 ProtectSystem=strict
 ReadWritePaths=/var/backups/splint
 ProtectHome=yes
