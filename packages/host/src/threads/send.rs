@@ -22,7 +22,7 @@ use crate::lookup::{self, Looked};
 use crate::{Host, database, delivery};
 
 /// How long an ask's lookup has before the ask is kept to be looked up again by the delivery worker.
-pub const LOOKUP_WITHIN: Duration = Duration::from_secs(2);
+const LOOKUP_WITHIN: Duration = Duration::from_secs(2);
 /// A later message, a close or a receipt lives at least this long, so one queued behind a slow ask,
 /// or sent close to the deadline, outlives it.
 const LATER_LIVES_SECS: u64 = 7 * 24 * 60 * 60;
@@ -39,7 +39,7 @@ const QUEUE_FULL: &str = "this agent has too much waiting to go out";
 /// whitespace, line breaks and hidden characters are taken out, so spacing a key out, wrapping it or
 /// breaking it with invisible characters doesn't get it past, and in either case, so neither does
 /// writing its start in capitals.
-pub fn holds_a_key(text: &str) -> bool {
+fn holds_a_key(text: &str) -> bool {
     let squeezed: String = text
         .chars()
         .filter(|c| {

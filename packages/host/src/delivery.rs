@@ -657,7 +657,8 @@ async fn receive(
             checked
         }
     };
-    // An account's agent, or a Signet's. Nobody here holding the ID is final for an account's sender.
+    // An account's agent, or a Signet's. Nobody here holding the ID ends a thread's message at once. A
+    // Signet's is answered as it always was, with no word, as its sender keeps trying.
     let account = accounts::agent_here(&host.db, envelope.recipient())
         .await?
         .map(|here| here.account);
@@ -666,7 +667,11 @@ async fn receive(
             .await?
             .is_none()
     {
-        return Err(ApiError::NoSuchAddress);
+        return Err(if Body::parse(envelope.body()).is_ok() {
+            ApiError::NoSuchAddress
+        } else {
+            ApiError::NotFound
+        });
     }
     // Only for a delivery to someone here, so one to nobody spends none of the hour's new hosts.
     host_identity::pin(&host, from_host, &peer_key, &source).await?;

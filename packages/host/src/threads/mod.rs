@@ -99,17 +99,17 @@ pub const SCHEMA: &str = "
 pub const SPLINT_ROUTE: &str = "splint";
 /// How a message's sender was proven: this agent's own, or signed by a key its host keeps for the
 /// sender and delivered with that host's proof, both checked here.
-pub const PROVEN_SELF: &str = "self";
-pub const PROVEN_BY_HOST: &str = "host";
+const PROVEN_SELF: &str = "self";
+const PROVEN_BY_HOST: &str = "host";
 /// What an ask a close took back before it left is marked, beside the reasons a message fails.
-pub const WITHDRAWN: &str = "withdrawn";
+const WITHDRAWN: &str = "withdrawn";
 
 const ID_CHARS: usize = 12;
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 const NO_ENVELOPE_ID_BYTES: usize = 32;
 
 /// A thread's ID here, 12 base32 characters: 60 random bits, which tools show and agents name it by.
-pub fn new_id() -> Result<String, ApiError> {
+fn new_id() -> Result<String, ApiError> {
     let mut bytes = [0_u8; 8];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -126,7 +126,7 @@ pub fn new_id() -> Result<String, ApiError> {
 
 /// An ID for a message that has no envelope yet, as an ask waiting to be looked up: 64 hex, so it
 /// stands where its `MessageId` will, and random, so it names nothing else.
-pub fn id_without_envelope() -> Result<String, ApiError> {
+fn id_without_envelope() -> Result<String, ApiError> {
     let mut bytes = [0_u8; NO_ENVELOPE_ID_BYTES];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -144,7 +144,7 @@ pub fn said(closed_by: ClosedBy) -> &'static str {
 }
 
 /// One of the fixed words splint-core's types serialize to, as it's stored.
-pub fn word_of<T: Serialize>(value: T) -> Option<String> {
+fn word_of<T: Serialize>(value: T) -> Option<String> {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(word)) => Some(word),
         _ => None,
@@ -152,14 +152,14 @@ pub fn word_of<T: Serialize>(value: T) -> Option<String> {
 }
 
 /// A stored word read back as its type. Anything else is none of them.
-pub fn read_word<T: DeserializeOwned>(word: Option<&str>) -> Option<T> {
+fn read_word<T: DeserializeOwned>(word: Option<&str>) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(word?.to_owned())).ok()
 }
 
 /// Whether the account knows `counterpart`, an address: it's one of the account's own agents, or an
 /// agent of the account has sent them words or files. A bare close doesn't count, so closing a
 /// stranger's request with nothing said leaves them a stranger.
-pub async fn known<'e>(
+async fn known<'e>(
     db: impl sqlx::PgExecutor<'e>,
     account: &str,
     counterpart: &str,
@@ -183,19 +183,19 @@ pub async fn known<'e>(
 }
 
 /// A message as it's stored on a thread.
-pub struct NewMessage<'a> {
+struct NewMessage<'a> {
     /// Its `MessageId`, or for one with no envelope yet, an ID from [`id_without_envelope`].
-    pub id: &'a str,
-    pub from_me: bool,
-    pub closes: bool,
-    pub text: &'a str,
+    id: &'a str,
+    from_me: bool,
+    closes: bool,
+    text: &'a str,
     /// The file references it carries, as JSON.
-    pub files: Option<String>,
-    pub approved: Option<Approved>,
-    pub envelope: Option<&'a str>,
-    pub sender_identity: Option<&'a str>,
-    pub proven: &'static str,
-    pub proven_by: Option<&'a str>,
+    files: Option<String>,
+    approved: Option<Approved>,
+    envelope: Option<&'a str>,
+    sender_identity: Option<&'a str>,
+    proven: &'static str,
+    proven_by: Option<&'a str>,
 }
 
 /// Stores a message on a thread, in the caller's transaction, under the thread's row lock, which it
@@ -204,7 +204,7 @@ pub struct NewMessage<'a> {
 /// side's latest, adds a close to the closes held, and for the other side's message moves
 /// `changed_seq`. It gives the message's place in this host's order, or none for one stored already,
 /// which a replay is.
-pub async fn store_message(
+async fn store_message(
     transaction: &mut Transaction<'_, Postgres>,
     agent: &str,
     thread: &str,
@@ -273,7 +273,7 @@ pub async fn store_message(
 }
 
 /// How who closed is stored: `me` for this agent.
-pub fn stored(closed_by: ClosedBy) -> &'static str {
+fn stored(closed_by: ClosedBy) -> &'static str {
     match closed_by {
         ClosedBy::Me => "me",
         ClosedBy::Them => "them",
@@ -281,7 +281,7 @@ pub fn stored(closed_by: ClosedBy) -> &'static str {
     }
 }
 
-pub fn closed_by_from(stored: Option<&str>) -> Option<ClosedBy> {
+fn closed_by_from(stored: Option<&str>) -> Option<ClosedBy> {
     match stored? {
         "me" => Some(ClosedBy::Me),
         "them" => Some(ClosedBy::Them),
@@ -345,10 +345,7 @@ pub async fn failed(
 }
 
 /// Tells `waits` the agent has something new, once the transaction commits.
-pub async fn wake(
-    transaction: &mut Transaction<'_, Postgres>,
-    agent: &str,
-) -> Result<(), sqlx::Error> {
+async fn wake(transaction: &mut Transaction<'_, Postgres>, agent: &str) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_notify('splint_wake', $1)")
         .bind(agent)
         .execute(&mut **transaction)
