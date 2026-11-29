@@ -16,7 +16,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use super::send;
-use crate::api_error::ApiError;
+use crate::api_error::{ApiError, ToolRefusal};
 use crate::{Host, answers, database};
 
 /// The line that ends every answer with something the other side wrote in it.
@@ -35,6 +35,8 @@ const MESSAGES_PER_READ: i64 = 50;
 const MOST_PICKED_UP: usize = 1_000;
 /// Requests one `wait` answers with. Any more come at the next one, from its cursor.
 const WAIT_PAGE: i64 = 50;
+/// An answer only ever says to read on from a character that a message's words reach.
+const PAST_THE_END: &str = "from_char is past the end of that message's words";
 
 /// One request as `list` and `wait` show it, and as `get_request` starts.
 const LISTED: &str = "
@@ -483,8 +485,10 @@ fn cut_to_fit(text: &str) -> (String, bool) {
 /// A request's messages after the first `after` of them, in this host's order, with the first one's
 /// words from `from_char`, as many as fit one answer. It marks the request read up to the last
 /// message it gives whole. At the answerer's host, on an open request, it picks up the asker's messages
-/// it gives whole, and queues one receipt naming them. When there's no room to queue the receipt it
-/// marks none, so the next read tries again.
+/// it gives whole, and queues one receipt naming them. When there's no room to queue the receipt, or
+/// the host can't open the agent's key to sign it, it marks none, so the next read tries again, and
+/// still gives what it read. A `from_char` at or past the end of the first message's words is refused,
+/// as nothing of that message would be given.
 pub async fn read(
     host: &Host,
     agent: &SplintId,
@@ -544,7 +548,11 @@ pub async fn read(
     for (place, row) in rows.iter().enumerate() {
         let index = after.saturating_add(i64::try_from(place).unwrap_or(i64::MAX));
         let piece: Option<String> = row.try_get("piece")?;
-        let (piece, ends) = cut_to_fit(piece.as_deref().unwrap_or_default());
+        let piece = piece.unwrap_or_default();
+        if place == 0 && from_char > 0 && piece.is_empty() {
+            return Err(ApiError::BadRequest(PAST_THE_END));
+        }
+        let (piece, ends) = cut_to_fit(&piece);
         let message = shown(row, &thread, piece, !ends)?;
         let bytes = serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len());
         // The first goes in however long, so a read always moves on.
@@ -591,7 +599,13 @@ pub async fn read(
         picked_up.sort_by(|left, right| right.0.cmp(&left.0));
         picked_up.truncate(MOST_PICKED_UP);
         let ids: Vec<MessageId> = picked_up.into_iter().map(|(_, id)| id).collect();
-        if send::queue_receipt(host, &mut reading, agent, request, &locked, &ids).await? {
+        let queued =
+            match send::queue_receipt(host, &mut reading, agent, request, &locked, &ids).await {
+                // Reading needs no key. Its host logged why it can't sign.
+                Err(ApiError::Tool(ToolRefusal::CantSign)) => false,
+                queued => queued?,
+            };
+        if queued {
             let named: Vec<&str> = ids.iter().map(MessageId::as_str).collect();
             sqlx::query(
                 "UPDATE messages SET picked_up_at = now()

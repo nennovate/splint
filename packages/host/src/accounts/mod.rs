@@ -31,7 +31,7 @@ use sqlx::postgres::PgConnection;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api_error::{ApiError, ToolRefusal};
-use crate::{Host, database, delivery};
+use crate::{Host, database, delivery, threads};
 
 // The tables an account was kept in before, with an owner ID and its keys, go: no host kept accounts
 // that way outside a test, and those keys were sealed for a shape nothing reads now.
@@ -659,6 +659,7 @@ async fn removed(
         .bind(agent.as_str())
         .execute(&mut **removing)
         .await?;
+    threads::agent_removed(removing, agent.as_str()).await?;
     delivery::end_queued_from(removing, agent).await?;
     Ok(removed.rows_affected() > 0)
 }

@@ -51,8 +51,9 @@ const CALL_DEADLINE: Duration = Duration::from_secs(30);
 const BODY_DEADLINE: Duration = Duration::from_secs(10);
 /// A delivery: an envelope of up to 3 MiB, with the sender's identity and the sending host's proof.
 pub const MAX_DELIVERY_BYTES: usize = 4 * 1024 * 1024;
-/// A tool's call: up to 1 MiB of words, which escaping in JSON can double, and its other arguments.
-pub const MAX_TOOL_CALL_BYTES: usize = 2 * 1024 * 1024;
+/// A tool's call: up to 1 MiB of words, which JSON can triple, as a caller that writes each character
+/// outside ASCII as a `\u` escape does, and its other arguments.
+pub const MAX_TOOL_CALL_BYTES: usize = 3 * 1024 * 1024 + 512 * 1024;
 /// For a delivery or a tool's call, which can be large, on a slow line.
 const LARGE_BODY_DEADLINE: Duration = Duration::from_secs(30);
 const DELIVER_PATH: &str = "/v0/deliver";

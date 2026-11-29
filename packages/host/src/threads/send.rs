@@ -628,39 +628,47 @@ mod tests {
     use super::*;
 
     /// Bug caught: a key getting out in a message because it was spaced out, wrapped across lines or
-    /// broken up with characters nobody sees, or ordinary words about keys being refused.
+    /// broken up with characters nobody sees, or because it holds digits, `-` or `_`, as most random
+    /// keys do, or ordinary words about keys being refused.
     #[test]
     fn a_key_is_found_however_it_is_broken_up_and_words_about_one_pass() {
-        let key = format!("spl_{}", URL_SAFE_NO_PAD.encode([0x5a_u8; 32]));
-        assert_eq!(key.len(), KEY_PREFIX.len() + KEY_CHARS);
-        let spaced: String = key.chars().flat_map(|c| [c, ' ']).collect();
-        let (first, rest) = key.split_at(20);
-        let hidden: String = key
-            .chars()
-            .flat_map(|c| [c, '\u{200b}', '\u{2060}', '\u{ad}'])
-            .collect();
-        for holding in [
-            key.clone(),
-            format!("here it is: {key}, keep it safe"),
-            format!("glued{key}glued"),
-            spaced,
-            format!("{first}\n{rest}"),
-            format!("{first}\r\n\t {rest}"),
-            hidden,
-            key.replacen("spl_", "SPL_", 1),
-        ] {
-            assert!(holds_a_key(&holding), "{holding:?}");
-        }
-        let short = key.get(..key.len() - 1).unwrap().to_owned();
-        for words in [
-            "Keys here start with spl_ and are long, so never paste one.".to_owned(),
-            "spl_".to_owned(),
-            "spl_ spl_ spl_".to_owned(),
-            format!("{short}."),
-            format!("{short}\u{2028}."),
-            String::new(),
-        ] {
-            assert!(!holds_a_key(&words), "{words:?}");
+        let letters = format!("spl_{}", URL_SAFE_NO_PAD.encode([0x5a_u8; 32]));
+        let mut bytes = [0_u8; 32];
+        bytes[..6].copy_from_slice(&[0xfb, 0xff, 0xbf, 0xd3, 0x4d, 0x34]);
+        let every_kind = format!("spl_{}", URL_SAFE_NO_PAD.encode(bytes));
+        let after = every_kind.strip_prefix(KEY_PREFIX).unwrap();
+        assert!(after.contains('-') && after.contains('_') && after.contains(char::is_numeric));
+        for key in [letters, every_kind] {
+            assert_eq!(key.len(), KEY_PREFIX.len() + KEY_CHARS);
+            let spaced: String = key.chars().flat_map(|c| [c, ' ']).collect();
+            let (first, rest) = key.split_at(20);
+            let hidden: String = key
+                .chars()
+                .flat_map(|c| [c, '\u{200b}', '\u{2060}', '\u{ad}'])
+                .collect();
+            for holding in [
+                key.clone(),
+                format!("here it is: {key}, keep it safe"),
+                format!("glued{key}glued"),
+                spaced,
+                format!("{first}\n{rest}"),
+                format!("{first}\r\n\t {rest}"),
+                hidden,
+                key.replacen("spl_", "SPL_", 1),
+            ] {
+                assert!(holds_a_key(&holding), "{holding:?}");
+            }
+            let short = key.get(..key.len() - 1).unwrap().to_owned();
+            for words in [
+                "Keys here start with spl_ and are long, so never paste one.".to_owned(),
+                "spl_".to_owned(),
+                "spl_ spl_ spl_".to_owned(),
+                format!("{short}."),
+                format!("{short}\u{2028}."),
+                String::new(),
+            ] {
+                assert!(!holds_a_key(&words), "{words:?}");
+            }
         }
     }
 }

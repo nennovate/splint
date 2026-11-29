@@ -9,7 +9,9 @@
 //! A message from the other side wakes the agent, through a trigger that tells `waits` once the row is
 //! committed. So do a receipt that marks one of the agent's messages picked up, and one of its
 //! messages failing for good, each of which also moves the thread's `changed_seq`, the mark `wait`
-//! counts from.
+//! counts from. Each agent's changes are counted apart, so its marks say nothing of anyone else's,
+//! and the count is taken under a row lock held until the change commits, so changes commit in the
+//! order they're counted and a cursor never passes one still to come.
 
 pub mod arrive;
 pub mod send;
@@ -28,9 +30,14 @@ use crate::api_error::{ApiError, ToolRefusal};
 use crate::{Host, database};
 
 /// A thread and its messages hang from the agent, so removing the agent, or closing its account,
-/// takes them with it.
+/// takes them with it. Its count of changes has no foreign key, so counting one never waits on the
+/// agent's row, which removing the agent holds while it takes the agent's threads, and removing the
+/// agent deletes it with [`agent_removed`].
 pub const SCHEMA: &str = "
-    CREATE SEQUENCE IF NOT EXISTS threads_changed;
+    CREATE TABLE IF NOT EXISTS agent_changes (
+        agent TEXT PRIMARY KEY,
+        seq BIGINT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS threads (
         agent TEXT NOT NULL REFERENCES account_agents (id) ON DELETE CASCADE,
         id TEXT NOT NULL,
@@ -198,6 +205,36 @@ struct NewMessage<'a> {
     proven_by: Option<&'a str>,
 }
 
+/// The agent's next mark for a change to one of its threads, in the caller's transaction, which holds
+/// that thread's row lock and only commits after this. The count's row stays locked until then, so the
+/// next change to any of the agent's threads waits for this one to commit, and is counted after it.
+async fn next_change(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO agent_changes (agent, seq) VALUES ($1, 1)
+         ON CONFLICT (agent) DO UPDATE SET seq = agent_changes.seq + 1
+         RETURNING seq",
+    )
+    .bind(agent)
+    .fetch_one(&mut **transaction)
+    .await
+}
+
+/// Forgets a removed agent's count of changes, in the transaction that removes the agent, after its
+/// threads have gone with it.
+pub async fn agent_removed(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM agent_changes WHERE agent = $1")
+        .bind(agent)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
 /// Stores a message on a thread, in the caller's transaction, under the thread's row lock, which it
 /// takes first. For this agent's own message it checks no close is held, which the caller has checked
 /// under the same lock before signing. It moves the thread's pointer to this agent's or the other
@@ -251,6 +288,12 @@ async fn store_message(
     } else {
         held
     };
+    // The agent's own message changes nothing it waits for.
+    let changed = if message.from_me {
+        None
+    } else {
+        Some(next_change(transaction, agent).await?)
+    };
     sqlx::query(
         "UPDATE threads SET
              mine_last = CASE WHEN $3 THEN $4 ELSE mine_last END,
@@ -258,7 +301,7 @@ async fn store_message(
              closed_by = $5,
              closed_at = CASE WHEN $6 THEN coalesce(closed_at, now()) ELSE closed_at END,
              last_at = now(),
-             changed_seq = CASE WHEN $3 THEN changed_seq ELSE nextval('threads_changed') END
+             changed_seq = coalesce($7, changed_seq)
          WHERE agent = $1 AND id = $2",
     )
     .bind(agent)
@@ -267,6 +310,7 @@ async fn store_message(
     .bind(seq)
     .bind(closed_by.map(stored))
     .bind(message.closes)
+    .bind(changed)
     .execute(&mut **transaction)
     .await?;
     Ok(Some(seq))
@@ -327,16 +371,18 @@ pub async fn failed(
         return Ok(());
     }
     // A first message's ID is the thread's, or the thread has none, as for an ask that never left.
+    let changed = next_change(&mut failing, agent).await?;
     sqlx::query(
         "UPDATE threads SET
              failed = CASE WHEN thread_id IS NULL OR thread_id = $3 THEN $4 ELSE failed END,
-             changed_seq = nextval('threads_changed')
+             changed_seq = $5
          WHERE agent = $1 AND id = $2",
     )
     .bind(agent)
     .bind(&thread)
     .bind(message_id)
     .bind(word_of(reason))
+    .bind(changed)
     .execute(&mut *failing)
     .await?;
     wake(&mut failing, agent).await?;

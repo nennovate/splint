@@ -95,9 +95,9 @@ pub struct Limits {
     /// Far past what a busy peer needs, and little next to what a host can verify in a second.
     pub calls_per_source_per_second: u32,
     /// Bytes of callers' bodies held at once, from a body's first byte until its call ends. This is
-    /// what callers can make a host hold of what they send, so it's sized to the server's memory: a
-    /// tool's largest call, 2 MiB, for half the calls in progress, and a call past it is told to come
-    /// back.
+    /// what callers can make a host hold of what they send, so it's sized to the server's memory: the
+    /// largest body, a delivery's 4 MiB, for a quarter of the calls in progress, and a call past it is
+    /// told to come back.
     pub body_bytes_at_once: u32,
     /// One caller's share of that: an eighth, which is four of the largest deliveries at once.
     pub body_bytes_at_once_per_source: u32,

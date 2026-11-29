@@ -29,14 +29,14 @@
 	# people-site: end
 	# What a host takes, with room for the framing, so a bigger body goes no further than this: a
 	# delivery carries a message of up to 3 MiB, a tool's call up to 1 MiB of words, which escaping can
-	# double, and nothing else more than 512 KiB.
+	# triple, and nothing else more than 512 KiB.
 	@delivery path /v0/deliver
 	request_body @delivery {
 		max_size 5MB
 	}
 	@tool_call path /v1/tools/*
 	request_body @tool_call {
-		max_size 3MB
+		max_size 4MB
 	}
 	@any_other not path /v0/deliver /v1/tools/*
 	request_body @any_other {

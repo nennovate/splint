@@ -276,13 +276,14 @@ mod tests {
     /// open a deleted request again, or a setting that isn't seconds taken as some other number.
     #[test]
     fn requests_are_kept_at_least_as_long_as_a_replay_could_open_one_again() {
+        let replay_valid_for = MAX_MESSAGE_LIFETIME_SECS + CLOCK_TOLERANCE_SECS;
         assert!(matches!(
-            keep_requests_from(Some(&(LEAST_KEPT_SECS - 1).to_string())),
+            keep_requests_from(Some(&(replay_valid_for - 1).to_string())),
             Err(SettingError::KeptTooShort(..))
         ));
         assert_eq!(
-            keep_requests_from(Some(&LEAST_KEPT_SECS.to_string())).unwrap(),
-            Duration::from_secs(LEAST_KEPT_SECS)
+            keep_requests_from(Some(&replay_valid_for.to_string())).unwrap(),
+            Duration::from_secs(replay_valid_for)
         );
         for wrong in ["", "-1", "a year", "2592120.5"] {
             assert!(matches!(

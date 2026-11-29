@@ -92,12 +92,12 @@ async fn first(
     .fetch_one(&mut **taking)
     .await?;
     // The thread's ID is its first message's, so a repeat finds the thread there and stores nothing.
+    // Storing the message moves `changed_seq`.
     let request: Option<String> = sqlx::query_scalar(
         "INSERT INTO threads (agent, id, account, thread_id, i_asked, counterpart, counterpart_id,
              counterpart_host, route, deadline, from_new, address_changed, follows, changed_seq,
              last_at)
-         VALUES ($1, $2, $3, $4, FALSE, $5, $6, $7, $8, to_timestamp($9), $10, $11, $12,
-             nextval('threads_changed'), now())
+         VALUES ($1, $2, $3, $4, FALSE, $5, $6, $7, $8, to_timestamp($9), $10, $11, $12, 0, now())
          ON CONFLICT (agent, thread_id) DO NOTHING
          RETURNING id",
     )
@@ -203,13 +203,13 @@ async fn later(
     .await?;
     // A receipt that marks nothing, as a repeat, changes nothing and wakes nobody.
     if marked.rows_affected() > 0 {
-        sqlx::query(
-            "UPDATE threads SET changed_seq = nextval('threads_changed') WHERE agent = $1 AND id = $2",
-        )
-        .bind(agent)
-        .bind(&request)
-        .execute(&mut **taking)
-        .await?;
+        let changed = super::next_change(taking, agent).await?;
+        sqlx::query("UPDATE threads SET changed_seq = $3 WHERE agent = $1 AND id = $2")
+            .bind(agent)
+            .bind(&request)
+            .bind(changed)
+            .execute(&mut **taking)
+            .await?;
         super::wake(taking, agent).await?;
     }
     Ok(())

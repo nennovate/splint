@@ -135,6 +135,7 @@ const MAX_QUEUED_BYTES_PER_AGENT: i64 = 8 * 1024 * 1024;
 const HOST_SHARE_OF_QUEUE: i64 = 2;
 const RECIPIENT_SHARE_OF_QUEUE: i64 = 4;
 const QUEUE_FULL: &str = "this agent has too much waiting to go out";
+const NOT_ON_A_THREAD: &str = "a Signet's agent doesn't write on a thread";
 /// Anyone can send a delivery naming a peer, with a proof that peer never signed. Each host the operator
 /// named is counted apart, and every other host shares one count, as anyone can make up names.
 static REFUSED_PROOFS: LogLimit = LogLimit::new();
@@ -168,9 +169,9 @@ async fn accept_outbound(
     Ok(Json(Accepted { message_id }))
 }
 
-/// Every check a message from one of this host's agents passes before it's queued, and queuing it,
-/// whoever signed it: a Signet, or this host for an account's agent whose key it keeps. The envelope
-/// is verified here under the agent's ID as held, so a message signed by any other key is refused.
+/// Every check a message from one of this host's Signets' agents passes before it's queued, and
+/// queuing it. The envelope is verified here under the agent's ID as held, so a message signed by any
+/// other key is refused. An account's agent's messages are queued by `queue_for_account`.
 pub async fn take_outbound(
     host: &Host,
     signed: &str,
@@ -185,6 +186,11 @@ pub async fn take_outbound(
         .await?
         .ok_or(ApiError::Forbidden("sender isn't registered here"))?;
     let envelope = VerifiedEnvelope::verify(signed, &identity, unix_now())?;
+    // Only this host writes a thread's message, for an account's agent. The host that delivers one
+    // vouches for the `from` it names, so one a Signet's agent wrote could name any agent here.
+    if Body::parse(envelope.body()).is_ok() {
+        return Err(ApiError::Forbidden(NOT_ON_A_THREAD));
+    }
     let rules = match admission::check_may_send(host, &envelope).await {
         Ok(rules) => rules,
         Err(error) => {
@@ -1632,21 +1638,26 @@ mod tests {
     }
 
     /// Bug caught: a status with no v1 word, as a proxy or a restarting host gives, ending an account's
-    /// agent's message for good, a v1 word under another status taken as final, or a final word
-    /// retried for a month.
+    /// agent's message for good, a v1 word under another status taken as final, a final word retried
+    /// for a month, or an agent told another reason than the one its message ended for.
     #[test]
     fn only_a_v1_word_under_its_own_status_ends_an_account_agents_message() {
         use DeliveryFailure::{Malformed, NoSuchAddress, NotAccepted, TooEarly, TooManyWaiting};
-        for (status, word) in [
-            (StatusCode::NOT_FOUND, NoSuchAddress),
-            (StatusCode::FORBIDDEN, NotAccepted),
-            (StatusCode::TOO_MANY_REQUESTS, TooManyWaiting),
-            (StatusCode::BAD_REQUEST, Malformed),
+        for (status, word, reason) in [
+            (StatusCode::NOT_FOUND, NoSuchAddress, Reason::NoSuchAddress),
+            (StatusCode::FORBIDDEN, NotAccepted, Reason::NotAccepted),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                TooManyWaiting,
+                Reason::TooManyWaiting,
+            ),
+            (StatusCode::BAD_REQUEST, Malformed, Reason::Refused),
         ] {
             assert_eq!(
                 classify_for_account(status, Some(word)),
                 Outcome::Refused(word)
             );
+            assert_eq!(reason_for(word), reason, "{word:?}");
             assert!(
                 matches!(classify_for_account(status, None), Outcome::TryAgain(_)),
                 "{status} with no word"
@@ -1675,7 +1686,19 @@ mod tests {
             classify_for_account(StatusCode::OK, Some(NoSuchAddress)),
             Outcome::Delivered
         );
-        assert_eq!(reason_for(Malformed), Reason::Refused);
+    }
+
+    /// Bug caught: a delivery given the same few seconds whatever it carries, so the largest message
+    /// never reaches a host on an ordinary line and is tried until it expires, or a small one waiting
+    /// long on a peer that hung.
+    #[test]
+    fn a_delivery_has_time_for_what_it_carries() {
+        let largest = 3 * 1024 * 1024;
+        assert!(
+            delivery_timeout(largest) >= Duration::from_secs(24),
+            "3 MiB at 128 KiB a second"
+        );
+        assert!(delivery_timeout(4096) <= Duration::from_secs(5));
     }
 
     #[test]
