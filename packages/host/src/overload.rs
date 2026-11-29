@@ -206,32 +206,32 @@ impl CallPlace {
     }
 }
 
-/// Whom a refusal here is for: a tool's caller, who reads the words tools refuse with, or any other.
+/// How a refusal here is worded: in the words tools refuse with, for a tool's caller, or as before.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Caller {
-    Tool,
-    Other,
+enum Wording {
+    Tools,
+    Plain,
 }
 
-fn refused(status: StatusCode, caller: Caller) -> Response {
-    let words = match caller {
-        Caller::Tool if status == StatusCode::PAYLOAD_TOO_LARGE => json!({"error": "too_large"}),
-        Caller::Tool => json!({"error": "bad_arguments"}),
-        Caller::Other => json!({"error": "couldn't read that request"}),
+fn refused(status: StatusCode, wording: Wording) -> Response {
+    let words = match wording {
+        Wording::Tools if status == StatusCode::PAYLOAD_TOO_LARGE => json!({"error": "too_large"}),
+        Wording::Tools => json!({"error": "bad_arguments"}),
+        Wording::Plain => json!({"error": "couldn't read that request"}),
     };
     (status, Json(words)).into_response()
 }
 
 /// As [`busy`], in a tool's words for a tool's caller.
-fn busy_for(status: StatusCode, caller: Caller) -> Response {
-    match caller {
-        Caller::Tool => (
+fn busy_for(status: StatusCode, wording: Wording) -> Response {
+    match wording {
+        Wording::Tools => (
             status,
             [(RETRY_AFTER, "1")],
             Json(json!({"error": "try_again"})),
         )
             .into_response(),
-        Caller::Other => busy(status),
+        Wording::Plain => busy(status),
     }
 }
 
@@ -356,10 +356,10 @@ pub async fn limit_calls(
 ) -> Response {
     let source = registry::source_of(request.headers());
     let (limit, deadline) = guard.cap_for(request.uri().path());
-    let caller = if request.uri().path().starts_with(TOOLS_PATH) {
-        Caller::Tool
+    let wording = if request.uri().path().starts_with(TOOLS_PATH) {
+        Wording::Tools
     } else {
-        Caller::Other
+        Wording::Plain
     };
     let mut held = HeldBody {
         guard: guard.clone(),
@@ -371,7 +371,7 @@ pub async fn limit_calls(
         None
     } else {
         if guard.enter(&source, Instant::now()).is_err() {
-            return busy_for(StatusCode::TOO_MANY_REQUESTS, caller);
+            return busy_for(StatusCode::TOO_MANY_REQUESTS, wording);
         }
         Some(InFlight {
             guard: guard.clone(),
@@ -382,16 +382,16 @@ pub async fn limit_calls(
     let reading = read_body(body, &mut held, limit);
     let body = match tokio::time::timeout(deadline, reading).await {
         Ok(Ok(read)) => read,
-        Ok(Err(NoBody::TooLarge)) => return refused(StatusCode::PAYLOAD_TOO_LARGE, caller),
-        Ok(Err(NoBody::TooMuchHeld)) => return busy_for(StatusCode::SERVICE_UNAVAILABLE, caller),
+        Ok(Err(NoBody::TooLarge)) => return refused(StatusCode::PAYLOAD_TOO_LARGE, wording),
+        Ok(Err(NoBody::TooMuchHeld)) => return busy_for(StatusCode::SERVICE_UNAVAILABLE, wording),
         Ok(Err(NoBody::SourceHoldsTooMuch)) => {
-            return busy_for(StatusCode::TOO_MANY_REQUESTS, caller);
+            return busy_for(StatusCode::TOO_MANY_REQUESTS, wording);
         }
-        Ok(Err(NoBody::Unreadable)) => return refused(StatusCode::BAD_REQUEST, caller),
-        Err(_) => return busy_for(StatusCode::REQUEST_TIMEOUT, caller),
+        Ok(Err(NoBody::Unreadable)) => return refused(StatusCode::BAD_REQUEST, wording),
+        Err(_) => return busy_for(StatusCode::REQUEST_TIMEOUT, wording),
     };
     let Ok(permit) = guard.total.clone().try_acquire_owned() else {
-        return busy_for(StatusCode::SERVICE_UNAVAILABLE, caller);
+        return busy_for(StatusCode::SERVICE_UNAVAILABLE, wording);
     };
     let place = CallPlace(Arc::new(Mutex::new(Some(Places {
         _total: permit,
@@ -401,7 +401,7 @@ pub async fn limit_calls(
     request.extensions_mut().insert(place.clone());
     match tokio::time::timeout(CALL_DEADLINE, next.run(request)).await {
         Ok(response) => response,
-        Err(_) => busy_for(StatusCode::SERVICE_UNAVAILABLE, caller),
+        Err(_) => busy_for(StatusCode::SERVICE_UNAVAILABLE, wording),
     }
 }
 

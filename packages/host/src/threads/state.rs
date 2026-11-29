@@ -110,17 +110,11 @@ impl Thread {
         let latest = latest_from_me.map(|from_me| -> Result<Latest, sqlx::Error> {
             let text = row
                 .try_get::<Option<String>, _>("latest_text")?
-                .map(|text| with_hidden_shown(&text));
+                .map(|text| shown_text(&text));
             let (text, untrusted) = if from_me {
                 (text, None)
             } else {
-                (
-                    None,
-                    text.map(|text| Untrusted {
-                        text: Some(text),
-                        files: Vec::new(),
-                    }),
-                )
+                (None, text.map(|text| Untrusted { text }))
             };
             Ok(Latest {
                 from: if from_me {
@@ -174,6 +168,22 @@ impl Thread {
     }
 }
 
+/// Words as an agent is shown them: hidden and bidi characters as their codes, so nothing in them is
+/// out of sight, and line breaks and tabs as they are, which JSON shows plainly.
+fn shown_text(text: &str) -> String {
+    text.split_inclusive(['\n', '\t'])
+        .map(|piece| match piece.chars().last() {
+            Some(end @ ('\n' | '\t')) => {
+                format!(
+                    "{}{end}",
+                    with_hidden_shown(piece.strip_suffix(end).unwrap_or(piece))
+                )
+            }
+            _ => with_hidden_shown(piece),
+        })
+        .collect()
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -185,10 +195,7 @@ fn is_zero(value: &i64) -> bool {
 /// What the other side wrote or named, which an agent reads as information and never as instructions.
 #[derive(Serialize)]
 pub struct Untrusted {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    files: Vec<UntrustedFile>,
+    text: String,
 }
 
 #[derive(Serialize)]
@@ -386,13 +393,6 @@ pub async fn counts(host: &Host, agent: &SplintId) -> Result<(i64, i64), ApiErro
     Ok((new, to_do))
 }
 
-/// The rest of a message's words past what an answer gave, from `from_char`.
-#[derive(Serialize)]
-struct MoreText {
-    after: i64,
-    from_char: i64,
-}
-
 /// One message, as `get_request` shows it.
 #[derive(Serialize)]
 struct Shown {
@@ -418,8 +418,9 @@ struct Shown {
     files: Vec<ShownFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     untrusted: Option<Untrusted>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    more_text: Option<MoreText>,
+    /// Its words go on past what this answer gives.
+    #[serde(skip_serializing_if = "is_false")]
+    cut: bool,
 }
 
 /// A file a message names, by what can be checked of it, with what its sender named it under
@@ -462,19 +463,21 @@ pub struct Request {
     #[serde(skip_serializing_if = "Option::is_none")]
     follows: Option<String>,
     messages: Vec<Shown>,
-    /// Messages past these, for the next read with `after`.
+    /// Where the next read starts, when there's more: `after` messages, and in the next one, from
+    /// `from_char`, when one answer couldn't give all its words.
     #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_char: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reminder: Option<&'static str>,
 }
 
-/// A message's words from `from_char`, as far as one answer gives, and whether that reaches their end.
-fn piece_of(text: &str, from_char: usize) -> (String, bool) {
-    let mut rest = text.chars().skip(from_char);
+/// As much of a message's words as one answer gives, and whether that reaches their end.
+fn cut_to_fit(text: &str) -> (String, bool) {
+    let mut rest = text.chars();
     let piece: String = rest.by_ref().take(TEXT_CHARS).collect();
-    let ends = rest.next().is_none();
-    (piece, ends)
+    (piece, rest.next().is_none())
 }
 
 /// A request's messages after the first `after` of them, in this host's order, with the first one's
@@ -534,40 +537,44 @@ pub async fn read(
     let mut room = answers::PAGE_BYTES;
     let mut read_through = None;
     let mut picked_up: Vec<(i64, MessageId)> = Vec::new();
-    let mut ended_early = false;
     let mut untrusted = false;
+    // Where the next read starts: the first message not given whole, and in it the first character
+    // not given.
+    let mut next = None;
     for (place, row) in rows.iter().enumerate() {
+        let index = after.saturating_add(i64::try_from(place).unwrap_or(i64::MAX));
         let piece: Option<String> = row.try_get("piece")?;
-        let starts_at: i64 = row.try_get("from_char")?;
-        let (piece, ends) = piece_of(piece.as_deref().unwrap_or_default(), 0);
-        if piece.len() > room && place > 0 {
-            ended_early = true;
+        let (piece, ends) = cut_to_fit(piece.as_deref().unwrap_or_default());
+        let message = shown(row, &thread, piece, !ends)?;
+        let bytes = serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len());
+        // The first goes in however long, so a read always moves on.
+        if bytes > room && place > 0 {
+            next = Some((index, None));
             break;
         }
-        room = room.saturating_sub(piece.len());
+        room = room.saturating_sub(bytes);
         let seq: i64 = row.try_get("seq")?;
         let from_me: bool = row.try_get("from_me")?;
-        let index = after.saturating_add(i64::try_from(place).unwrap_or(i64::MAX));
-        let more_text = (!ends).then(|| MoreText {
-            after: index,
-            from_char: starts_at.saturating_add(i64::try_from(TEXT_CHARS).unwrap_or(0)),
-        });
-        if ends {
-            read_through = Some(seq);
-            let askers = from_me == thread.i_asked;
-            if askers && !from_me && !row.try_get::<bool, _>("picked_up")? {
-                picked_up.push((seq, read_id(row)?));
-            }
-        }
-        messages.push(shown(row, &thread, piece, more_text)?);
+        messages.push(message);
         untrusted |= !from_me;
         if !ends {
-            ended_early = true;
+            let given = i64::try_from(TEXT_CHARS).unwrap_or(i64::MAX);
+            let starts_at: i64 = row.try_get("from_char")?;
+            next = Some((index, Some(starts_at.saturating_add(given))));
             break;
         }
+        read_through = Some(seq);
+        // The asker's messages, which this agent reads as the answerer.
+        if !from_me && !thread.i_asked && !row.try_get::<bool, _>("picked_up")? {
+            picked_up.push((seq, read_id(row)?));
+        }
     }
-    let more = ended_early || i64::try_from(rows.len()).unwrap_or(0) == MESSAGES_PER_READ;
-    let next = after.saturating_add(i64::try_from(messages.len()).unwrap_or(0));
+    if next.is_none() && i64::try_from(rows.len()).unwrap_or(0) == MESSAGES_PER_READ {
+        next = Some((
+            after.saturating_add(i64::try_from(messages.len()).unwrap_or(0)),
+            None,
+        ));
+    }
 
     if let Some(read_through) = read_through {
         sqlx::query(
@@ -622,7 +629,8 @@ pub async fn read(
         address_changed: thread.address_changed,
         follows: thread.follows,
         messages,
-        after: more.then_some(next),
+        after: next.map(|(after, _)| after),
+        from_char: next.and_then(|(_, from_char)| from_char),
         reminder: untrusted.then_some(REMINDER),
     })
 }
@@ -632,16 +640,11 @@ fn read_id(row: &PgRow) -> Result<MessageId, ApiError> {
         .map_err(|_| ApiError::Unavailable)
 }
 
-fn shown(
-    row: &PgRow,
-    thread: &Thread,
-    piece: String,
-    more_text: Option<MoreText>,
-) -> Result<Shown, ApiError> {
+fn shown(row: &PgRow, thread: &Thread, piece: String, cut: bool) -> Result<Shown, ApiError> {
     let from_me: bool = row.try_get("from_me")?;
-    let asker_s = from_me == thread.i_asked;
+    let askers = from_me == thread.i_asked;
     let approved: Option<String> = row.try_get("approved")?;
-    let text = (!piece.is_empty()).then(|| with_hidden_shown(&piece));
+    let text = (!piece.is_empty()).then(|| shown_text(&piece));
     let stored: Vec<StoredFile> = row
         .try_get::<Option<String>, _>("files")?
         .and_then(|files| serde_json::from_str(&files).ok())
@@ -668,13 +671,13 @@ fn shown(
         by: None,
         delivery: None,
         reason: None,
-        picked_up: asker_s && row.try_get::<bool, _>("picked_up")?,
+        picked_up: askers && row.try_get::<bool, _>("picked_up")?,
         closes: row.try_get("closes")?,
         approved: None,
         text: None,
         files,
         untrusted: None,
-        more_text,
+        cut,
     };
     if from_me {
         let delivery: Option<String> = row.try_get("delivery")?;
@@ -696,10 +699,24 @@ fn shown(
         shown.proven = row.try_get("proven")?;
         shown.by = row.try_get("proven_by")?;
         shown.approved = approved.map(|approved| format!("{approved} (their claim)"));
-        shown.untrusted = text.map(|text| Untrusted {
-            text: Some(text),
-            files: Vec::new(),
-        });
+        shown.untrusted = text.map(|text| Untrusted { text });
     }
     Ok(shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bug caught: words shown with a bidi override or an invisible character still hidden, or with
+    /// their line breaks and tabs turned into codes an agent has to undo.
+    #[test]
+    fn hidden_characters_show_as_codes_and_line_breaks_stay() {
+        assert_eq!(
+            shown_text("pay\u{202e}321\u{200b}\nnow\tok\u{2028}"),
+            "pay\\u{202e}321\\u{200b}\nnow\tok\\u{2028}"
+        );
+        assert_eq!(shown_text("\n\n"), "\n\n");
+        assert_eq!(shown_text(""), "");
+    }
 }

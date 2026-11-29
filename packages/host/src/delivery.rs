@@ -1260,13 +1260,10 @@ async fn attempt_for_account(host: &Host, claimed: &mut Claimed, thread: &str) -
             Looked::NoAnswer => return Outcome::TryAgain(DeliveryFailure::Unreachable),
         };
         match sending::sign_waiting_ask(host, &sender, thread, &claimed.message_id, &found).await {
-            Ok(Waited::Signed(signed)) => {
-                claimed.message_id = signed.id.to_string();
-                claimed.envelope = signed.compact;
-                claimed.sender_identity = match accounts::agent_here(&host.db, &sender).await {
-                    Ok(Some(here)) => here.identity.encoded(),
-                    _ => return Outcome::TryAgain(DeliveryFailure::LocalError),
-                };
+            Ok(Waited::Signed { envelope, identity }) => {
+                claimed.message_id = envelope.id.to_string();
+                claimed.envelope = envelope.compact;
+                claimed.sender_identity = identity;
             }
             Ok(Waited::NotToGo) => return Outcome::Withdrawn,
             Ok(Waited::TooLate) => return Outcome::Expired,

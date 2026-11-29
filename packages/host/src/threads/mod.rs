@@ -300,19 +300,32 @@ pub async fn failed(
     reason: Reason,
 ) -> Result<(), sqlx::Error> {
     let mut failing = database::begin(db).await?;
+    // The thread's row first, as everything else that changes a thread takes it before its messages.
     let thread: Option<String> = sqlx::query_scalar(
-        "UPDATE messages SET delivery = $3
-         WHERE agent = $1 AND id = $2 AND from_me AND delivered_at IS NULL AND delivery IS NULL
-         RETURNING thread",
+        "SELECT threads.id FROM threads JOIN messages
+             ON messages.agent = threads.agent AND messages.thread = threads.id
+         WHERE messages.agent = $1 AND messages.id = $2 AND messages.from_me
+         FOR UPDATE OF threads",
     )
     .bind(agent)
     .bind(message_id)
-    .bind(word_of(reason))
     .fetch_optional(&mut *failing)
     .await?;
     let Some(thread) = thread else {
         return Ok(());
     };
+    let failed = sqlx::query(
+        "UPDATE messages SET delivery = $3
+         WHERE agent = $1 AND id = $2 AND delivered_at IS NULL AND delivery IS NULL",
+    )
+    .bind(agent)
+    .bind(message_id)
+    .bind(word_of(reason))
+    .execute(&mut *failing)
+    .await?;
+    if failed.rows_affected() == 0 {
+        return Ok(());
+    }
     // A first message's ID is the thread's, or the thread has none, as for an ask that never left.
     sqlx::query(
         "UPDATE threads SET

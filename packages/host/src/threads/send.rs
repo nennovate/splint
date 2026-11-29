@@ -496,8 +496,12 @@ pub async fn queue_receipt(
 
 /// What became of an ask that waited for its lookup, once the agent is found.
 pub enum Waited {
-    /// Signed, stored and queued under its `MessageId`, in place of the ID it waited under.
-    Signed(SignedEnvelope),
+    /// Signed, stored and queued under its `MessageId`, in place of the ID it waited under, by the agent
+    /// with this identity.
+    Signed {
+        envelope: SignedEnvelope,
+        identity: String,
+    },
     /// It's no longer to go: a close took it back, its thread or agent is gone, or it was signed
     /// already.
     NotToGo,
@@ -567,6 +571,22 @@ pub async fn sign_waiting_ask(
     let changed = address_changed(&mut signing, &account, agent, &counterpart, found.id()).await?;
     let message_id = signed.id.to_string();
     let identity = identity.encoded();
+    // Only while it's still queued: expiring at its deadline, as the cleanup ends it, ends it unsigned.
+    let requeued = sqlx::query(
+        "UPDATE outbound SET message_id = $3, envelope = $4, sender_identity = $5, recipient = $6
+         WHERE message_id = $1 AND sender = $2 AND status = 'pending'",
+    )
+    .bind(waited_as)
+    .bind(agent.as_str())
+    .bind(&message_id)
+    .bind(&signed.compact)
+    .bind(&identity)
+    .bind(found.id().as_str())
+    .execute(&mut *signing)
+    .await?;
+    if requeued.rows_affected() == 0 {
+        return Ok(Waited::NotToGo);
+    }
     sqlx::query(
         "UPDATE messages SET id = $3, envelope = $4, sender_identity = $5
          WHERE agent = $1 AND id = $2",
@@ -589,20 +609,11 @@ pub async fn sign_waiting_ask(
     .bind(changed)
     .execute(&mut *signing)
     .await?;
-    sqlx::query(
-        "UPDATE outbound SET message_id = $3, envelope = $4, sender_identity = $5, recipient = $6
-         WHERE message_id = $1 AND sender = $2",
-    )
-    .bind(waited_as)
-    .bind(agent.as_str())
-    .bind(&message_id)
-    .bind(&signed.compact)
-    .bind(&identity)
-    .bind(found.id().as_str())
-    .execute(&mut *signing)
-    .await?;
     signing.commit().await?;
-    Ok(Waited::Signed(signed))
+    Ok(Waited::Signed {
+        envelope: signed,
+        identity,
+    })
 }
 
 #[cfg(test)]
