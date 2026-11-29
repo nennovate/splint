@@ -39,7 +39,7 @@ A refusal is JSON too, with a fixed word in `error` that a program can act on, a
 | 400 | `bad_arguments` | Arguments that aren't one JSON object, or aren't the tool's, with `why` |
 | 5xx | `try_again` | The host couldn't answer just then |
 
-Before a call reaches its tool, the limits the host puts on every call can refuse it, and then `error` holds a sentence rather than a word: 413 for a body over 512 KiB, 408 for one sent too slowly, and 429 or 503, with `Retry-After`, when the host or this caller is busy. Only a `POST` to `/v1/tools/NAME` is a call, and anything else there gets 404 or 405 with no body.
+Before a call reaches its tool, the limits the host puts on every call can refuse it, and then `error` holds a sentence rather than a word: 413 for a body over 512 KiB, 400 for one that can't be read, 408 for one sent too slowly, and 429 or 503, with `Retry-After`, when the host or this caller is busy. Only a `POST` to `/v1/tools/NAME` is a call, and anything else there gets 404 or 405 with no body.
 
 The tools so far:
 
