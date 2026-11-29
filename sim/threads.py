@@ -23,7 +23,8 @@ refusal beside a control that gets past the same check.
   request, beside its owner's. A `get_request` with `after` leaves the earlier message delivered,
   beside a full read that picks it up. A key spaced out in a reply is refused, beside the same words.
   An ask with the most words a body holds, each escaped twice on its way, reaches the other host,
-  beside a call over 2 MiB refused with `too_large` before its tool runs.
+  beside a call over 2 MiB refused with `too_large` before its tool runs, and its answerer reads it in
+  pieces, which picks it up only once the last piece is read.
 - An ask to a host that's down reads sent with the ask waiting, and is delivered once it's back. A
   close takes back an ask that hasn't left, which never arrives. A signed ask queued for a host that
   turns its host away, whose sender is then removed, and one whose sender's account is then closed,
@@ -33,7 +34,8 @@ refusal beside a control that gets past the same check.
   under the delivering host's real proof; a replay, answered as delivered and stored once; a later
   message from a third ID; one delivered by a host other than the thread's; a first message whose
   `from` domain isn't the delivering host; a receipt from the asker; and a receipt naming a message
-  that isn't the recipient's on that thread.
+  that isn't the recipient's on that thread. A later message on a thread not held yet is answered
+  `too_early`, beside the same sender's on a thread that is.
 - A host restarted with another key file for its agents' keys refuses to sign, saying why, and sends
   nothing, and once its own file is back it signs again and the other host takes what it sends (#70).
 - No key and no message's words reach a host's log or a one-shot's, and no key a host's database.
@@ -528,7 +530,7 @@ def said_to_be(agent: Agent, tool: str, length: int) -> tuple[int, dict]:
 
 
 def sizes(world: World) -> None:
-    print("\nthe largest message", flush=True)
+    print("\nthe largest message, read in pieces", flush=True)
     ana, ben, b = world.ana, world.ben, world.b
     # Every quote is escaped once in the body and again in the envelope, so this is the most a message
     # can take on its way: just under 1 MiB of body, and close to 3 MiB signed.
@@ -540,6 +542,26 @@ def sizes(world: World) -> None:
     check("and reaches the other host whole", wait_until(lambda: word(ana, request)[0] == "delivered", ARRIVES_WITHIN)
           and b.sql(f"SELECT max(length(text)) FROM messages WHERE NOT from_me AND text LIKE '\"\"\"%'") == str(quotes), word(ana, request))
     world.run.words.discard('"' * quotes)
+
+    answered = ""
+    for each in ben.tool("list", {})[1].get("requests", []):
+        if each.get("latest", {}).get("untrusted", {}).get("text", "").startswith('""""'):
+            answered = each["request"]
+    status, first = ben.tool("get_request", {"request": answered})
+    shown = first.get("messages", [{}])[-1]
+    check("Ben's first read gives the start of its words, cut, and where to read on", status == 200 and shown.get("cut") is True
+          and len(shown.get("untrusted", {}).get("text", "")) == 20_000 and (first.get("after"), first.get("from_char")) == (0, 20_000), {key: first.get(key) for key in ("after", "from_char")})
+    time.sleep(1)
+    check("which doesn't pick it up, as he hasn't read it all", word(ana, request)[0] == "delivered", word(ana, request))
+    read, answer = len(shown.get("untrusted", {}).get("text", "")), first
+    for _ in range(quotes // 20_000 + 2):
+        if answer.get("from_char") is None:
+            break
+        status, answer = ben.tool("get_request", {"request": answered, "after": answer["after"], "from_char": answer["from_char"]})
+        read += len(answer.get("messages", [{}])[0].get("untrusted", {}).get("text", ""))
+    check("reading on from where each answer says gives the rest, to its end", read == quotes and answer.get("from_char") is None and not answer["messages"][0].get("cut"), (read, quotes))
+    check("which picks it up", wait_until(lambda: word(ana, request)[0] == "picked_up", ARRIVES_WITHIN), word(ana, request))
+
     status, refused = said_to_be(ana, "ask", 2 * 1024 * 1024 + 1)
     check("a call that says it's over 2 MiB is refused before its tool runs, with too_large", (status, refused) == (413, {"error": "too_large"}), (status, refused))
 
@@ -676,6 +698,16 @@ def forging(world: World, closed_request: str) -> None:
     status, refusal = mallory.deliver(b, receipt, third)
     check("a receipt from the asker, naming Ben's answer, is refused malformed", status == 400 and refusal == "malformed", (status, refusal))
     check("and marks nothing", int(b.sql(f"SELECT count(*) FROM messages WHERE id = '{ben_answer}' AND picked_up_at IS NOT NULL")) == 0)
+
+    words = "A word on a thread Ben's host hasn't been sent yet."
+    world.run.words.add(words)
+    early = third.envelope(ben_id, body(on=real_hosts.message_id_of(third.envelope(ben_id, body(**{"from": third.address, "text": words}))), text=words))
+    status, refusal = mallory.deliver(b, early, third)
+    check("a later message on a thread Ben's host doesn't hold yet is answered too_early, to be tried again", status == 425 and refusal == "too_early", (status, refusal))
+    words = "And one more word on the gate code thread."
+    world.run.words.add(words)
+    status, refusal = mallory.deliver(b, third.envelope(ben_id, body(on=real_hosts.message_id_of(its_ask), text=words)), third)
+    check("control: the same sender's later message on the thread Ben's host holds is taken", status == 200 and arrived(ben, words) != "", (status, refusal))
 
 
 def host_down(world: World) -> None:
