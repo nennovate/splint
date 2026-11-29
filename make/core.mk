@@ -19,34 +19,25 @@ deps:
 	cd packages && cargo deny --log-level warn check advisories
 	cd packages && cargo deny --log-level error check bans licenses sources
 
-# Runs the real hosts and Signets against Postgres in Docker: what v1 runs on, which is the host,
-# exchange between hosts, delivery and contacts. It also needs curl, jq and node. The sims for keeping
-# your own keys are in make/own-keys.mk, and those for the flows v1 replaces in make/v0-flows.mk.
-# Neither is part of check.
+# Runs real hosts and Signets against Postgres in Docker, for what a change to v1 can't be allowed to
+# break: two hosts passing signed steps over TLS, refusing forged and replayed ones, holding what waits
+# and delivering it, a hostile host failing to forge a request's state, an approval covering only its
+# exact terms, and who may reach an agent and how much they may leave. It also needs curl, jq and
+# node. The rest of the host's sims are in make/host.mk, those for keeping your own keys in
+# make/own-keys.mk, and those for the flows v1 replaces in make/v0-flows.mk. None of those is part of
+# check.
 e2e:
 	cd packages && cargo test --release --quiet -p splint-core --lib transport
 	python3 sim/tls_rules.py
 	python3 sim/e2e.py
-	python3 sim/peers_file.py
 	python3 sim/open_federation.py
-	python3 sim/host_id.py
-	python3 sim/host_closing.py
+	python3 sim/waiting.py
 	python3 sim/managed_requests.py
 	python3 sim/owner_control.py
-	python3 sim/host_limits.py
-	python3 sim/hanging_up.py
-	python3 sim/host_operator.py
-	python3 sim/contact_rules.py
-	python3 sim/invites.py
 	python3 sim/reach_and_permissions.py
+	python3 sim/contact_rules.py
 	python3 sim/outbound_text.py
-	python3 sim/readable_records.py
-	python3 sim/sent_mail.py
-	python3 sim/waiting.py
-	python3 sim/listening.py
-	python3 sim/kept_listener.py
-	python3 sim/proxied_agents.py
-	python3 sim/agreed_time.py
+	python3 sim/hanging_up.py
 	python3 sim/cleanup_check.py
 
 # Rewrites spec/vectors/. Only needed when a format changes, and make check doesn't run it.

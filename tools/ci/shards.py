@@ -6,10 +6,11 @@
     python3 tools/ci/shards.py build                   builds what the shards share, so the cache holds it
     python3 tools/ci/shards.py run 3 --of 5            runs shard 3 of 5
 
-There are two suites. A change runs the sims for what v1 runs on: the host, exchange between hosts,
-delivery, the adapter and contacts. The sims for keeping your own keys, and for the flows v1 replaces,
-run only when someone starts them, with SPLINT_SUITE=on-demand in front of any command above, or from
-the workflow's "Run workflow" button.
+There are two suites. While v1 is built, a change runs the sims for what it can't be allowed to
+break: the exchange between hosts, delivery, the security invariants in AGENTS.md that v1 keeps, and
+the adapter. The rest of the host's sims, and those for keeping your own keys and for the flows v1
+replaces, run only when someone starts them, with SPLINT_SUITE=on-demand in front of any command
+above, or from the workflow's "Run workflow" button.
 
 The commands come from `make -n`, so a sim added to a make target is picked up with no second list.
 tools/checks/check_ci_shards.py fails `make rules` if the shards ever stop adding up to what make runs.
@@ -50,14 +51,14 @@ ROOT = Path(__file__).resolve().parents[2]
 SIMS = ROOT / "sim"
 # What a change runs, and what runs only when someone starts it. `make check` runs the first.
 EVERY_CHANGE = ("e2e", "test-adapter")
-ON_DEMAND = ("test-own-keys", "test-v0-flows")
+ON_DEMAND = ("test-host", "test-own-keys", "test-v0-flows")
 SUITES = {"every-change": EVERY_CHANGE, "on-demand": ON_DEMAND}
 
 # The most shards a run takes, and about how much a shard is given to do on each core: a little more
 # than the suite's longest sim, as no number of shards finishes sooner than that one. On a change that
-# is listening, at under 5 minutes. On demand it is host_gone, which takes over 10 minutes alone.
+# is managed_requests, at under 4 minutes. On demand it is host_gone, which takes over 10 minutes alone.
 SHARD_COUNT = 9
-SHARD_SECONDS = {"every-change": 280, "on-demand": 660}
+SHARD_SECONDS = {"every-change": 220, "on-demand": 660}
 
 SIM = re.compile(r"python3 sim/(\w+)\.py")
 MENTIONS_SIM = re.compile(r"\bsim/\w+\.py\b")
