@@ -23,9 +23,10 @@ refusal beside a control that gets past the same check.
   request, beside its owner's. A `get_request` with `after` leaves the earlier message delivered,
   beside a full read that picks it up. A key spaced out in a reply is refused, beside the same words.
 - An ask to a host that's down reads sent with the ask waiting, and is delivered once it's back. A
-  close takes back an ask that hasn't left, which never arrives. A queued ask whose sender is removed,
-  and one whose sender's account is closed, end at once and never arrive, beside a live sender's,
-  which is delivered once the other host is back (#69).
+  close takes back an ask that hasn't left, which never arrives. A signed ask queued for a host that
+  turns its host away, whose sender is then removed, and one whose sender's account is then closed,
+  end at once and never arrive, beside a live sender's, which is delivered once the other host is
+  back (#69).
 - With the forging helpers, each refusal beside the real message: a message signed by another key
   under the delivering host's real proof; a replay, answered as delivered and stored once; a later
   message from a third ID; one delivered by a host other than the thread's; a first message whose
@@ -637,46 +638,61 @@ def forging(world: World, closed_request: str) -> None:
     check("and marks nothing", int(b.sql(f"SELECT count(*) FROM messages WHERE id = '{ben_answer}' AND picked_up_at IS NOT NULL")) == 0)
 
 
-def host_down(world: World) -> tuple[Agent, Agent]:
-    """Gives Eve, on Ana's host, and the agent on Ben's host she asked."""
-    print("\nan ask to a host that's down, and what a removed sender queued (#69)", flush=True)
-    run, a, b, ana, ben = world.run, world.a, world.b, world.ana, world.ben
-    benny = b.account("benny@example.com", "benny", "inbox")
-    dan = a.account("dan@example.com", "dan", "desk")
-    eve = a.account("eve@example.com", "eve", "desk")
+def host_down(world: World) -> None:
+    print("\nan ask to a host that's down", flush=True)
+    run, b, ana, ben = world.run, world.b, world.ana, world.ben
     b.stop()
     status, asked = ana.tool("ask", {"to": ben.address, "text": "Are you back yet? Asked while you were down."})
     waiting = asked.get("request", "")
     check("an ask to a host that's down is taken, and reads sent", status == 200 and asked.get("state") == "sent", (status, asked))
     shown = messages(ana, waiting)
-    check("with the ask waiting, as its host can't be reached yet", shown[:1] and shown[0].get("delivery") == "waiting" and shown[0].get("reason") == "cant_reach_yet", shown)
+    check("with the ask waiting, as its host can't be reached yet", bool(shown) and shown[0].get("delivery") == "waiting" and shown[0].get("reason") == "cant_reach_yet", shown)
     status, refused = ana.tool("reply", {"request": waiting, "text": "Adding to the ask that hasn't left."})
     check("a reply on it is refused, as the ask hasn't left", status == 409 and refused.get("error") == "ask_not_left", (status, refused))
     status, asked = ana.tool("ask", {"to": ben.address, "text": "An ask to be taken back before it leaves."})
     taken_back = asked.get("request", "")
     status, closed = ana.tool("close", {"request": taken_back})
-    check("a close takes back an ask that hasn't left, closed by her", status == 200 and closed.get("closed_by") == "you" and messages(ana, taken_back)[0].get("delivery") == "withdrawn", (status, closed))
-
-    queued = {}
-    for name, agent in (("cat", world.cat), ("dan", dan), ("eve", eve)):
-        status, asked = agent.tool("ask", {"to": benny.address, "text": f"A queued ask from {name}, sent while you were down."})
-        queued[name] = asked.get("request", "")
-    check("Cat, Dan and Eve each ask an agent on that host", all(queued.values()), queued)
-    removed = a.one_shot("account", "agent", "remove", world.cat.address)
-    closed = a.one_shot("account", "close", "dan@example.com")
-    check("Cat's agent is removed, and Dan's account closed", removed.returncode == 0 and closed.returncode == 0, (removed.stderr[-300:], closed.stderr[-300:]))
-    ended = a.sql(f"SELECT string_agg(status, ',' ORDER BY status) FROM outbound WHERE thread IN ('{queued['cat']}', '{queued['dan']}')")
-    check("what each had queued ends at once (#69)", ended == "retired,retired", ended)
-    check("control: Eve's stays queued", a.sql(f"SELECT status FROM outbound WHERE thread = '{queued['eve']}'") == "pending")
-
+    shown = messages(ana, taken_back)
+    check("a close takes back an ask that hasn't left, closed by her", status == 200 and closed.get("closed_by") == "you" and bool(shown) and shown[0].get("delivery") == "withdrawn", (status, closed, shown))
     check("the host comes back", b.started())
     back = time.monotonic()
     check("the waiting ask is delivered once it's back", wait_until(lambda: word(ana, waiting)[0] == "delivered", BACK_WITHIN), word(ana, waiting))
     run.timed("an ask delivered after its host came back", time.monotonic() - back)
-    check("control: so is Eve's queued ask", wait_until(lambda: word(eve, queued["eve"])[0] == "delivered", BACK_WITHIN), word(eve, queued["eve"]))
+    time.sleep(1)
+    check("while the ask taken back never arrives", "An ask to be taken back before it leaves." not in texts_here(ben) and "Are you back yet? Asked while you were down." in texts_here(ben), texts_here(ben))
+
+
+def queued_by_the_removed(world: World) -> tuple[Agent, Agent]:
+    """What an agent removed, or an account closed, had queued (#69). Gives Eve, on Ana's host, and the
+    agent on Ben's host she asked."""
+    print("\nwhat a removed agent and a closed account had queued (#69)", flush=True)
+    run, a, b = world.run, world.a, world.b
+    benny = b.account("benny@example.com", "benny", "inbox")
+    dan = a.account("dan@example.com", "dan", "desk")
+    eve = a.account("eve@example.com", "eve", "desk")
+    b.block(a)
+    queued = {}
+    for name, agent in (("cat", world.cat), ("dan", dan), ("eve", eve)):
+        status, asked = agent.tool("ask", {"to": benny.address, "text": f"A queued ask from {name}, held on its way."})
+        queued[name] = asked.get("request", "")
+    held = (f"SELECT count(*) FROM outbound WHERE thread IN ('{queued['cat']}', '{queued['dan']}', '{queued['eve']}') "
+            "AND status = 'pending' AND envelope <> '' AND last_failure IS NOT NULL")
+    check("Cat, Dan and Eve each ask an agent on a host that turns their host away, so each ask is signed and waits",
+          all(queued.values()) and wait_until(lambda: a.sql(held) == "3", ARRIVES_WITHIN),
+          a.sql("SELECT thread, status, attempts, last_failure, envelope <> '' FROM outbound WHERE thread IS NOT NULL ORDER BY thread"))
+    b.stop()
+    removed = a.one_shot("account", "agent", "remove", world.cat.address)
+    closed = a.one_shot("account", "close", "dan@example.com")
+    check("while that host is down, Cat's agent is removed, and Dan's account closed", removed.returncode == 0 and closed.returncode == 0,
+          (removed.stderr[-300:], closed.stderr[-300:]))
+    ended = a.sql(f"SELECT string_agg(status, ',' ORDER BY status) FROM outbound WHERE thread IN ('{queued['cat']}', '{queued['dan']}')")
+    check("what each had queued ends at once (#69)", ended == "retired,retired", ended)
+    check("control: Eve's stays queued", a.sql(f"SELECT status FROM outbound WHERE thread = '{queued['eve']}'") == "pending")
+    b.peers_file.write_text("")
+    check("the host comes back, taking from Ana's host again", b.started())
+    check("Eve's queued ask is delivered once it's back", wait_until(lambda: word(eve, queued["eve"])[0] == "delivered", BACK_WITHIN), word(eve, queued["eve"]))
     time.sleep(2)
-    check("while the removed sender's and the closed account's never arrive (#69)", texts_here(benny) == ["A queued ask from eve, sent while you were down."], texts_here(benny))
-    check("nor does the ask taken back", "An ask to be taken back before it leaves." not in texts_here(ben) and "Are you back yet? Asked while you were down." in texts_here(ben), texts_here(ben))
+    check("while the removed agent's and the closed account's never arrive (#69)", texts_here(benny) == ["A queued ask from eve, held on its way."], texts_here(benny))
     return eve, benny
 
 
@@ -723,7 +739,8 @@ def main() -> int:
             crossing(world, close_lands_first=True)
             crossing(world, close_lands_first=False)
             forging(world, closed)
-            key_file(world, *host_down(world))
+            host_down(world)
+            key_file(world, *queued_by_the_removed(world))
         finally:
             mallory.stop()
         logs = b"\n".join(each.logged() + "\n".join(each.one_shot_logs).encode() for each in run.hosts)
