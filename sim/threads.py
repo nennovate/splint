@@ -640,7 +640,7 @@ def forging(world: World, closed_request: str) -> None:
     status, refusal = real_hosts.deliver(b.domain, forged, ana_identity, a.domain, host_a_key)
     check("a message in Ana's name signed by another key, under her host's real proof, is refused", status == 400 and refusal == "malformed", (status, refusal))
     check("and never reaches Ben", on_thread() == before, (on_thread(), before))
-    status, refusal = real_hosts.deliver(b.domain, real, ana_identity, a.domain, host_a_key)
+    status, refusal = real_hosts.deliver(b.domain, real, ana_identity, a.domain, host_a_key) if real else (0, "Ana's message isn't at her host")
     check("control: Ana's real message, delivered again the same way, is answered as delivered", status == 200, (status, refusal))
     check("and is a replay, so it's stored once", on_thread() == before and stored(b, real_id) == 1, (on_thread(), stored(b, real_id)))
 
@@ -657,7 +657,7 @@ def forging(world: World, closed_request: str) -> None:
     check("Ana asks an agent at a host she hasn't met, and it's delivered", status == 200 and wait_until(lambda: word(ana, to_third)[0] == "delivered", ARRIVES_WITHIN), word(ana, to_third))
     took = mallory.took("Could you check the meter reading for me?")
     ask_id = real_hosts.message_id_of(took[0]) if took else ""
-    other_id, _ = envelope_of(a, "Thanks, that is everything I needed.")
+    other_id = envelope_of(a, "Thanks, that is everything I needed.")[0] or os.urandom(32).hex()
 
     receipt = third.envelope(ana_id, body(on=ask_id, picked_up=[ask_id, other_id]))
     status, refusal = mallory.deliver(a, receipt, third)
