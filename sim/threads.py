@@ -198,7 +198,7 @@ def waited(agent: Agent, key: str, since: int, seconds: int, answers: dict, name
 
 
 def cursor_of(agent: Agent) -> int:
-    return agent.tool("wait", {})[1]["cursor"]
+    return agent.tool("wait", {})[1].get("cursor", 0)
 
 
 def next_try_at_least(host: Host, request: str, seconds: float) -> bool:
@@ -687,8 +687,10 @@ def forging(world: World, closed_request: str) -> None:
     check("and never reaches Ben", len(ben.tool("list", {})[1].get("requests", [])) == before)
     status, refusal = mallory.deliver(b, its_ask, third)
     found = listed(ben, arrived(ben, words))
-    check("control: the same ask delivered by the host its from names reaches Ben, from someone new",
-          status == 200 and found.get("with") == third.address and found.get("from_new") is True, (status, refusal, found))
+    shown = messages(ben, found.get("request", ""))
+    check("control: the same ask delivered by the host its from names reaches Ben, from someone new, as that host delivered it",
+          status == 200 and found.get("with") == third.address and found.get("from_new") is True and shown[:1] != []
+          and shown[0].get("by") == mallory.domain, (status, refusal, found, shown[:1]))
 
     status, _ = ben.tool("reply", {"request": found.get("request", ""), "text": "The gate code is in the welcome pack."})
     check("Ben answers it, and its host takes the answer", status == 200 and wait_until(lambda: bool(mallory.took("The gate code is in the welcome pack.")), ARRIVES_WITHIN))
