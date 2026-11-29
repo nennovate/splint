@@ -297,7 +297,7 @@ pub async fn ask(host: &Host, signed_in: &SignedIn, asked: &Ask<'_>) -> Result<S
         recipient_host: &domain,
         expires_at: deadline,
     };
-    if !delivery::queue_for_account(host, &mut asking, &queued).await? {
+    if !delivery::queue_for_account(&mut asking, &queued).await? {
         return Err(ApiError::TooMany(QUEUE_FULL));
     }
     asking.commit().await?;
@@ -346,6 +346,9 @@ pub async fn send(
     ) else {
         return Err(ApiError::Tool(ToolRefusal::AskNotLeft));
     };
+    if !delivery::may_send_to(host, &counterpart_host) {
+        return Err(ApiError::Tool(ToolRefusal::CantReach));
+    }
     let body = encoded(&Body {
         on: Some(message_id_of(&thread_id)?),
         approved,
@@ -394,7 +397,7 @@ pub async fn send(
         recipient_host: &counterpart_host,
         expires_at,
     };
-    if !delivery::queue_for_account(host, &mut sending, &queued).await? {
+    if !delivery::queue_for_account(&mut sending, &queued).await? {
         return Err(ApiError::TooMany(QUEUE_FULL));
     }
     sending.commit().await?;
@@ -447,7 +450,8 @@ async fn withdrew(
 /// Signs and queues one receipt naming the asker's messages the agent has just picked up, newest
 /// first, in the caller's transaction, which holds the thread's row lock. It counts toward nothing, but
 /// it needs room in the agent's queue, and gives whether it found some, so a caller with none marks
-/// nothing and the next read tries again.
+/// nothing and the next read tries again. One for a host this host doesn't exchange with now waits in
+/// the queue until it does, so reading never depends on the other host.
 pub async fn queue_receipt(
     host: &Host,
     transaction: &mut Transaction<'_, Postgres>,
@@ -491,7 +495,7 @@ pub async fn queue_receipt(
         recipient_host: counterpart_host,
         expires_at,
     };
-    delivery::queue_for_account(host, transaction, &queued).await
+    delivery::queue_for_account(transaction, &queued).await
 }
 
 /// What became of an ask that waited for its lookup, once the agent is found.

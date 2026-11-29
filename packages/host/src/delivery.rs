@@ -414,15 +414,13 @@ pub struct Queued<'a> {
 /// Queues a message from an account's agent in the caller's transaction, the one that stores it, so
 /// sending holds one database connection, and the message and its queued row go in together or not at
 /// all. The agent is held while it's queued, so removing it waits, and then ends this with the rest of
-/// what it queued. It gives whether there was room, which a repeat always has.
+/// what it queued. It gives whether there was room, which a repeat always has. A row for a host this
+/// one doesn't exchange with now is held, as any queued row is, until the peers file lets it go or it
+/// expires: whether an agent may start sending there is for the tool to say.
 pub async fn queue_for_account(
-    host: &Host,
     transaction: &mut Transaction<'_, Postgres>,
     queued: &Queued<'_>,
 ) -> Result<bool, ApiError> {
-    if !may_send_to(host, queued.recipient_host) {
-        return Err(ApiError::Tool(crate::api_error::ToolRefusal::CantReach));
-    }
     let sender = queued.sender.as_str();
     sqlx::query("SELECT 1 FROM account_agents WHERE id = $1 FOR SHARE")
         .bind(sender)
