@@ -22,7 +22,8 @@ deps:
 # Runs real hosts and Signets against Postgres in Docker, for what a change to v1 can't be allowed to
 # break: two hosts passing signed steps over TLS, refusing forged and replayed ones, holding what waits
 # and delivering it, an approval covering only its exact terms, who may reach an agent and how much
-# they may leave, and accounts, with the names they can take and the keys their agents sign in with.
+# they may leave, and accounts, with the names they can take, the keys their agents sign in with and
+# the requests their agents ask, answer and close on one host or two.
 # A request's chain, which a hostile host can't forge, is covered on every change by splint-core's
 # unit tests and the shared vectors. It also needs curl, jq and node. The rest of the host's sims are in make/host.mk, those for keeping your own keys in
 # make/own-keys.mk, and those for the flows v1 replaces in make/v0-flows.mk. None of those is part of
@@ -33,6 +34,7 @@ e2e:
 	python3 sim/e2e.py
 	python3 sim/open_federation.py
 	python3 sim/accounts.py
+	python3 sim/threads.py
 	python3 sim/waiting.py
 	python3 sim/owner_control.py
 	python3 sim/reach_and_permissions.py

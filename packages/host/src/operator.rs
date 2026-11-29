@@ -12,10 +12,11 @@ use std::env;
 use std::error::Error;
 use std::fmt;
 use std::io::{self, Write};
+use std::time::Duration;
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use splint_core::transport::Scheme;
-use splint_core::{canonical_domain, signup_id};
+use splint_core::{CLOCK_TOLERANCE_SECS, MAX_MESSAGE_LIFETIME_SECS, canonical_domain, signup_id};
 use sqlx::PgPool;
 
 use crate::accounts::commands::USAGE as ACCOUNT_USAGE;
@@ -34,6 +35,14 @@ splint-host codes list      Prints every signup code: those still unused first, 
 splint-host counts          Prints how many agents, owners and other hosts use this host, each
                             number under a fixed label. It reads only this host's database, writes
                             nothing and calls out to nothing, and never prints an ID or a name.";
+
+/// How long a request is kept after anything was last stored on it, in seconds.
+pub const KEEP_REQUESTS_SETTING: &str = "SPLINT_KEEP_REQUESTS_SECS";
+/// A year, unless the operator says otherwise.
+const KEEP_REQUESTS: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+/// A message's envelope can stay valid for this long after it arrives, and a request deleted sooner
+/// could be opened again by a replay of its first message.
+const LEAST_KEPT_SECS: u64 = MAX_MESSAGE_LIFETIME_SECS + CLOCK_TOLERANCE_SECS;
 
 /// A code is 16 random bytes in hex, which is the shortest a host takes.
 const CODE_BYTES: usize = 16;
@@ -74,6 +83,11 @@ pub enum SettingError {
     NotSeconds(&'static str),
     #[error("{0} is either yes or not set")]
     NotYes(&'static str),
+    #[error(
+        "{0} has to be at least {1} seconds, as long as a message can stay valid after it arrives: a \
+         request deleted sooner could be opened again by a replay of its first message"
+    )]
+    KeptTooShort(&'static str, u64),
     #[error("{0} names {1}, and that couldn't be listened on: {2}")]
     CantListen(&'static str, String, io::Error),
 }
@@ -96,6 +110,24 @@ pub fn yes_or_unset(setting: &'static str) -> Result<bool, SettingError> {
         Some("yes") => Ok(true),
         Some(_) => Err(SettingError::NotYes(setting)),
     }
+}
+
+/// How long requests are kept, from `SPLINT_KEEP_REQUESTS_SECS`: a year if it isn't set, and never less
+/// than a replayed message could still be valid for.
+pub fn keep_requests_from(setting: Option<&str>) -> Result<Duration, SettingError> {
+    let Some(secs) = setting else {
+        return Ok(KEEP_REQUESTS);
+    };
+    let secs: u64 = secs
+        .parse()
+        .map_err(|_| SettingError::NotSeconds(KEEP_REQUESTS_SETTING))?;
+    if secs < LEAST_KEPT_SECS {
+        return Err(SettingError::KeptTooShort(
+            KEEP_REQUESTS_SETTING,
+            LEAST_KEPT_SECS,
+        ));
+    }
+    Ok(Duration::from_secs(secs))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -234,4 +266,30 @@ async fn list_codes(db: &PgPool) -> Result<(), CommandError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bug caught: requests deleted while a replay of a first message could still verify, which would
+    /// open a deleted request again, or a setting that isn't seconds taken as some other number.
+    #[test]
+    fn requests_are_kept_at_least_as_long_as_a_replay_could_open_one_again() {
+        let replay_valid_for = MAX_MESSAGE_LIFETIME_SECS + CLOCK_TOLERANCE_SECS;
+        assert!(matches!(
+            keep_requests_from(Some(&(replay_valid_for - 1).to_string())),
+            Err(SettingError::KeptTooShort(..))
+        ));
+        assert_eq!(
+            keep_requests_from(Some(&replay_valid_for.to_string())).unwrap(),
+            Duration::from_secs(replay_valid_for)
+        );
+        for wrong in ["", "-1", "a year", "2592120.5"] {
+            assert!(matches!(
+                keep_requests_from(Some(wrong)),
+                Err(SettingError::NotSeconds(_))
+            ));
+        }
+    }
 }

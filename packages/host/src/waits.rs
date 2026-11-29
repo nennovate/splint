@@ -4,7 +4,8 @@
 //! answer is at once. If not, the call is held until something does, a step it put off comes back, or
 //! 25 seconds pass, which is under every deadline between it and the Signet. A held call has done its
 //! work, so it gives back its place among the calls in progress, and has limits of its own instead:
-//! two for one agent, half the total for one source, and a total for the host. Past those it's
+//! two for one agent, or for one sign-in of an account's agent, half the total for one source, and a
+//! total for the host. An account's agent's `wait` tool holds here too. Past those it's
 //! refused, and the Signet asks as before, so a flood of them can cost an agent its quick news and
 //! nothing else.
 //!
@@ -47,9 +48,10 @@ pub const HOLD: Duration = Duration::from_secs(25);
 /// A wait says one number. A held call keeps its body's room among those held for as long as it's
 /// held, so a padded one would take that room from everyone for the price of a call.
 const MAX_WAIT_BYTES: usize = 256;
-/// Room for a Signet that's restarting while its last call is still held. More would let a captured
-/// proof, replayed, take more of the total.
-pub const HELD_PER_AGENT: usize = 2;
+/// Room for a Signet that's restarting while its last call is still held, or an account's agent's
+/// sign-in whose last wait is still held. More would let a captured proof or a leaked key take more of
+/// the total.
+pub const HELD_PER_HOLDER: usize = 2;
 
 const CHANNEL: &str = "splint_wake";
 /// Before trying Postgres again, after it couldn't be heard.
@@ -145,6 +147,9 @@ struct Inner {
     /// by what came for it alone.
     latest: HashMap<SplintId, u64>,
     held: HashMap<SplintId, Vec<(u64, Arc<Notify>)>>,
+    /// How many each holder holds now: a Signet's agent, or one sign-in of an account's agent, so one
+    /// sign-in can't take the places the agent's others need.
+    by_holder: HashMap<String, usize>,
     holding: usize,
     /// Only sources holding a call now, by what `registry::source_of` reads.
     from_source: HashMap<String, usize>,
@@ -164,6 +169,7 @@ impl Waits {
                 first: fresh_first(),
                 latest: HashMap::new(),
                 held: HashMap::new(),
+                by_holder: HashMap::new(),
                 holding: 0,
                 from_source: HashMap::new(),
                 next_hold: 0,
@@ -218,12 +224,13 @@ impl Waits {
         }
     }
 
-    /// A place among those held, which goes when this is dropped, however the call ends. A call with
-    /// no source didn't come through the proxy, so as in `overload` it counts only towards the total.
-    pub fn hold(&self, agent: &SplintId, source: &str) -> Result<Held<'_>, Full> {
+    /// A place among those held, woken by what comes for `agent`, which goes when this is dropped,
+    /// however the call ends. `holder` is who holds it, and holds two at most. A call with no source
+    /// didn't come through the proxy, so as in `overload` it counts only towards the total.
+    pub fn hold(&self, agent: &SplintId, holder: &str, source: &str) -> Result<Held<'_>, Full> {
         let mut inner = self.lock();
-        let already = inner.held.get(agent).map_or(0, Vec::len);
-        if already >= HELD_PER_AGENT {
+        let already = inner.by_holder.get(holder).copied().unwrap_or(0);
+        if already >= HELD_PER_HOLDER {
             return Err(Full::Agent);
         }
         if inner.holding >= self.most {
@@ -247,10 +254,12 @@ impl Waits {
             .entry(agent.clone())
             .or_default()
             .push((id, woken.clone()));
+        *inner.by_holder.entry(holder.to_owned()).or_default() += 1;
         inner.holding += 1;
         Ok(Held {
             waits: self,
             agent: agent.clone(),
+            holder: holder.to_owned(),
             source: source.to_owned(),
             id,
             woken,
@@ -266,6 +275,7 @@ impl Waits {
 pub struct Held<'a> {
     waits: &'a Waits,
     agent: SplintId,
+    holder: String,
     source: String,
     id: u64,
     woken: Arc<Notify>,
@@ -285,6 +295,12 @@ impl Drop for Held<'_> {
             held.retain(|(id, _)| *id != self.id);
             if held.is_empty() {
                 inner.held.remove(&self.agent);
+            }
+        }
+        if let Some(by_holder) = inner.by_holder.get_mut(&self.holder) {
+            *by_holder = by_holder.saturating_sub(1);
+            if *by_holder == 0 {
+                inner.by_holder.remove(&self.holder);
             }
         }
         inner.holding = inner.holding.saturating_sub(1);
@@ -323,7 +339,7 @@ async fn wait(
     let source = registry::source_of(&headers);
     let held = host
         .waits
-        .hold(&agent, &source)
+        .hold(&agent, agent.as_str(), &source)
         .map_err(|full| match full {
             Full::Agent => ApiError::TooMany("this agent is already waiting"),
             Full::Source => ApiError::TooMany("too many waits from here"),
@@ -379,7 +395,7 @@ mod tests {
         let waits = Waits::new(8);
         let ana = agent("ana");
         let before = waits.mark(&ana);
-        let held = waits.hold(&ana, "").unwrap();
+        let held = waits.hold(&ana, ana.as_str(), "").unwrap();
         waits.wake(&agent("ben"));
         assert_eq!(
             waits.mark(&ana),
@@ -407,7 +423,7 @@ mod tests {
         let (ana, ben) = (agent("ana"), agent("ben"));
         waits.wake(&ana);
         let before = (waits.mark(&ana), waits.mark(&ben));
-        let held = waits.hold(&ben, "").unwrap();
+        let held = waits.hold(&ben, ben.as_str(), "").unwrap();
         waits.wake_everyone();
         assert_ne!(waits.mark(&ana), before.0);
         assert_ne!(waits.mark(&ben), before.1, "even one nothing came for");
@@ -419,23 +435,41 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_gets_two_a_source_half_and_the_host_its_total_and_each_comes_back() {
+    fn a_holder_gets_two_a_source_half_and_the_host_its_total_and_each_comes_back() {
         let waits = Waits::new(4);
         let (ana, ben, carol) = (agent("ana"), agent("ben"), agent("carol"));
-        let first = waits.hold(&ana, "198.51.100.1").unwrap();
-        let _second = waits.hold(&ana, "").unwrap();
-        assert_eq!(waits.hold(&ana, "").err(), Some(Full::Agent));
-        let _third = waits.hold(&ben, "198.51.100.1").unwrap();
+        let first = waits.hold(&ana, ana.as_str(), "198.51.100.1").unwrap();
+        let _second = waits.hold(&ana, ana.as_str(), "").unwrap();
+        assert_eq!(waits.hold(&ana, ana.as_str(), "").err(), Some(Full::Agent));
+        let _third = waits.hold(&ben, ben.as_str(), "198.51.100.1").unwrap();
         assert_eq!(
-            waits.hold(&carol, "198.51.100.1").err(),
+            waits.hold(&carol, carol.as_str(), "198.51.100.1").err(),
             Some(Full::Source),
             "one source with many agents can't take every place"
         );
-        let _fourth = waits.hold(&carol, "198.51.100.2").unwrap();
-        assert_eq!(waits.hold(&agent("dan"), "").err(), Some(Full::Host));
+        let _fourth = waits.hold(&carol, carol.as_str(), "198.51.100.2").unwrap();
+        assert_eq!(waits.hold(&agent("dan"), "dan", "").err(), Some(Full::Host));
         drop(first);
         assert_eq!(waits.holding(), 3);
-        assert!(waits.hold(&carol, "198.51.100.1").is_ok());
+        assert!(waits.hold(&carol, carol.as_str(), "198.51.100.1").is_ok());
+    }
+
+    /// Bug caught: one sign-in's two waits, such as a session hook's, taking the places another
+    /// sign-in of the same agent needs, or a wake missing a wait held under another sign-in.
+    #[tokio::test]
+    async fn each_sign_in_holds_two_and_a_wake_reaches_every_one_of_the_agents() {
+        let waits = Waits::new(8);
+        let ana = agent("ana");
+        let _hook = waits.hold(&ana, "hook", "").unwrap();
+        let _hook_again = waits.hold(&ana, "hook", "").unwrap();
+        assert_eq!(waits.hold(&ana, "hook", "").err(), Some(Full::Agent));
+        let own = waits.hold(&ana, "own", "").unwrap();
+        waits.wake(&ana);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), own.woken())
+                .await
+                .is_ok()
+        );
     }
 
     /// Review of PR 593: one due exactly as the hold ended was answered as nothing new, and the
@@ -462,7 +496,7 @@ mod tests {
                           Extension(place): Extension<CallPlace>| {
                         let waits = held.clone();
                         async move {
-                            let Ok(held) = waits.hold(&agent(&name), "") else {
+                            let Ok(held) = waits.hold(&agent(&name), &name, "") else {
                                 return axum::http::StatusCode::TOO_MANY_REQUESTS;
                             };
                             place.give_back();

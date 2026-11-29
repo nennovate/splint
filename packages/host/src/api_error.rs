@@ -1,9 +1,12 @@
 use axum::Json;
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use splint_core::DeliveryFailure;
+use splint_core::thread::{ClosedBy, Reason};
+
+use crate::threads;
 
 /// Set when a host says the envelope itself is at fault, or that it doesn't take deliveries from the
 /// sending host, and not on any other refusal. A status alone can't say this: a 400 can also mean a
@@ -61,6 +64,12 @@ pub enum ApiError {
     /// overtook what came before, which time fixes, or there's nothing before it. Its sending host keeps
     /// trying until it expires, so the cost of a made-up one stays with the host that carried it.
     TooEarly,
+    /// A delivery for an ID no agent here holds, so a sending host can end it at once.
+    NoSuchAddress,
+    /// A delivery this host won't take for that recipient, which its sending host ends.
+    NotAccepted,
+    /// A tool's refusal of what an agent asked.
+    Tool(ToolRefusal),
     Unavailable,
     /// The room for answers is full, in all or for this caller, which a moment lifts.
     NoRoomToAnswer(crate::answers::Full),
@@ -158,7 +167,28 @@ impl IntoResponse for ApiError {
                 return (StatusCode::FORBIDDEN, which, body).into_response();
             }
             Self::NoRoomToAnswer(full) => return full.into_response(),
-            Self::TooEarly => (StatusCode::TOO_EARLY, "try again".to_owned()),
+            Self::TooEarly => {
+                let refusal = [(REFUSAL_HEADER, DeliveryFailure::TooEarly.as_str())];
+                let body = Json(ErrorBody {
+                    error: "try again".to_owned(),
+                });
+                return (StatusCode::TOO_EARLY, refusal, body).into_response();
+            }
+            Self::NoSuchAddress => {
+                let refusal = [(REFUSAL_HEADER, DeliveryFailure::NoSuchAddress.as_str())];
+                let body = Json(ErrorBody {
+                    error: "no agent here has that address".to_owned(),
+                });
+                return (StatusCode::NOT_FOUND, refusal, body).into_response();
+            }
+            Self::NotAccepted => {
+                let refusal = [(REFUSAL_HEADER, DeliveryFailure::NotAccepted.as_str())];
+                let body = Json(ErrorBody {
+                    error: "that agent doesn't take this".to_owned(),
+                });
+                return (StatusCode::FORBIDDEN, refusal, body).into_response();
+            }
+            Self::Tool(refusal) => return refusal.into_response(),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "try again".to_owned()),
             Self::ClockSkew => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -166,5 +196,105 @@ impl IntoResponse for ApiError {
             ),
         };
         (status, Json(ErrorBody { error: message })).into_response()
+    }
+}
+
+/// Why a tool refused what an agent asked: a fixed word, with the facts an agent acts on, and never
+/// anything the agent or the other side wrote.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ToolRefusal {
+    /// No request of this agent's has that ID.
+    NoSuchRequest,
+    /// The request is closed here, so nothing more is signed on it.
+    Closed(ClosedBy),
+    /// The request's first message failed for good, so nothing can follow it.
+    Failed(Reason),
+    /// The ask is still waiting to be looked up and hasn't left, so nothing can follow it yet.
+    AskNotLeft,
+    /// The words hold a key an agent signs in with, which never goes out in a message.
+    SecretInText,
+    /// No agent has that address.
+    NoSuchAddress,
+    /// This host doesn't send to that host.
+    CantReach,
+    /// This host can't open the agent's keys with the key file it has, so it signs and sends nothing.
+    CantSign,
+    /// No room to hold another wait now: for this sign-in, its network or the host.
+    Busy { retry_after: u64 },
+}
+
+const ASK_NOT_LEFT: &str = "the ask hasn't left yet: it waits until the other host answers";
+const CANT_REACH: &str = "this host doesn't send to that host";
+const CANT_SIGN: &str = "this host can't open its agents' keys with the key file it has, so it sent \
+     nothing: its operator has to put back the key file the keys were kept under";
+
+#[derive(Serialize)]
+struct ToolRefusalBody {
+    error: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed_by: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<Reason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'static str>,
+}
+
+impl IntoResponse for ToolRefusal {
+    fn into_response(self) -> Response {
+        let mut body = ToolRefusalBody {
+            error: "",
+            closed_by: None,
+            reason: None,
+            retry_after: None,
+            why: None,
+        };
+        let status = match self {
+            Self::NoSuchRequest => {
+                body.error = "no_such_request";
+                StatusCode::NOT_FOUND
+            }
+            Self::Closed(closed_by) => {
+                body.error = "closed";
+                body.closed_by = Some(threads::said(closed_by));
+                StatusCode::CONFLICT
+            }
+            Self::Failed(reason) => {
+                body.error = "failed";
+                body.reason = Some(reason);
+                StatusCode::CONFLICT
+            }
+            Self::AskNotLeft => {
+                body.error = "ask_not_left";
+                body.why = Some(ASK_NOT_LEFT);
+                StatusCode::CONFLICT
+            }
+            Self::SecretInText => {
+                body.error = "secret_in_text";
+                StatusCode::BAD_REQUEST
+            }
+            Self::NoSuchAddress => {
+                body.error = "no_such_address";
+                StatusCode::NOT_FOUND
+            }
+            Self::CantReach => {
+                body.error = "cant_reach";
+                body.why = Some(CANT_REACH);
+                StatusCode::FORBIDDEN
+            }
+            Self::CantSign => {
+                body.error = "cant_sign";
+                body.why = Some(CANT_SIGN);
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            Self::Busy { retry_after } => {
+                body.error = "busy";
+                body.retry_after = Some(retry_after);
+                let after = [(RETRY_AFTER, retry_after.to_string())];
+                return (StatusCode::TOO_MANY_REQUESTS, after, Json(body)).into_response();
+            }
+        };
+        (status, Json(body)).into_response()
     }
 }

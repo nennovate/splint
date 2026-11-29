@@ -16,6 +16,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use splint_core::host_api::{
@@ -32,7 +33,9 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::admission::SenderRecord;
 use crate::api_error::ApiError;
-use crate::{Host, admission, changes, database, delivery, inbox, join, owner_keys, requests};
+use crate::{
+    Host, admission, changes, database, delivery, inbox, join, lookup, owner_keys, requests,
+};
 
 // `handle` holds the whole name before the `~`, with any owner part, and names one agent here. Names
 // are their owners': an owner's name belongs to the first owner ID whose binding used it here, for
@@ -809,11 +812,17 @@ async fn spend_code(
     Ok(())
 }
 
+/// An account's agent by its whole address, or a Signet's agent by its handle, with no `~`.
 async fn resolve(
     State(host): State<Arc<Host>>,
     Path(handle): Path<String>,
-) -> Result<Json<Resolved>, ApiError> {
-    Ok(Json(resolved_here(&host, &handle).await?))
+) -> Result<Response, ApiError> {
+    if handle.contains(ADDRESS_SEPARATOR) {
+        return Ok(lookup::account_agent_here(&host, &handle)
+            .await?
+            .into_response());
+    }
+    Ok(Json(resolved_here(&host, &handle).await?).into_response())
 }
 
 /// Who has a name here as their own, so an owner's side can say before anyone signs whether it's free:

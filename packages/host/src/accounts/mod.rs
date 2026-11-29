@@ -30,8 +30,8 @@ use splint_core::{
 use sqlx::postgres::PgConnection;
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::api_error::ApiError;
-use crate::{Host, database, delivery};
+use crate::api_error::{ApiError, ToolRefusal};
+use crate::{Host, database, delivery, threads};
 
 // The tables an account was kept in before, with an owner ID and its keys, go: no host kept accounts
 // that way outside a test, and those keys were sealed for a shape nothing reads now.
@@ -463,6 +463,71 @@ pub async fn signed_in(host: &Host, token: &str) -> Result<SignedIn, ApiError> {
     Ok(signed_in)
 }
 
+/// One of this host's accounts' agents, as it is here now: its account and its ID.
+pub struct AgentHere {
+    pub account: String,
+    pub identity: Identity,
+}
+
+/// The agent with this ID, if it's an account's agent here.
+pub async fn agent_here<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    agent: &SplintId,
+) -> Result<Option<AgentHere>, ApiError> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT account, identity FROM account_agents WHERE id = $1")
+            .bind(agent.as_str())
+            .fetch_optional(db)
+            .await?;
+    row.map(|(account, identity)| {
+        Ok(AgentHere {
+            account,
+            identity: Identity::from_encoded(&identity)?,
+        })
+    })
+    .transpose()
+}
+
+/// The key this host signs with for the agent, and the agent's ID. A key that doesn't open under the
+/// key file this host has is `CantSign`: that file isn't the one it was kept under, and nothing is
+/// signed until its operator puts that one back.
+pub async fn signing_key_of(
+    db: &mut PgConnection,
+    keeping: &KeepingKey,
+    agent: &SplintId,
+) -> Result<(Identity, SigningKey), ApiError> {
+    let (identity, kept): (String, String) =
+        sqlx::query_as("SELECT identity, signing_key FROM account_agents WHERE id = $1")
+            .bind(agent.as_str())
+            .fetch_optional(db)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+    let key = SigningKey::agents_from_kept(keeping, &kept, &place(agent, "signing_key")).map_err(
+        |_| {
+            tracing::error!(
+                agent = %agent,
+                "couldn't open this agent's signing key with the key file this host has, so it \
+                 signs nothing for it: put back the file its keys were kept under"
+            );
+            ApiError::Tool(ToolRefusal::CantSign)
+        },
+    )?;
+    Ok((Identity::from_encoded(&identity)?, key))
+}
+
+/// Whether this sign-in is still here, for a call that held on after it was signed in.
+pub async fn still_signed_in(host: &Host, sign_in: &str) -> Result<(), ApiError> {
+    let here: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sign_ins WHERE id = $1)")
+        .bind(sign_in)
+        .fetch_one(&host.db)
+        .await?;
+    if here {
+        Ok(())
+    } else {
+        Err(ApiError::Unauthorized)
+    }
+}
+
 /// The agent's address, `agent.person~domain`.
 pub async fn address_of(host: &Host, agent: &SplintId) -> Result<String, ApiError> {
     let (name, person, domain): (String, String, String) = sqlx::query_as(
@@ -584,15 +649,18 @@ pub async fn remove_agent(host: &Host, agent: &SplintId) -> Result<(), ApiError>
     Ok(())
 }
 
+/// The agent's row goes first, which waits for anything it's sending to be queued, so ending what it
+/// queued then ends that too. Its threads and their messages go with its row.
 async fn removed(
     removing: &mut Transaction<'_, Postgres>,
     agent: &SplintId,
 ) -> Result<bool, ApiError> {
-    delivery::end_queued_from(removing, agent).await?;
     let removed = sqlx::query("DELETE FROM account_agents WHERE id = $1")
         .bind(agent.as_str())
         .execute(&mut **removing)
         .await?;
+    threads::agent_removed(removing, agent.as_str()).await?;
+    delivery::end_queued_from(removing, agent).await?;
     Ok(removed.rows_affected() > 0)
 }
 
