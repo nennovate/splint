@@ -5,13 +5,14 @@
 #
 # A set is a folder in /var/backups/splint/sets named for when it was taken, in UTC, and the
 # machine that took it, from /etc/machine-id. It's written under a .partial name, renamed once it's
-# whole, and never changed after. Sets stay on this machine for three days.
+# whole, and never changed after. Sets stay on this machine for three days, and with a destination,
+# until it holds them too.
 #
 # With SPLINT_BACKUP_TO set, such as backup:BUCKET/HOST, every set the destination lacks, or holds
 # only part of, is then copied there with rclone, using /etc/splint/backup-rclone.conf. A copy that
-# fails fails the run, and the next run tries again. Then this machine's sets there that are older
-# than SPLINT_BACKUP_KEEP_SECS (30 days unless set) are removed. A set another machine took is never
-# removed, so a new server restored from an old one's set can't remove the old one's.
+# fails fails the run, removes nothing, and the next run tries again. Then this machine's sets there
+# that are older than SPLINT_BACKUP_KEEP_SECS (30 days unless set) are removed. A set another machine
+# took is never removed, so a new server restored from an old one's set can't remove the old one's.
 set -euo pipefail
 umask 077
 backups=/var/backups/splint
@@ -88,14 +89,22 @@ echo "took set $taken"
 # What earlier releases kept here instead: a plain key from before backups were encrypted, and dumps
 # beside key files that each run wrote over. The set just taken holds all of it, and newer.
 rm -f "$backups"/host.key "$backups"/host.key*.age "$backups"/splint-*.dump "$backups"/splint-*.sql.gz.age
-while IFS= read -r folder; do
-    rm -rf "${sets:?}/$folder"
-done < <(find "$sets" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | old_sets "$KEEP_HERE_SECS" '[0-9a-f]{8}')
+
+# This server's sets past three days, apart from the newest 4. With a destination, this waits for a
+# copy that put every set there, so one that can't be reached for longer still gets them all after.
+prune_here() {
+    local folder
+    while IFS= read -r folder; do
+        rm -rf "${sets:?}/$folder"
+    done < <(find "$sets" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | old_sets "$KEEP_HERE_SECS" '[0-9a-f]{8}')
+}
 
 if [ -z "$destination" ]; then
+    prune_here
     echo "SPLINT_BACKUP_TO isn't set, so nothing left this server"
     exit 0
 fi
+# The unit gives rclone its time limits, so a destination that stops answering ends the run.
 rclone=(rclone --config "$rclone_conf")
 # --size-only knows a file is there already by its name and size: a set's files never change, some
 # destinations keep a file's time less finely than this disk does, and on some, such as S3, reading
@@ -105,6 +114,8 @@ if ! "${rclone[@]}" copy --size-only --verbose --stats 0 "$sets" "$destination/s
     echo "couldn't copy every set to $destination, by what rclone said above. The next run tries again, with every set still on this server" >&2
     exit 1
 fi
+# The destination holds every set here now, so those past three days can go from here.
+prune_here
 there=$("${rclone[@]}" lsf --dirs-only --dir-slash=false "$destination/sets")
 while IFS= read -r folder; do
     "${rclone[@]}" purge "$destination/sets/$folder"
