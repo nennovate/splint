@@ -7,7 +7,7 @@ one-shots with its own settings, makes an account with `account()`, and calls a 
 with `tool()`. Every check prints one line, and the run fails if any did. Whatever the run started, it
 stops at the end, on a failure, or on SIGTERM or SIGHUP, and nothing it didn't start.
 
-A host's peers file is the one way a sim holds deliveries: `block()` names another host in it, which
+A host's peers file holds deliveries with nothing stopped: `block()` names another host in it, which
 this host then neither calls nor takes deliveries from, and `unblock()` empties it again. Each returns
 once the running host says it goes by the new file.
 
