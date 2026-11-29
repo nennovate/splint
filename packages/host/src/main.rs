@@ -1,7 +1,9 @@
 //! A Splint host: registers agents, stores messages durably and delivers them to other hosts.
 //!
-//! It holds no agent keys. It checks every signature itself and treats other hosts as hostile.
+//! It holds no key of a Signet's agent. It checks every signature itself and treats other hosts as
+//! hostile. For an account's agent it makes and keeps the keys, and signs for it, as `accounts` says.
 
+mod accounts;
 mod admission;
 mod answers;
 mod api_error;
@@ -85,6 +87,8 @@ pub struct Host {
     pub closing: closing::Closing,
     /// Names its operator keeps back, which nobody here has as a name of their own.
     pub kept_names: registry::kept_names::KeptNames,
+    /// What the keys this host keeps for its accounts are sealed under.
+    pub keeping: splint_core::KeepingKey,
 }
 
 impl Host {
@@ -111,6 +115,7 @@ impl Host {
             waits: waits::Waits::new(1),
             closing: closing::Closing::default(),
             kept_names: registry::kept_names::KeptNames::default(),
+            keeping: splint_core::KeepingKey::generate()?,
         })
     }
 }
@@ -290,6 +295,7 @@ async fn serve() -> Result<(), Stopped> {
         .execute(&db)
         .await?;
     sqlx::raw_sql(closing::SCHEMA).execute(&db).await?;
+    sqlx::raw_sql(accounts::SCHEMA).execute(&db).await?;
     host_identity::accept_new_keys(&db, &env::var("SPLINT_REPIN_PEERS").unwrap_or_default())
         .await?;
     host_identity::accept_new_keys_named(&db, peers.repin()).await?;
@@ -310,6 +316,7 @@ async fn serve() -> Result<(), Stopped> {
     )?;
     own_id::keep(&db, own.identity()).await?;
     own_id::warn_while_no_code(&own);
+    let keeping = accounts::keeping_at_start(&db, &key_file).await?;
 
     let host = Arc::new(Host {
         clock: clock::CleanupClock::load(&db).await?,
@@ -327,6 +334,7 @@ async fn serve() -> Result<(), Stopped> {
         known_peers: host_identity::KnownPeers::default(),
         waits: waits::Waits::new(waits_at_once),
         kept_names,
+        keeping,
     });
 
     if let Some(file) = peers_file {
@@ -383,6 +391,7 @@ async fn serve() -> Result<(), Stopped> {
         .merge(guest::routes())
         .merge(refused::routes())
         .merge(release::routes(release))
+        .merge(accounts::api::routes())
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(middleware::map_response(api_error::fixed_words_only))
         .layer(middleware::from_fn_with_state(

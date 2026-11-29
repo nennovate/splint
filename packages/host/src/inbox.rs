@@ -298,6 +298,17 @@ async fn authenticated(
 
 async fn pull(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<Response, ApiError> {
     let agent = authenticated_agent(&host, &headers, "GET", INBOX_PATH, b"").await?;
+    let (room, messages) = page_for(&host, &agent, &headers).await?;
+    room.json(&InboxPage { messages })
+}
+
+/// The page of what waits for this agent that [`pull`] answers with, and the room taken for it, which
+/// its caller answers within. An account's agent, whose host reads for it, gets its page here too.
+pub async fn page_for(
+    host: &Host,
+    agent: &SplintId,
+    headers: &HeaderMap,
+) -> Result<(answers::Taken, Vec<StoredMessage>), ApiError> {
     // Expired rows wait for the cleanup job, and until then they mustn't take up the page, because
     // Signet can neither show them nor clear them. Steps Signet put off are out of the way.
     //
@@ -341,12 +352,12 @@ async fn pull(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<Respo
     let page = answers::page_of(
         answers::seq_and_bytes(&sized)?,
         sized.len(),
-        host.answers.page_budget(&headers),
+        host.answers.page_budget(headers),
         true,
     );
-    let room = host.answers.take(&headers, page.bytes)?;
+    let room = host.answers.take(headers, page.bytes)?;
     if page.keys.is_empty() {
-        return room.json(&InboxPage { messages: vec![] });
+        return Ok((room, Vec::new()));
     }
     let rows = sqlx::query(
         "SELECT seq, envelope, sender_identity, sender_owner_identity, sender_binding, relayed_by,
@@ -372,7 +383,7 @@ async fn pull(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<Respo
             })
         })
         .collect::<Result<_, sqlx::Error>>()?;
-    room.json(&InboxPage { messages })
+    Ok((room, messages))
 }
 
 #[derive(Serialize)]
@@ -389,6 +400,13 @@ async fn ack(
     let agent = authenticated_agent(&host, &headers, "POST", ACK_PATH, &body).await?;
     let ack: InboxAck =
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest("bad body"))?;
+    Ok(Json(Acked {
+        acked: acknowledge(&host, &agent, &ack.seqs).await?,
+    }))
+}
+
+/// Clears exactly the messages named, as [`ack`] does, for whoever read them for this agent.
+pub async fn acknowledge(host: &Host, agent: &SplintId, seqs: &[i64]) -> Result<u64, ApiError> {
     let result = sqlx::query(
         "WITH taken AS (
              UPDATE inbox SET acked = TRUE, envelope = '', sender_identity = '',
@@ -403,12 +421,10 @@ async fn ack(
          SELECT count(*) AS acked FROM taken",
     )
     .bind(agent.as_str())
-    .bind(&ack.seqs)
+    .bind(seqs)
     .fetch_one(&host.db)
     .await?;
-    Ok(Json(Acked {
-        acked: u64::try_from(result.try_get::<i64, _>("acked")?).unwrap_or(0),
-    }))
+    Ok(u64::try_from(result.try_get::<i64, _>("acked")?).unwrap_or(0))
 }
 
 /// Takes steps a reader can't use yet out of sight for a while, each longer than the last. A flood of

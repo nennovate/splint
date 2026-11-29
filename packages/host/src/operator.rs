@@ -1,11 +1,12 @@
-//! What whoever runs a host types at it, and what it says back: `check`, `codes`, `counts`, `key` and
-//! `close`, and the sentence a host stops with.
+//! What whoever runs a host types at it, and what it says back: `check`, `codes`, `counts`, `key`,
+//! `close` and `account`, and the sentence a host stops with.
 //!
 //! Like `owner-key` and `splint`, the one-shots write to stdout because someone is reading. Each
 //! runs beside a running host, with that host's settings, and none of them restarts it: `check`
 //! and `counts` change nothing, `codes` writes rows the running host reads on every join, and `key` (in
 //! `own_id::commands`) changes files the running host reads again every couple of seconds, and
-//! `close` (in `closing`) writes the one row the running host reads every couple of seconds too.
+//! `close` (in `closing`) writes the one row the running host reads every couple of seconds too, and
+//! `account` (in `accounts::commands`) writes rows the running host reads on every call.
 
 use std::env;
 use std::error::Error;
@@ -17,9 +18,10 @@ use splint_core::transport::Scheme;
 use splint_core::{canonical_domain, signup_id};
 use sqlx::PgPool;
 
+use crate::accounts::commands::USAGE as ACCOUNT_USAGE;
 use crate::closing::USAGE as CLOSE_USAGE;
 use crate::own_id::commands::USAGE as KEY_USAGE;
-use crate::{closing, counts, database, own_id, registry};
+use crate::{accounts, closing, counts, database, own_id, registry};
 
 pub const USAGE: &str = "\
 splint-host                 Runs the host, with the settings in its environment.
@@ -98,7 +100,9 @@ pub fn yes_or_unset(setting: &'static str) -> Result<bool, SettingError> {
 
 #[derive(Debug, thiserror::Error)]
 enum CommandError {
-    #[error("that isn't something splint-host does:\n\n{USAGE}\n{KEY_USAGE}\n{CLOSE_USAGE}")]
+    #[error(
+        "that isn't something splint-host does:\n\n{USAGE}\n{KEY_USAGE}\n{CLOSE_USAGE}\n{ACCOUNT_USAGE}"
+    )]
     Usage,
     #[error("codes add takes how many to make, from 1 to {MAX_CODES_AT_ONCE}")]
     HowMany,
@@ -138,7 +142,10 @@ pub async fn run(command: &[&str]) -> Result<(), Stopped> {
         }
         ["key", ..] => Ok(own_id::commands::run(command)?),
         ["close", ..] => Ok(closing::run(command).await?),
-        ["help" | "--help" | "-h"] => Ok(say(&format!("{USAGE}\n{KEY_USAGE}\n{CLOSE_USAGE}"))?),
+        ["account", ..] => accounts::commands::run(command).await,
+        ["help" | "--help" | "-h"] => Ok(say(&format!(
+            "{USAGE}\n{KEY_USAGE}\n{CLOSE_USAGE}\n{ACCOUNT_USAGE}"
+        ))?),
         _ => Err(CommandError::Usage.into()),
     }
 }
@@ -166,6 +173,7 @@ async fn check() -> Result<(), Stopped> {
             allowed: settings.new_host_key,
         },
     )?;
+    accounts::check(&db, &settings.key_file).await?;
     Ok(say("Every setting is one this host can start with.")?)
 }
 

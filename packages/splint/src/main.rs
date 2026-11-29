@@ -392,6 +392,10 @@ On the owner's device, for an agent that asked:
   splint host check           Says which of the host's settings a start would refuse, and why.
   splint host counts          How many agents, owners and other hosts use it, as numbers under fixed
                               labels. It only reads its database, and never prints an ID or a name.
+  splint host account add --email EMAIL --name NAME --agent AGENT
+                              Makes an account for a person and its first agent, whose keys the host
+                              keeps, and prints the agent's address and its token, once. account
+                              new-token ADDRESS, remove-token ADDRESS and close EMAIL do the rest.
   splint host stop            Stops it, and keeps its data.
   splint host remove [--force]
                               Stops it, and deletes its data. Where agents on this machine use it,
@@ -758,6 +762,12 @@ async fn run(chosen: Option<&str>, words: &[&str]) -> Result<String, Failure> {
         }
         ["host", "check"] => host::one_shot(&home.the_default(), &["check"]),
         ["host", "counts"] => host::one_shot(&home.the_default(), &["counts"]),
+        ["host", "account", rest @ ..] => {
+            let command: Vec<&str> = std::iter::once("account")
+                .chain(rest.iter().copied())
+                .collect();
+            host::one_shot(&home.the_default(), &command)
+        }
         ["host", "stop"] => host::stop(&home.the_default()).await,
         ["host", "remove"] => host::remove(&home.the_default(), false).await,
         ["host", "remove", "--force"] => host::remove(&home.the_default(), true).await,

@@ -458,6 +458,30 @@ fn first_id(files: &Files, domain: &str, used: bool, allowed: bool) -> Result<Ow
     Own::new(key, identity, domain)
 }
 
+/// The ID and key the running host goes by, changing nothing, for a one-shot that acts as that host
+/// beside it. Files a start would put right are left for the host to, and one that doesn't have an ID
+/// yet, or whose key doesn't match it, is refused.
+pub fn as_it_runs(
+    files: &Files,
+    kept: Option<Identity>,
+    domain: &str,
+    used: bool,
+) -> Result<Own, OwnIdError> {
+    let identity = chosen(files, files.read_identity()?, kept, used)?
+        .ok_or_else(|| OwnIdError::NoIdYet(files.identity.display().to_string()))?;
+    let counted = identity
+        .sole_key()
+        .map_err(|_| OwnIdError::UnreadableId(files.identity.display().to_string()))?;
+    for path in [&files.key, &files.next] {
+        if let Some(key) = read_key(path)?
+            && key.public_key() == *counted
+        {
+            return Own::new(key, identity, domain);
+        }
+    }
+    Err(OwnIdError::KeyDoesntMatch)
+}
+
 /// What a start would find of this host's ID and key, changing nothing, so `splint-host check` can
 /// run it beside the running host. It refuses what a start would refuse.
 pub fn check(files: &Files, kept: Option<Identity>, new_key: NewKey) -> Result<(), OwnIdError> {

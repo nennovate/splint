@@ -51,18 +51,23 @@ async fn look_up(
     let request: LookupRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest("not a lookup"))?;
     count_a_call(&host, agent.as_str()).await?;
-    let (handle, domain) =
-        parse_address(&request.address).map_err(|_| ApiError::BadRequest("not an address"))?;
-    let answer = if domain == host.domain {
-        registry::resolved_here(&host, handle).await?
-    } else {
-        let call = host
-            .call(domain, &format!("/.well-known/splint/agents/{handle}"))
-            .map_err(|_| ApiError::NotFound)?;
-        from_a_peer(call).await?
-    };
+    let answer = resolve(&host, &request.address).await?;
     note_history(&host, &agent, &answer).await?;
     Ok(Json(answer))
+}
+
+/// Who's at an address, by this host's own records or by asking the host it names. Nothing here checks
+/// the answer, which its reader has to check against the signatures in it.
+pub async fn resolve(host: &Host, address: &str) -> Result<Resolved, ApiError> {
+    let (handle, domain) =
+        parse_address(address).map_err(|_| ApiError::BadRequest("not an address"))?;
+    if domain == host.domain {
+        return registry::resolved_here(host, handle).await;
+    }
+    let call = host
+        .call(domain, &format!("/.well-known/splint/agents/{handle}"))
+        .map_err(|_| ApiError::NotFound)?;
+    from_a_peer(call).await
 }
 
 /// What a Signet is about to go by when it asks after one of its contacts, which this host's copy of
@@ -80,7 +85,9 @@ async fn note_history(host: &Host, agent: &SplintId, answer: &Resolved) -> Resul
     Ok(())
 }
 
-async fn count_a_call(host: &Host, caller: &str) -> Result<(), ApiError> {
+/// Counts one lookup for `caller`, refusing one past the hour's, whoever looks up for it: its Signet
+/// here, or this host for an account's agent.
+pub async fn count_a_call(host: &Host, caller: &str) -> Result<(), ApiError> {
     let row = sqlx::query(
         "SELECT count(*) AS calls FROM lookups WHERE caller = $1 AND at > now() - interval '1 hour'",
     )
