@@ -22,6 +22,8 @@ refusal beside a control that gets past the same check.
   refused with `failed`, beside a reply on a delivered ask. Another account's key can't read a
   request, beside its owner's. A `get_request` with `after` leaves the earlier message delivered,
   beside a full read that picks it up. A key spaced out in a reply is refused, beside the same words.
+  An ask with the most words a body holds, each escaped twice on its way, reaches the other host,
+  beside a call over 2 MiB refused with `too_large` before its tool runs.
 - An ask to a host that's down reads sent with the ask waiting, and is delivered once it's back. A
   close takes back an ask that hasn't left, which never arrives. A signed ask queued for a host that
   turns its host away, whose sender is then removed, and one whose sender's account is then closed,
@@ -46,6 +48,7 @@ Not shown: files, which no tool takes yet, and a host keeping requests for SPLIN
 whose least is 30 days. Every key is a software key.
 """
 
+import http.client
 import json
 import os
 import subprocess
@@ -505,6 +508,42 @@ def one_host(world: World) -> None:
         lambda: word(ana, request)[:3] == ("replied", None, True) and word(cat, answered)[:3] == ("replied", None, False), ARRIVES_WITHIN), (word(ana, request), word(cat, answered)))
 
 
+def said_to_be(agent: Agent, tool: str, length: int) -> tuple[int, dict]:
+    """A call whose headers say its body is `length` bytes, and what the host answers before any of the
+    body comes."""
+    host, port = agent.host.domain.split(":")
+    connection = http.client.HTTPConnection(host, int(port), timeout=10)
+    try:
+        connection.putrequest("POST", f"/v1/tools/{tool}")
+        connection.putheader("Authorization", f"Bearer {agent.key}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(length))
+        connection.endheaders()
+        answer = connection.getresponse()
+        return answer.status, json.loads(answer.read() or b"{}")
+    except (TimeoutError, ValueError) as error:
+        return 0, {"error": repr(error)}
+    finally:
+        connection.close()
+
+
+def sizes(world: World) -> None:
+    print("\nthe largest message", flush=True)
+    ana, ben, b = world.ana, world.ben, world.b
+    # Every quote is escaped once in the body and again in the envelope, so this is the most a message
+    # can take on its way: just under 1 MiB of body, and close to 3 MiB signed.
+    framing = len(json.dumps({"from": ana.address, "text": ""}, separators=(",", ":")))
+    quotes = (1024 * 1024 - framing) // 2
+    status, asked = ana.tool("ask", {"to": ben.address, "text": '"' * quotes})
+    request = asked.get("request", "")
+    check("an ask with the most words a body holds, each escaped twice on its way, is taken", status == 200 and asked.get("state") == "sent", (status, asked))
+    check("and reaches the other host whole", wait_until(lambda: word(ana, request)[0] == "delivered", ARRIVES_WITHIN)
+          and b.sql(f"SELECT max(length(text)) FROM messages WHERE NOT from_me AND text LIKE '\"\"\"%'") == str(quotes), word(ana, request))
+    world.run.words.discard('"' * quotes)
+    status, refused = said_to_be(ana, "ask", 2 * 1024 * 1024 + 1)
+    check("a call that says it's over 2 MiB is refused before its tool runs, with too_large", (status, refused) == (413, {"error": "too_large"}), (status, refused))
+
+
 def reading(world: World) -> None:
     print("\nwho can read a request, and what reading picks up", flush=True)
     ana, ben, cat = world.ana, world.ben, world.cat
@@ -735,6 +774,7 @@ def main() -> int:
             not_accepted(world)
             addresses(world)
             one_host(world)
+            sizes(world)
             reading(world)
             crossing(world, close_lands_first=True)
             crossing(world, close_lands_first=False)
