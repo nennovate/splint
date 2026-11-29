@@ -765,7 +765,7 @@ def open_signups_have_limits_of_their_own(signup: Signup) -> None:
     doesn't count. Plain HTTP has no proxy to write the source, so this writes the header the proxy
     would. A real one overwrites what a caller sends. Time passes by setting back when the host took
     each agent, the way its own clock would see it, with no waiting."""
-    host = signup.start_host("lia", limits={"SPLINT_MAX_UNUSED_STAND_INS": "2", "SPLINT_MAX_OPEN_STAND_INS": "3"})
+    host = signup.start_host("lia", limits={"SPLINT_MAX_UNUSED_STAND_INS": "2", "SPLINT_MAX_OPEN_STAND_INS": "3", "SPLINT_MAX_AGENTS_PER_OWNER": "8"})
     work = signup.walk.work / "raw-open"
     work.mkdir()
     number = iter(range(1000))

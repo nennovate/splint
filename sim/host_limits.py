@@ -822,7 +822,7 @@ def agents_are_the_operators_to_limit(net: e2e.Network) -> None:
     owner = new_owner(work / "busy-owner")
     # Each under the owner's one name here, as an owner's agents are named.
     answers = [register(owner, f"busy{number}.busy") for number in range(AGENTS_PER_OWNER + 1)]
-    check(f"an owner gets the {AGENTS_PER_OWNER} this operator allows, not the usual 8", answers == [200] * AGENTS_PER_OWNER + [429], answers)
+    check(f"an owner gets the {AGENTS_PER_OWNER} this operator allows, not the usual 50", answers == [200] * AGENTS_PER_OWNER + [429], answers)
 
     host = net.domain["a"]
     number = iter(range(1000))
@@ -861,7 +861,7 @@ def a_mistaken_setting_stops_the_host() -> None:
         listed = re.findall(r"^#(SPLINT_MAX_\w+)=(\d+)$", (DEPLOY / "limits.env").read_text(), re.MULTILINE)
         in_code = set(re.findall(r'"(SPLINT_MAX_\w+)"', (e2e.PACKAGES / "host/src/limits.rs").read_text()))
         check("what an operator is shown lists every limit there is", {name for name, _ in listed} == in_code - {"SPLINT_MAX_AGENT"}, {name for name, _ in listed} ^ in_code)
-        code, output = outcome(**dict(listed))
+        code, output = outcome(**dict(listed), SPLINT_RESERVED_NAMES=str(DEPLOY / "reserved-names"))
         check("and each at the number a host really uses", code is None and "WARN" not in output, output[-300:])
 
 

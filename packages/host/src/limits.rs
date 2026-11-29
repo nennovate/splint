@@ -44,9 +44,11 @@ const UNCONFIRMED_PART: u32 = 2;
 pub struct Limits {
     /// What one 1 vCPU, 2 GB server carried cleanly: 1,166 owners sending 200 messages a day at ten
     /// times the average rate. CPU, not disk: every agent at every per-agent limit at once would need
-    /// more disk than that server has.
+    /// more disk than that server has. Accounts' agents and Signets' agents are each counted against
+    /// it on their own.
     pub agents: u32,
-    /// More than an owner needs, and few enough that one owner with leaked codes can't fill a host.
+    /// More than a person needs, and few enough that one person can't fill a host. It counts an
+    /// owner's Signet agents, and an account's agents, each for itself.
     pub agents_per_owner: u32,
     /// Slows a leaked batch of codes, so whoever runs the host can notice.
     pub new_agents_per_hour: u32,
@@ -349,7 +351,7 @@ impl Limits {
         let open_agents = read("SPLINT_MAX_OPEN_AGENTS", agents / 2)?;
         let limits = Self {
             agents,
-            agents_per_owner: read("SPLINT_MAX_AGENTS_PER_OWNER", 8)?,
+            agents_per_owner: read("SPLINT_MAX_AGENTS_PER_OWNER", 50)?,
             new_agents_per_hour: read("SPLINT_MAX_NEW_AGENTS_PER_HOUR", 30)?,
             open_agents,
             open_agents_per_hour: read("SPLINT_MAX_OPEN_AGENTS_PER_HOUR", 20)?,
