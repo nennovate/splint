@@ -16,9 +16,11 @@ EnvironmentFile=-/etc/splint/host.env
 ExecStart=/usr/local/bin/splint-backup
 # rclone waits 30 seconds to connect, gives up on a connection that has sent nothing for 2 minutes,
 # and on a step it has tried 3 times. So a destination that takes the connection and then hangs fails
-# a run with one new set within 20 minutes. A line in host.env changes any of these. Whatever else
-# holds a run, systemd stops it after 5 hours, before the next is due, and a long copy cut off that
-# way carries on at the next run from the files already there.
+# a run about 8 minutes on when it hangs partway through a file. It takes longer when it hangs as a
+# set's folder is made there, as each of the set's files waits for the one before to give up. A line
+# in host.env changes any of these. Whatever holds a run, systemd stops it after 5 hours, before the
+# next is due, and a long copy cut off that way carries on at the next run from the files already
+# there.
 Environment=RCLONE_CONTIMEOUT=30s RCLONE_TIMEOUT=2m RCLONE_LOW_LEVEL_RETRIES=3 RCLONE_RETRIES=1
 TimeoutStartSec=5h
 # A long first copy to the destination shouldn't slow the host.
