@@ -349,8 +349,10 @@ impl<'a> Room<'a> {
 }
 
 /// Whether the sender has room to queue this message: in all, and in the share of that one recipient
-/// host and one recipient can each hold. A repeat of one already taken always has room. Receipts for
-/// notes received have the same room again, apart, so a peer that never takes them fills only theirs.
+/// host and one recipient can each hold. A share holding nothing yet has room for one message however
+/// large, as an account's message can be larger than a share's bytes, and one message is all it holds
+/// then. A repeat of one already taken always has room. Receipts for notes received have the same room
+/// again, apart, so a peer that never takes them fills only theirs.
 async fn has_room_to_queue<'e>(
     db: impl sqlx::PgExecutor<'e>,
     room: &Room<'_>,
@@ -379,7 +381,8 @@ async fn has_room_to_queue<'e>(
     let fits = |messages: &str, bytes: &str, share: i64| -> Result<bool, sqlx::Error> {
         let messages = row.try_get::<i64, _>(messages)?;
         let bytes = row.try_get::<i64, _>(bytes)?.saturating_add(size);
-        Ok(messages < MAX_QUEUED_PER_AGENT / share && bytes <= MAX_QUEUED_BYTES_PER_AGENT / share)
+        Ok(messages < MAX_QUEUED_PER_AGENT / share
+            && (messages == 0 || bytes <= MAX_QUEUED_BYTES_PER_AGENT / share))
     };
     let here = row.try_get::<bool, _>("here")?;
     let to_host = fits("to_host", "to_host_bytes", HOST_SHARE_OF_QUEUE)?;
