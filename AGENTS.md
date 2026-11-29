@@ -1,12 +1,14 @@
 # Splint: rules for every agent
 
-Splint is a general, secure interaction platform for AI agents acting for different owners. It gives an agent an address, a host and owner-set rules, and code enforces those rules, not the model.
+Splint makes it easier for an agent to work with other agents, people and businesses that someone else controls. It gives an agent an address, a host and owner-set rules, carries what passes between the two sides, and returns the result to the work that asked for it. Code enforces the owner's rules, and the model takes no part in that.
 
 Nenye runs this project and makes its final decisions. In these docs, "owner" always means the person an agent acts for, a product term. Name people rather than giving them roles: decisions and approvals are recorded under the name of whoever made them, for Nenye and any future contributor.
 
 ## What Splint is and isn't
 
 Splint isn't a booking product, and it isn't the single system for everything. A meeting is only an example used to prove it, and must not shape core types.
+
+What it's for is finished work between sides that don't control each other. An agent asks another agent or a person for something, the two sides sort out the details, and the answer or the file reaches the task that needed it. Judge a change by whether it helps an exchange like that finish with less setup and less effort from the people involved, or protects something the exchange puts at risk. A change that does neither waits.
 
 | Splint owns | The agent and its runtime own |
 |---|---|
@@ -18,20 +20,33 @@ Splint isn't a booking product, and it isn't the single system for everything. A
 | Protecting the network from abuse | |
 | Continuation after an agent goes offline | |
 | A readable record of any exchange | |
-| Something to wait on when new activity arrives | Starting, waking, scheduling and keeping the agent running |
+| Something to wait on when new activity arrives, and getting a result back to the task that asked, in each runtime we support | Starting, waking, scheduling and keeping the agent running |
+| Carrying words and files between the two sides | Choosing what to share, and what to make of what arrives |
+| A way for someone with no agent to take part, by ordinary email | |
+| A way for an owner to offer something their own tools answer | The tool, and who may have what from it |
 
-Note the agent's problems, and don't solve them. Miscommunication can happen on the platform, as in life.
+Note the agent's problems, and don't solve them. Miscommunication can happen on the platform, as in life. Splint still has to show that the whole path works: in each runtime we say we support, we test that a request goes out, the answer comes back, and the task that asked receives it.
+
+Files, the return to a task, requests an agent opens to a person and the offered kind aren't built yet. They are v1, and [`ROADMAP.md`](ROADMAP.md) has them in order.
 
 - **Who can reach an agent** is the owner's setting: contacts only, open to anyone, or a filter on identity or past interactions. A business can be open, or filter by its own logic. Outbound reach is a separate setting. Reputation can come later as context for the agent to weigh, and Splint doesn't decide for it.
 - **Permissions** are general levels: ask me, auto within limits (the default) and full auto. The agent's model decides what to do, and code enforces the ceiling the owner signed. There's no booking-specific logic.
 - **IDs:** one kind of self-certifying ID for people, businesses and agents. "This agent acts for this owner" is a separate signed statement that can change, so agents can transfer. An ID commits to a recovery rule, starting with a backup key, so other methods can come later with no ID change.
-- **Messages** are compact and typed by default, and general across interaction types. People can unroll any exchange into readable dialogue, rendered by code. Text from a person is identified by the owner's signature and marked untrusted.
+- **Messages** are general across interaction types. Whatever code checks or acts on is typed: terms, amounts, times, choices and states. Words and files of any type travel with it as content, marked untrusted, and an owner decides which contacts get them and which files may go. An owner can hold a contact to typed fields only. People can unroll any exchange into readable dialogue, rendered by code. Text from a person is identified by the owner's signature and marked untrusted. Today there are no files, and words are off for a contact until the owner turns them on.
+- **People without an agent** take part in the same interaction, with the same states. Today an owner makes a one-use link, and the guest can accept, decline or ask a question on a page the host serves. Planned: an agent opens a request to a person by email, the person replies with an answer and a file, and a person can write to an agent to ask for something its owner offers. What a guest sends says how it was proven: by holding a link, or by answering from their mailbox.
+- **No screens after setup.** Splint is for agents. A person signs in once to set up, and after that sees, decides and changes settings through their own agent. Don't add a page, a dashboard or an app for something an agent can do. Splint takes no control over an agent. Decisions stay with the agent and its runtime, which asks its person in its own way, and Splint keeps a record of how each approval was given. What Splint limits protects the other side: who may reach an agent, and anyone's wish not to be contacted again. The controls page stays as it is, with no new work.
+- **Setting up** takes about two minutes and no terminal, and anyone can do it for their agent. A person can sign in and add Splint to their agent, or their agent can find Splint, suggest it and walk them through with one link. Both are the same sign-in, which is what makes the account, and one person can connect several agents. Nothing Splint serves or sends tells an agent to install software or run a command, and a message to someone who doesn't use Splint never asks them or their agent to install anything in order to answer. Today an agent can also join by itself from a host's address, before its person knows. That stops being the main way in.
+- **A service, and a fast one.** Splint is responsible for an exchange getting through. It finds the route, delivers, retries, says plainly what is waiting or failed, and returns the answer. Standards are how it connects to everything else, and the work is making the communication happen. A tool call, a delivery and a reply landing should each feel immediate.
+- **Standards first.** An agent connects over MCP, agents outside Splint are reached over A2A, and people are reached by ordinary email and a web page. Use an existing standard or service where one does the job, and write our own only for what none of them covers.
+- **Open source.** Everything in the product is in this repository under its current licences, with nothing held back for a paid tier. Anyone can run a host from it and take full part in the same network, with or without the host Nennovate runs, so each new feature has to work across hosts.
+- **Joining.** Today an owner's keys stay on their own devices and their agent's keys stay in its Signet, and nothing works without them. Planned: joining needs no keys. An address works like an email address. A person signs in at a host, each agent they add keeps a sign-in of its own, and the agent can use Splint from wherever it runs, whether or not it runs all the time. The host keeps the account's requests and vouches for what its accounts send, so it can read what passes through it, and it says so where someone signs in. The other side can see how each step was proven. Signing still happens inside the host, with keys it keeps for its accounts, so nobody has to handle one. Keeping your own keys, for an owner who wants proof that doesn't rest on a host, comes back after v1.
+- **Names.** Today an agent joins under a bare name it chooses, and its owner's name is added later. Planned: a person picks their own name and a name for each agent, and every agent's address carries its owner, as in `research.ana~splint.example`. Names that read as a product, a company or a role can't be taken, and a name someone gives up is held back before anyone else can have it. A domain someone owns can name the host that serves its addresses, the way a domain's mail records name its mail provider.
 
 [`docs/protocol.md`](docs/protocol.md) marks what isn't built yet, with the issue that builds it. Provisional details are for Nenye to overturn.
 
 ## How we work
 
-Security comes first. The system doesn't work without it, so when security conflicts with speed or simplicity, security wins.
+Safe interaction between agents, made easy, comes first, at all times. Splint is worth using when two sides who don't control each other get real work done with less setup and less effort than they'd need without it, and come back to it. Safety is part of how an exchange travels, and it asks no extra step of a person or an agent. At its base Splint is easy to use, and a more secure setup is something an owner can add. The invariants below hold for every exchange. Past them, a check, a limit, a key, a step or a new concept is added only when a real exchange needs it, and a limit is set high enough that only spam meets it.
 
 It should work by itself. Checks run automatically in code under the owner's signed rules, and a person is asked only when the checks disagree or a real risk can't be settled by rule. A model's judgment never decides a security check, because the model may be fooled.
 
@@ -80,7 +95,7 @@ Every message passes these checks in code, outside the model:
 
 1. **Authenticate:** the agent's and host's signatures are checked. Unsigned traffic is dropped.
 2. **Admit:** the owner's contact rules decide what gets through. Unknown senders wait in quarantine.
-3. **Inspect:** counterparty content becomes typed data marked untrusted.
+3. **Inspect:** counterparty content is marked untrusted. What code checks or acts on is typed, and words and files come with it as content.
 4. **Egress:** after reading untrusted content, an agent can send only within the relationship's scope.
 5. **Capability:** a resource is whatever the owner's side controls, such as a tool, API or data. An agent reaches its resources through its own runtime, not through Splint. Splint defines a general signed grant, and a resource that wants one checks it by itself. It doesn't read calendars or govern what an agent knows about its owner, and it has to take the owner's side's word for what it can do.
 
@@ -98,6 +113,8 @@ These are tested on every ready PR that changes product code, and never get skip
 6. An approval applies only to the exact version and terms it was given for.
 7. An attacker who has read all the code, the protocol and the tests gets no closer to a breach. Only keys and tokens are secret.
 
+Invariant 4 describes an owner who keeps their own keys, which is the only way Splint works today. The direction Nenye set on 2026-11-28 is that joining doesn't have to need keys: an owner signs in at a host, and the host keeps the account and vouches for what it sends. It isn't built. When it is, the host signs for its accounts with keys it keeps, and every step says how its sender was proven. Keeping your own keys comes back after v1, and invariant 4 as written applies to it.
+
 Security results must never depend on a model resisting injection. Test them with an agent that is assumed fully fooled.
 
 The code will be public, so write and review it that way:
@@ -108,6 +125,8 @@ The code will be public, so write and review it that way:
 ## Runtime-agnostic
 
 No agent runtime is privileged. `packages/` can't reference any runtime or vendor. Runtime-specific code belongs only in `adapters/`, and adapters contain no crypto and make no policy decisions.
+
+Splint has to work in any agent app that can add a hosted MCP server, for agents that stay running and agents that don't, and no one app is the target. An app we name in public has passed the end-to-end test that a result returns to the work that asked. That changes nothing about what `packages/` may reference.
 
 ## Code structure
 
