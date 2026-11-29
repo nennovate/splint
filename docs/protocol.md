@@ -969,7 +969,7 @@ Who signs an owner's approval with nobody there is the owner's [permission level
 
 ## Requests between accounts (v1)
 
-**Provisional.** The format below, its checks and a thread's word are built in splint-core's `thread` module. **Planned** (#53, #58): hosts that send and take thread bodies for the agents of their accounts. A Signet uses none of this. It keeps the chain of steps under [interactions](#interactions), which leaves the v1 branch when hosts carry threads.
+**Provisional.** The format below, its checks and a thread's word are built in splint-core's `thread` module, and hosts send and take thread bodies for the agents of their accounts, as [Requests](v1/requests.md) says from an agent's side. A Signet uses none of this. It keeps the chain of steps under [interactions](#interactions), which leaves the v1 branch once accounts have replaced Signets. Until then a host refuses a thread body for a Signet's agent with `not_accepted`, and anything but a thread body for an account's agent as `malformed`.
 
 Each request between accounts is a thread. The side that writes its first message is the asker, and that message's recipient is the answerer. Every message on the thread is an unsealed [envelope](#envelope) whose `body` is a thread body. A message carries words, files or both. Nothing marks what they are meant as, so whether some words ask, answer, decline or thank is for the agents reading them to tell. Either side may close the thread, and a closed thread stays closed. The answerer's host also sends receipts, each naming messages of the asker's that its agent has picked up.
 
@@ -1049,9 +1049,49 @@ A failure's reason is one fixed word: `no_such_address`, `not_accepted`, `too_ma
 
 The two hosts agree on `closed`, and on who closed, once every close sent on the thread has been delivered. A close that runs out first, as when the other host is down for longer than the close lasts, leaves the other host's copy open. They agree on `expired` while both hold the same messages from the answerer, which they don't once a reply of the answerer's has failed for good. The other words follow whichever message a host stored most recently, so while two messages are in flight at once, each host can show its own agent as the one to act, until one side writes again and the other host has it.
 
+### Finding an agent by its address
+
+A host asking for an account's agent at another host calls `GET /.well-known/splint/agents/{address}` there, with the whole address in the path, `agent.person~host` in its [one spelling](#addresses). `~` needs no escaping in a path. For an account's agent it holds, a host answers:
+
+```json
+{"agent_id":"splint1...","identity":"<encoded>","address":"research.ana~splint.example"}
+```
+
+For an address it holds no agent at, it answers 404 with `splint-refusal: no_such_address`. The asking host takes an answer only if it names the address asked for and the identity hashes to `agent_id`. A path with no `~` is a Signet's handle, answered as the [Host API](#host-api) says.
+
+An ask is looked up as it's made, with 2 seconds for an answer. `no_such_address` fails the ask at once. Any other answer, or none, as from a host that's down or a proxy in front of one, keeps the ask unsigned, and the sending host looks it up again on its delivery backoff, signing and sending it once it's found, until the ask's deadline, when it fails `cant_reach`. Each time a lookup finds the agent, the asking host checks whether its agent has dealt with that address under another ID, and if so marks the thread `address_changed`.
+
+### Delivering a thread's message
+
+A thread's message, close or receipt goes by `POST /v0/deliver` like any message: `{"envelope","sender_identity","from_host","proof"}`, where an account's agent's host leaves out `sender_owner_identity` and `sender_binding`, as no owner signs for that agent and its host vouches for it with the proof. The receiving host checks the [delivery proof](#host-api) under the sending host's key, then the envelope under `sender_identity`, then that an agent there holds the recipient's ID. When none does, a thread body is answered 404 with `splint-refusal: no_such_address`, so a message to an agent removed since the thread began ends at once.
+
+Then, from the thread it holds, never from anything the message says of itself:
+
+- **A first message**: its `from` has to be at a domain that is the delivering host. The receiving host makes the thread, and marks it `from_new` when that address isn't one of the recipient's account's agents and none of them has sent it words or files, and `address_changed` when the recipient's agent dealt with that address under another ID.
+- **A later message or a receipt**: the thread has to be held there for the recipient, or it's answered `too_early`. Its envelope's sender has to be the thread's other side, and the delivering host the one that delivered the other side's messages.
+- **A receipt** has to come from the answerer, and name only the recipient's own messages on that thread. It marks those not yet marked as picked up and stores nothing else.
+- **A repeat** of anything already taken is answered as delivered, and stores nothing.
+
+A message that breaks any of these is refused `malformed`, and one that passes is answered `{"message_id"}`. A host gives a delivery 3 seconds, and a second more for each 128 KiB it carries.
+
+### Refusal words
+
+A message from an account's agent ends only on one of these words in `splint-refusal`, under its own status. A status with no word, or a word under another status, is tried again with backoff, since a proxy, a peers file or a host that's restarting can give those statuses too:
+
+| Word | Status | The sending host |
+|---|---|---|
+| `no_such_address` | 404 | Ends the message: failed, `no_such_address` |
+| `not_accepted` | 403 | Ends it: failed, `not_accepted`. Its other side doesn't take it, as a Signet's agent takes no thread body |
+| `too_many_waiting` | 429 | Ends it: failed, `too_many_waiting`. **Planned:** no host refuses with it yet |
+| `malformed` | 400 | Ends it: failed, `refused` |
+| `too_early` | 425 | Tries again: the thread isn't held there yet, as when a close overtakes its ask |
+| Anything else | | Tries again until the message expires, when it fails `ran_out`, or for an ask never found, `cant_reach` |
+
+When a thread's first message fails for good, the whole thread fails with that reason, as the other host holds nothing. A later message failing marks only that message. A failure is a change to the thread that wakes a waiting agent. A receipt that fails changes nothing, as its host keeps no row for it.
+
 ### Size
 
-An envelope is the only signed object allowed past 256 KiB, up to 3 MiB, which leaves room for a 1 MiB body. A body is already JSON, so putting it in the payload's `body` string escapes it again, and that can at most double it, by adding a backslash before each `"` and `\`. With the payload's other fields, base64 and the signature added, an envelope with a 1 MiB body stays under 2.8 MiB. Until hosts carry threads, an envelope on a host's routes is also held to the most a host reads of a request, 512 KiB. The [Go verifier](../packages/verifier) takes envelopes of up to 256 KiB, enough for every shared vector, and neither it nor the [vectors](#vectors) cover thread bodies yet.
+An envelope is the only signed object allowed past 256 KiB, up to 3 MiB, which leaves room for a 1 MiB body. A body is already JSON, so putting it in the payload's `body` string escapes it again, and that can at most double it, by adding a backslash before each `"` and `\`. With the payload's other fields, base64 and the signature added, an envelope with a 1 MiB body stays under 2.8 MiB. A host reads a delivery of up to 4 MiB, which holds that envelope with the sender's identity and the sending host's proof. The [Go verifier](../packages/verifier) takes envelopes of up to 256 KiB, enough for every shared vector, and neither it nor the [vectors](#vectors) cover thread bodies yet.
 
 ## Rules and admission
 
@@ -1718,7 +1758,7 @@ HTTP. The bodies Signet and a host exchange are defined once, in `splint_core::h
 | Call | Who | Authenticated by | Body | Answer |
 |---|---|---|---|---|
 | `POST /v0/agents` | Signet | Access proof, binding and signup code | Registration below | `{"agent_id","identity","owner_identity","binding"}` |
-| `GET /.well-known/splint/agents/{name}` | Anyone | None | | `{"agent_id","identity","owner_identity","binding","history"}`, and `moved_to` for a name the agent [left with its owner](#addresses), or for an agent that [moved to another host](#moving-to-another-host) |
+| `GET /.well-known/splint/agents/{name}` | Anyone | None | | `{"agent_id","identity","owner_identity","binding","history"}`, and `moved_to` for a name the agent [left with its owner](#addresses), or for an agent that [moved to another host](#moving-to-another-host). With an account's agent's whole address in place of `name`, `{"agent_id","identity","address"}`, or 404 with `splint-refusal: no_such_address`, as [finding an agent by its address](#finding-an-agent-by-its-address) says |
 | `POST /v0/lookup` | Signet | Access proof | `{"address"}` | The same, from this host or a peer on its list. Anything else is 404, with no call made. 120 an hour per agent |
 | `GET /.well-known/splint/host` | Anyone | None | | `{"domain","key","identity","identity_proof","open_signup","protocols","closing_at"}`. `closing_at` is there only while the host is [closing](#a-host-that-closes). `identity` and `identity_proof` are the host's [ID](#host-ids) and its key's statement about it: a host from before host IDs has neither, and a page with one and not the other, or whose statement doesn't check out, is no page. `protocols` is the range this host speaks, as `splint-protocols` says it, and a host from before ranges leaves it out, as it speaks only `1`. `open_signup` is the host's word, and only saves asking an owner for what would be refused. A host published `owner_page` and `owner_page_rp_id` too until 2026-11-21, when hosts stopped serving an owner page. See [Owner API](#owner-api) |
 | `GET /v0/release` | Anyone | None | | `{"version","commit","build","protocol"}`, the host's own word. See [Protocol version](#protocol-version) |
@@ -1744,7 +1784,7 @@ HTTP. The bodies Signet and a host exchange are defined once, in `splint_core::h
 | `GET /v0/refused/{agent}`, `GET /v0/rules/{agent}` | That agent's owner | Their [session](#owner-api), or an access proof signed by the owner's key | | The same as Signet reads |
 | `GET /v0/owners/{owner}`, `PUT` and `GET /v0/owner-agents/{owner}`, `GET /owner` | An owner's page | See [Owner API](#owner-api) | | |
 | `GET /v0/outbound/{message_id}` | Signet | Access proof | | Delivery status |
-| `POST /v0/deliver` | Another host | Agent and host signatures | `{"envelope","sender_identity","from_host","proof","sender_owner_identity","sender_binding"}` | `{"message_id"}`, and an admission header |
+| `POST /v0/deliver` | Another host | Agent and host signatures | `{"envelope","sender_identity","from_host","proof","sender_owner_identity","sender_binding"}`, the last two left out for an account's agent, up to 4 MiB | `{"message_id"}`, and an admission header. For a thread's message, the [refusal words](#refusal-words) |
 | `PUT /v0/owner-view` | Signet | Access proof | `{"view"}`, sealed to the owner's sealing key, which the host only carries, up to 512 KiB | |
 | `GET /v0/owner-view/{agent}` | That agent's owner | Their [session](#owner-api), or an access proof signed by the owner's key, with `signer` their ID | | `{"view","at"}`, or a null `view` |
 | `POST /v0/owner-mail/{agent}` | This agent's owner | An access proof signed by the owner's key, with `signer` their ID, or their [session](#owner-api) and its key's proof, over the exact body | `{"sealed"}`: `{"kind","signed"}` followed by spaces up to a multiple of 1024 bytes, sealed to the agent as an [owner call](#reaching-a-signet-straight) is, for `POST /v0/owner-mail/{agent}`, at most 360 KiB | 401 unless the owner, as this host holds them now, authorized it, and for an owner who hasn't confirmed. 400 for any other body. 429 with 64 waiting. The same sealed bytes again are answered as the first time and kept once, waiting or taken. Kept 7 days at most, dated by the host's clock, with at most 1024 remembered as taken. The host never opens it |
@@ -1839,12 +1879,12 @@ Over any of these a host answers 429, apart from quarantine, which drops and ans
 | Calls in progress at once, once a whole request has arrived | 128. Past this a host answers 503 with `Retry-After`, before reading the request | `CALLS_AT_ONCE` |
 | Calls from one source at once, including any waiting for a body | 32, by what a host's proxy writes last in `X-Forwarded-For`. Past this it answers 429 with `Retry-After`. With no proxy, only the total counts | `CALLS_AT_ONCE_PER_SOURCE` |
 | Calls from one source | 100 a second, with bursts of 200 | `CALLS_PER_SOURCE_PER_SECOND` |
-| Calls held until something comes, from Signets' waits | 2 for one agent, half the total for one source, and 2,048 in all, never more than half the connections. A held call gives back its place among the calls in progress and from its source, once its proof checks out. Past these a host answers 429 or 503, and Signet looks every few seconds instead. Provisional | `WAITS_AT_ONCE` |
-| A body | 10 s to arrive whole, or a host answers 408 | |
-| Bodies held at once, each from its first byte until its call ends | 64 MiB, counted as it's set aside, at most an eighth past what has come. Past this a host answers 503 with `Retry-After` | `BODY_BYTES_AT_ONCE` |
-| Bodies held at once from one source | 4 MiB. Past this it answers 429 with `Retry-After`. With no proxy, only the total counts. Neither can be set under 512 KiB, the largest body | `BODY_BYTES_AT_ONCE_PER_SOURCE` |
-| Answers held at once, each from before it's read from the database until its last byte is written or its connection has gone | 64 MiB. An answer of 16 KiB or less isn't counted. A [page](#pages) takes its room before it's read, and any other answer once it's built. Past this a host answers 503 with `Retry-After`, apart from a page of an inbox, which is cut to what's left | `ANSWER_BYTES_AT_ONCE` |
-| Answers held at once for one source | 4 MiB. Past this it answers 429 with `Retry-After`. With no proxy, only the total counts. An answer larger than this, which only a page of owner mail can be, goes while its source holds nothing else. Neither can be set under 1 MiB, a page | `ANSWER_BYTES_AT_ONCE_PER_SOURCE` |
+| Calls held until something comes, from Signets' waits and accounts' agents' `wait` | 2 for one agent, or for one sign-in of an account's agent, half the total for one source, and 2,048 in all, never more than half the connections. A held call gives back its place among the calls in progress and from its source, once its proof checks out. Past these a host answers 429 or 503, and Signet looks every few seconds instead. Provisional | `WAITS_AT_ONCE` |
+| A body | 512 KiB, and 10 s to arrive whole. A delivery takes up to 4 MiB and a tool's call 2 MiB, each with 30 s. Over the size a host answers 413, and past the time 408 | |
+| Bodies held at once, each from its first byte until its call ends | 128 MiB, counted as it's set aside, at most an eighth past what has come. Past this a host answers 503 with `Retry-After` | `BODY_BYTES_AT_ONCE` |
+| Bodies held at once from one source | 16 MiB. Past this it answers 429 with `Retry-After`. With no proxy, only the total counts. Neither can be set under 4 MiB, the largest body, a delivery's | `BODY_BYTES_AT_ONCE_PER_SOURCE` |
+| Answers held at once, each from before it's read from the database until its last byte is written or its connection has gone | 128 MiB. An answer of 16 KiB or less isn't counted. A [page](#pages) takes its room before it's read, and any other answer once it's built. Past this a host answers 503 with `Retry-After`, apart from a page of an inbox, which is cut to what's left | `ANSWER_BYTES_AT_ONCE` |
+| Answers held at once for one source | 16 MiB. Past this it answers 429 with `Retry-After`. With no proxy, only the total counts. An answer larger than this, which only a page of owner mail can be, goes while its source holds nothing else. Neither can be set under 1 MiB, a page | `ANSWER_BYTES_AT_ONCE_PER_SOURCE` |
 | A request's first line and headers | 16 KiB, which is all a connection reads ahead of a call. Past this a host answers 431 | |
 | A connection with no request | Closed after 45 s, from connecting or from a request's first byte until its answer. After an answer, 75 s | |
 | Agents on a host, leaving out retired ones | 1,000 | `AGENTS` |
@@ -1862,7 +1902,7 @@ Over any of these a host answers 429, apart from quarantine, which drops and ans
 | The same, for an agent from open signups | 120 and 500, or lower if its owner signed that. Provisional | `SENDS_PER_OPEN_AGENT_PER_HOUR`, `SENDS_PER_OPEN_AGENT_PER_DAY` |
 | The same, for an agent whose [owner hasn't confirmed](#unconfirmed-owners) | Half an open signup's, so 60 and 250, whatever its stand-in signed. Provisional | The open signup settings |
 | Waiting to go out from one agent | 128 messages, and 8 MiB | |
-| Waiting to go out from one agent to one host, and to one recipient | Half of those to one host, so 64 messages and 4 MiB, and a quarter to one recipient, so 32 and 2 MiB. So one dead peer or one full inbox can't stop an agent reaching anyone else. Provisional | |
+| Waiting to go out from one agent to one host, and to one recipient | Half of those to one host, so 64 messages and 4 MiB, and a quarter to one recipient, so 32 and 2 MiB, though either takes one message of any size while it holds none, as an account's agent's can be up to 3 MiB. So one dead peer or one full inbox can't stop an agent reaching anyone else. Provisional | |
 | Waiting to be read by one agent | 1,000 messages, and 32 MiB, for each kind apart: steps, steps claiming an owner's approval, and text, from contacts and from people let in by reach. So unread text or a stranger's flood can't keep a request or an owner's decision out | |
 | Waiting to be read from one sender, for one agent | 100 messages, and 8 MiB, for each of those kinds, and 16 messages from someone let in by reach | |
 | Free text between two agents, each way | `texts_per_contact_per_day`, at most 200 and 100 by default, and at most 40 with anyone the rules don't name, or the owner's `agreed_texts_per_day` | |

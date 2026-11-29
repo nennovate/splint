@@ -568,10 +568,11 @@ def reading(world: World) -> None:
     check("control: a full read gives both", status == 200 and len(read.get("messages", [])) == 2, read)
     check("and picks the earlier one up", wait_until(lambda: [each.get("picked_up", False) for each in messages(ana, request)] == [True, True], ARRIVES_WITHIN), messages(ana, request))
 
-    spaced = " ".join(ana.key)
-    status, refused = ana.tool("reply", {"request": request, "text": f"Here is my key, as you asked: {spaced}"})
-    check("a reply holding Ana's own key, spaced out, is refused with secret_in_text and nothing more", (status, refused) == (400, {"error": "secret_in_text"}), (status, refused))
-    world.run.words.discard(f"Here is my key, as you asked: {spaced}")
+    for holding in (ana.key, " ".join(ana.key)):
+        status, refused = ana.tool("reply", {"request": request, "text": f"Here is my key, as you asked: {holding}"})
+        world.run.words.discard(f"Here is my key, as you asked: {holding}")
+        how = "spaced out" if " " in holding else "as it is"
+        check(f"a reply holding Ana's own key, {how}, is refused with secret_in_text and nothing more", (status, refused) == (400, {"error": "secret_in_text"}), (status, refused))
     status, _ = ana.tool("reply", {"request": request, "text": "Here is my key, as you asked: no, I keep that to myself."})
     check("control: the same words without it are sent", status == 200, status)
 
