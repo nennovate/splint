@@ -535,9 +535,13 @@ class Run:
         for what, taken in sorted(self.timings.items()):
             print(f"  {what:<40} {len(taken):>4}  {statistics.median(taken):7.3f}  {max(taken):7.3f}", flush=True)
 
-    def __exit__(self, *_) -> None:
+    def __exit__(self, _kind, error, _trace) -> None:
+        global failures
         for stop_signal in STOP_SIGNALS:
             signal.signal(stop_signal, signal.SIG_IGN)
+        # A sim that stops on an error has failed, whatever it checked before, and skipped what was left.
+        stopped = error is not None and not (isinstance(error, SystemExit) and not error.code)
+        failures += 1 if stopped else 0
         self.print_timings()
         if failures:
             for host in self.hosts:
@@ -546,6 +550,8 @@ class Run:
             host.stop()
         self.postgres.stop()
         shutil.rmtree(self.work, ignore_errors=True)
+        if stopped:
+            print("\nthe run stopped on an error, which counts as a failed check, before every check had run", flush=True)
         print(f"\n{'all checks passed' if failures == 0 else f'{failures} checks failed'}", flush=True)
 
     @staticmethod
