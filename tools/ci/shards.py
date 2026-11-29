@@ -56,9 +56,9 @@ SUITES = {"every-change": EVERY_CHANGE, "on-demand": ON_DEMAND}
 
 # The most shards a run takes, and about how much a shard is given to do on each core: a little more
 # than the suite's longest sim, as no number of shards finishes sooner than that one. On a change that
-# is managed_requests, at under 4 minutes. On demand it is host_gone, which takes over 10 minutes alone.
+# is e2e, at under 4 minutes three at once. On demand it is host_gone, which takes over 10 minutes alone.
 SHARD_COUNT = 9
-SHARD_SECONDS = {"every-change": 220, "on-demand": 660}
+SHARD_SECONDS = {"every-change": 240, "on-demand": 660}
 
 SIM = re.compile(r"python3 sim/(\w+)\.py")
 MENTIONS_SIM = re.compile(r"\bsim/\w+\.py\b")
@@ -104,25 +104,27 @@ SHARED_BUILDS = (
 ONCE_SECONDS = 90
 # For a sim not in the table yet. It only affects how evenly the shards come out.
 DEFAULT_SECONDS = 120
-# Seconds on the 2-core runners CI uses, from one full run's job logs. The balance needs them only roughly.
+# Seconds in CI from a full run's job logs. The sims a change runs were timed on 2026-11-29, three at
+# once on GitHub's 4-core runners, which takes each about twice as long as alone. The rest are older,
+# from 2-core runners one at a time. The balance needs them only roughly.
 SECONDS = {
-    "adapter": 16,
+    "adapter": 27,
     "agent_asks": 126,
     "agent_join": 255,
     "agent_signup": 261,
     "agreed_time": 47,
     "asked_by_link": 106,
     "change_notices": 50,
-    "cleanup_check": 6,
+    "cleanup_check": 19,
     "colluders": 98,
-    "contact_rules": 59,
+    "contact_rules": 99,
     "delegation": 109,
     "direct_access": 120,
-    "e2e": 112,
+    "e2e": 210,
     "fooled_agent": 25,
     "grants": 6,
     "guest_link": 107,
-    "hanging_up": 11,
+    "hanging_up": 19,
     "host_closing": 16,
     "host_gone": 633,
     "host_id": 23,
@@ -137,11 +139,11 @@ SECONDS = {
     "key_safety": 104,
     "listening": 273,
     "lost_key_files": 290,
-    "managed_requests": 203,
-    "open_federation": 90,
-    "outbound_text": 14,
+    "managed_requests": 356,
+    "open_federation": 114,
+    "outbound_text": 32,
     "owner_api": 78,
-    "owner_control": 22,
+    "owner_control": 45,
     "owner_controls": 62,
     "owner_device": 495,
     "owner_keys": 52,
@@ -152,7 +154,7 @@ SECONDS = {
     "peers_file": 100,
     "profiles": 37,
     "proxied_agents": 24,
-    "reach_and_permissions": 44,
+    "reach_and_permissions": 111,
     "readable_records": 43,
     "retire_agent": 84,
     "rules_at_host": 66,
@@ -160,9 +162,9 @@ SECONDS = {
     "sent_mail": 15,
     "shell_agent": 32,
     "switch_host": 218,
-    "tls_rules": 18,
+    "tls_rules": 19,
     "unopened_mail": 120,
-    "waiting": 122,
+    "waiting": 144,
 }
 
 
