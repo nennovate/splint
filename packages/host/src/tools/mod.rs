@@ -1,7 +1,8 @@
 //! The tools an account's agent calls, in one table, and `POST /v1/tools/{name}`, where a program calls
 //! one with a key as `Authorization: Bearer`. The body is the tool's arguments, a JSON object, and may
 //! be empty for none. The answer is the tool's result as JSON, or a refusal: `{"error": word}`, a word a
-//! caller can act on, with `why` where a sentence helps.
+//! caller can act on, with `why` where a sentence helps, and the facts it acts on where there are any,
+//! such as who closed a request.
 //!
 //! Every call is signed in through [`authenticate`], which looks the key up each time, so a sign-in
 //! that's gone is refused at its next call.
@@ -155,6 +156,7 @@ fn refusal(error: ApiError) -> Response {
         ApiError::Unauthorized => refused(StatusCode::UNAUTHORIZED, "unauthorized", None),
         ApiError::BadRequest(why) => refused(StatusCode::BAD_REQUEST, "bad_arguments", Some(why)),
         ApiError::Tool(refusal) => refusal.into_response(),
+        ApiError::TooMany(why) => refused(StatusCode::TOO_MANY_REQUESTS, "refused", Some(why)),
         other => {
             let status = other.into_response().status();
             let word = if status.is_server_error() {

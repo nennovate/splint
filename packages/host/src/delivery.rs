@@ -785,21 +785,19 @@ async fn clean_up(host: &Host) -> Result<(), sqlx::Error> {
     let now = host.clock.now_for_sql().await;
     // An account's agent's message that ends this way fails on its thread, as one the worker ends does.
     let ended: Vec<(String, String, bool)> = sqlx::query_as(
-        "UPDATE outbound SET status = 'expired', envelope = '', sender_identity = ''
-         FROM (SELECT message_id AS ending, envelope = '' AS never_signed FROM outbound
-               WHERE status IN ('pending', 'peer_removed') AND expires_at <= $1
-               FOR UPDATE) AS was
-         WHERE outbound.message_id = was.ending
-         RETURNING outbound.message_id, outbound.sender, was.never_signed,
-             outbound.thread IS NOT NULL AS accounts",
+        "WITH ended AS (
+             UPDATE outbound SET status = 'expired', envelope = '', sender_identity = ''
+             FROM (SELECT message_id AS ending, envelope = '' AS never_signed FROM outbound
+                   WHERE status IN ('pending', 'peer_removed') AND expires_at <= $1
+                   FOR UPDATE) AS was
+             WHERE outbound.message_id = was.ending
+             RETURNING outbound.message_id, outbound.sender, outbound.thread, was.never_signed
+         )
+         SELECT message_id, sender, never_signed FROM ended WHERE thread IS NOT NULL",
     )
     .bind(now)
     .fetch_all(&host.db)
-    .await?
-    .into_iter()
-    .filter(|row: &(String, String, bool, bool)| row.3)
-    .map(|(message_id, sender, never_signed, _)| (message_id, sender, never_signed))
-    .collect();
+    .await?;
     for (message_id, sender, never_signed) in ended {
         let reason = if never_signed {
             Reason::CantReach
@@ -1271,41 +1269,53 @@ async fn attempt_for_account(host: &Host, claimed: &mut Claimed, thread: &str) -
         }
     }
     let now = unix_now();
-    let Ok(identity) = Identity::from_encoded(&claimed.sender_identity) else {
-        return Outcome::Rejected;
-    };
-    let envelope = match VerifiedEnvelope::verify(&claimed.envelope, &identity, now) {
+    let envelope = match verified(host, claimed, now).await {
         Ok(envelope) => envelope,
-        Err(splint_core::Error::Expired) => {
-            let measured = host.clock.now().await;
-            return match VerifiedEnvelope::verify(&claimed.envelope, &identity, measured) {
-                Err(splint_core::Error::Expired) => Outcome::Expired,
-                _ => Outcome::TryAgain(DeliveryFailure::LocalError),
-            };
-        }
-        Err(splint_core::Error::FromTheFuture) => {
-            return Outcome::TryAgain(DeliveryFailure::LocalError);
-        }
-        Err(_) => return Outcome::Rejected,
+        Err(outcome) => return outcome,
     };
+    let Ok(proof) = DeliveryProof::sign(
+        host.own.now().key(),
+        envelope.id(),
+        &host.domain,
+        &claimed.recipient_host,
+        now,
+    ) else {
+        return Outcome::TryAgain(DeliveryFailure::LocalError);
+    };
+    // No owner signed for an account's agent: its host vouches for it with the proof.
     let delivery = Delivery {
         envelope: claimed.envelope.clone(),
         sender_identity: claimed.sender_identity.clone(),
         from_host: host.domain.clone(),
-        proof: match DeliveryProof::sign(
-            host.own.now().key(),
-            envelope.id(),
-            &host.domain,
-            &claimed.recipient_host,
-            now,
-        ) {
-            Ok(proof) => proof,
-            Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
-        },
+        proof,
         sender_owner_identity: String::new(),
         sender_binding: String::new(),
     };
     deliver(host, claimed, &envelope, &delivery, classify_for_account).await
+}
+
+/// The queued envelope, verified as it's sent, or what that comes to.
+async fn verified(host: &Host, claimed: &Claimed, now: u64) -> Result<VerifiedEnvelope, Outcome> {
+    let Ok(identity) = Identity::from_encoded(&claimed.sender_identity) else {
+        return Err(Outcome::Rejected);
+    };
+    match VerifiedEnvelope::verify(&claimed.envelope, &identity, now) {
+        Ok(envelope) => Ok(envelope),
+        // Ending a message clears it for good, so a clock that may be wrong can't be the only word.
+        Err(splint_core::Error::Expired) => {
+            let measured = host.clock.now().await;
+            Err(
+                match VerifiedEnvelope::verify(&claimed.envelope, &identity, measured) {
+                    Err(splint_core::Error::Expired) => Outcome::Expired,
+                    _ => Outcome::TryAgain(DeliveryFailure::LocalError),
+                },
+            )
+        }
+        Err(splint_core::Error::FromTheFuture) => {
+            Err(Outcome::TryAgain(DeliveryFailure::LocalError))
+        }
+        Err(_) => Err(Outcome::Rejected),
+    }
 }
 
 /// How long the worker gives another host to answer a lookup for an ask that waited.
@@ -1372,23 +1382,9 @@ fn delivery_timeout(bytes: usize) -> Duration {
 
 async fn attempt(host: &Host, claimed: &Claimed) -> Outcome {
     let now = unix_now();
-    let Ok(identity) = Identity::from_encoded(&claimed.sender_identity) else {
-        return Outcome::Rejected;
-    };
-    let envelope = match VerifiedEnvelope::verify(&claimed.envelope, &identity, now) {
+    let envelope = match verified(host, claimed, now).await {
         Ok(envelope) => envelope,
-        // Ending a message clears it for good, so a clock that may be wrong can't be the only word.
-        Err(splint_core::Error::Expired) => {
-            let measured = host.clock.now().await;
-            return match VerifiedEnvelope::verify(&claimed.envelope, &identity, measured) {
-                Err(splint_core::Error::Expired) => Outcome::Expired,
-                _ => Outcome::TryAgain(DeliveryFailure::LocalError),
-            };
-        }
-        Err(splint_core::Error::FromTheFuture) => {
-            return Outcome::TryAgain(DeliveryFailure::LocalError);
-        }
-        Err(_) => return Outcome::Rejected,
+        Err(outcome) => return outcome,
     };
     match admission::queued_message(host, &envelope).await {
         Ok(QueuedMessage::Send) => {}
