@@ -88,9 +88,10 @@ make trace     # scripted agents sending a request through Splint, with Docker a
 |---|---|---|
 | `make rules rust deps verifier` | The fast half, which CI runs on every pull request: the repo rules, formatting, lint, unit tests, the shared test vectors, the dependency check and the Go verifier | About 3 minutes on a 14-core Mac once it has built, and 2 to 6 in CI |
 | `python3 sim/NAME.py` | One end-to-end run, such as `sim/invites.py`: real hosts and Signets against Postgres in Docker | About a minute each on average |
-| `make check` | Everything: the fast half, then every end-to-end run in `make e2e`, the adapters' tests, the install walkthrough and the owner pages in a real browser, more than 40 runs in all | About 50 minutes on a 14-core Mac |
+| `make check` | Everything a change runs: the fast half, then the end-to-end runs in `make e2e` and the adapters' tests, 11 runs in all | About 10 minutes on a 14-core Mac, going by each run's time in CI |
+| `make test-host`, `make test-own-keys`, `make test-v0-flows` | The end-to-end runs no change runs: 13 for the rest of the host, such as its limits, invitations, listeners and the scheduling job, 17 for keeping your own keys, and 16 for the flows v1 replaces, such as the owner pages in a real browser and the install walkthrough | About 20, 40 and 40 minutes, by the same measure |
 
-Before you open a pull request, run the fast half and the end-to-end runs that cover what you changed, which `make/core.mk`, `make/install.mk` and `make/owner-page.mk` list. You don't need to run all of `make check` yourself. CI runs the end-to-end half on every ready pull request that changes product code, which takes about 15 to 20 minutes there. A draft runs only the fast half, and marking it ready runs the rest.
+Before you open a pull request, run the fast half and the end-to-end runs that cover what you changed, which `make/core.mk` lists. You don't need to run all of `make check` yourself. CI runs the end-to-end half on every ready pull request that changes product code, which takes about 5 minutes there. If you change what one of the on-demand sims covers, run its target from `make/host.mk`, `make/own-keys.mk` or `make/v0-flows.mk` too, as CI won't. A draft runs only the fast half, and marking it ready runs the rest.
 
 Every fix or feature comes with a test that fails without it. [`AGENTS.md`](AGENTS.md) describes the tests we delete in review, which are the ones that pass whether or not the code works.
 

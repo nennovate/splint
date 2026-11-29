@@ -76,6 +76,14 @@ class WhichSimsAChangeNeeds(unittest.TestCase):
         self.assertEqual(self.needed("sim/walker.py"), ["walker", "borrower"])
         self.assertEqual(self.needed("sim/guided.py"), ["guided", "borrower"])
 
+    def test_a_doc_followed_only_on_demand_runs_no_sim_on_a_change(self) -> None:
+        # Bug caught: a sim moved to the on-demand suite counting as a helper, so that a change to the doc
+        # it follows ran every sim importing it, though none of them reads the doc.
+        on_a_change = tuple(sim for sim in SIMS if shards.name_of(sim) != "walker")
+        needed = shards.sims_for(["docs/getting-started.md"], on_a_change, Path(self.kept.name), ("python3 sim/walker.py",))
+        self.assertEqual(needed, ())
+        self.assertEqual([shards.name_of(sim) for sim in shards.sims_for(["sim/walker.py"], on_a_change, Path(self.kept.name))], ["borrower"])
+
     def test_product_code_beside_a_sim_still_runs_every_sim(self) -> None:
         # Bug caught: one sim file in a change narrowing what the product code in it needs.
         self.assertEqual(len(self.needed("sim/first.py", "packages/signet/src/main.rs")), len(SIMS))
@@ -89,6 +97,14 @@ class WhichSimsAChangeNeeds(unittest.TestCase):
         self.assertEqual(shards.count_for(every[:1], 2), 1)
         self.assertGreater(shards.count_for(every, 1), shards.count_for(every, 4))
         self.assertLessEqual(shards.count_for(every, 1), shards.SHARD_COUNT)
+
+    def test_each_suite_is_its_own_list(self) -> None:
+        # Bug caught: the sims that run only on demand running on every change, or the other way round.
+        on_a_change = set(shards.classify(shards.make_commands(shards.EVERY_CHANGE)).sims)
+        on_demand = set(shards.classify(shards.make_commands(shards.ON_DEMAND)).sims)
+        self.assertIn("python3 sim/e2e.py", on_a_change)
+        self.assertIn("python3 sim/host_gone.py", on_demand)
+        self.assertFalse(on_a_change & on_demand)
 
 
 if __name__ == "__main__":

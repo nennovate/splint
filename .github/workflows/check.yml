@@ -4,14 +4,24 @@ name: check
 # break `main` together, and that run is what says so. Not on an edit or a label: a run for one skips
 # every job, and as GitHub shows the newest result under each name, those skips would stand in for the
 # real results. A PR moved to a new base gets a push bringing in that base, which runs this.
+#
+# The same on `v1`, the branch v1 is built on, so each merge there has a result of its own too.
+#
+# Started by hand, with "Run workflow", it runs the other suite: the rest of the host's sims, and those
+# for keeping your own keys and for the flows v1 replaces, which no change runs. tools/ci/shards.py
+# says which sims are in which.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, v1]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  SPLINT_SUITE: ${{ github.event_name == 'workflow_dispatch' && 'on-demand' || 'every-change' }}
 
 # A new push to a PR cancels the run still going for its last one, as that result no longer counts. A
 # run on `main` is never cancelled, so every merge has a result of its own.
@@ -42,14 +52,15 @@ jobs:
       # tools/ci/shards.py holds the rules, and says what it chose. Every sim runs for a change to
       # product code, to what builds or installs it, or to this workflow, so a change to CI is always
       # tested by the CI it makes. A change to files in sim/ alone runs only the sims that could run
-      # them. Windows runs for the crates it builds. With no commits to compare, on `main`, all of it.
+      # them. Windows runs for the crates it builds. With no commits to compare, on `main` or when
+      # started by hand, all of the suite.
       - id: needed
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             python3 tools/ci/shards.py needed >> "$GITHUB_OUTPUT"
           elif [ "$DRAFT" = true ]; then
             python3 tools/ci/shards.py needed "$BASE_SHA" "$HEAD_SHA" --draft >> "$GITHUB_OUTPUT"
@@ -106,9 +117,10 @@ jobs:
           CARGO_TARGET_DIR=target/clippy cargo clippy --all-targets --quiet -p splint-core -p signet -p splint -p owner-key -- -D warnings
           cargo test --quiet --no-fail-fast -p splint-core -p signet -p splint -p owner-key
 
-  # On `main` only: compiles everything the sims build and saves it to the cache, which every PR's
-  # shards then start from. A PR saves nothing, so its shards never wait on a build that would only be
-  # thrown away. Cargo still builds this repository's own crates after a fresh checkout.
+  # After a merge to `main` or `v1` only: compiles everything the sims build and saves it to the
+  # cache, which every PR's shards then start from. A PR saves nothing, so its shards never wait on a
+  # build that would only be thrown away. Cargo still builds this repository's own crates after a
+  # fresh checkout.
   e2e-build:
     if: github.event_name == 'push'
     runs-on: *linux
@@ -139,12 +151,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # The suites build the workspace several times over, which passed what one of GitHub's own
-      # runners starts with free and ended a run with no result. These are toolchains its image ships
-      # that nothing here uses. Other runners start with room enough.
-      - if: runner.environment == 'github-hosted'
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      # Only e2e-build saves, on `main`, so the shards don't race to write the same cache.
+      # Only e2e-build saves, after a merge, so the shards don't race to write the same cache.
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           rust-src-dir: packages
@@ -197,7 +204,7 @@ jobs:
             echo "| Rules, lint, unit tests | yes | $CHECK |"
             echo "| Windows | $WINDOWS | $WINDOWS_RESULT |"
             echo "| Suites | $E2E | $SHARDS |"
-            echo "| Cache for the suites | on main | $BUILD |"
+            echo "| Cache for the suites | after a merge | $BUILD |"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$PLAN" = success ] && [ "$CHECK" = success ] || exit 1
           [ "$WINDOWS" != true ] || [ "$WINDOWS_RESULT" = success ] || exit 1

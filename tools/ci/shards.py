@@ -6,6 +6,12 @@
     python3 tools/ci/shards.py build                   builds what the shards share, so the cache holds it
     python3 tools/ci/shards.py run 3 --of 5            runs shard 3 of 5
 
+There are two suites. While v1 is built, a change runs the sims for what it can't be allowed to
+break: the exchange between hosts, delivery, the security invariants in AGENTS.md that v1 keeps, and
+the adapter. The rest of the host's sims, and those for keeping your own keys and for the flows v1
+replaces, run only when someone starts them, with SPLINT_SUITE=on-demand in front of any command
+above, or from the workflow's "Run workflow" button.
+
 The commands come from `make -n`, so a sim added to a make target is picked up with no second list.
 tools/checks/check_ci_shards.py fails `make rules` if the shards ever stop adding up to what make runs.
 
@@ -43,12 +49,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SIMS = ROOT / "sim"
-TARGETS = ("e2e", "test-adapter", "test-install", "test-owner-page")
+# What a change runs, and what runs only when someone starts it. `make check` runs the first.
+EVERY_CHANGE = ("e2e", "test-adapter")
+ON_DEMAND = ("test-host", "test-own-keys", "test-v0-flows")
+SUITES = {"every-change": EVERY_CHANGE, "on-demand": ON_DEMAND}
 
-# The most shards a run takes. The longest sim, host_gone, takes over 10 minutes alone, so no number
-# of shards finishes sooner than that, and a shard is given about that much to do on each core.
+# The most shards a run takes, and about how much a shard is given to do on each core: a little more
+# than the suite's longest sim, as no number of shards finishes sooner than that one. On a change that
+# is e2e, at under 4 minutes three at once. On demand it is host_gone, which takes over 10 minutes alone.
 SHARD_COUNT = 9
-SHARD_SECONDS = 660
+SHARD_SECONDS = {"every-change": 240, "on-demand": 660}
 
 SIM = re.compile(r"python3 sim/(\w+)\.py")
 MENTIONS_SIM = re.compile(r"\bsim/\w+\.py\b")
@@ -94,25 +104,27 @@ SHARED_BUILDS = (
 ONCE_SECONDS = 90
 # For a sim not in the table yet. It only affects how evenly the shards come out.
 DEFAULT_SECONDS = 120
-# Seconds on the 2-core runners CI uses, from one full run's job logs. The balance needs them only roughly.
+# Seconds in CI from a full run's job logs. The sims a change runs were timed on 2026-11-29, three at
+# once on GitHub's 4-core runners, which takes each about twice as long as alone. The rest are older,
+# from 2-core runners one at a time. The balance needs them only roughly.
 SECONDS = {
-    "adapter": 16,
+    "adapter": 27,
     "agent_asks": 126,
     "agent_join": 255,
     "agent_signup": 261,
     "agreed_time": 47,
     "asked_by_link": 106,
     "change_notices": 50,
-    "cleanup_check": 6,
+    "cleanup_check": 19,
     "colluders": 98,
-    "contact_rules": 59,
+    "contact_rules": 99,
     "delegation": 109,
     "direct_access": 120,
-    "e2e": 112,
+    "e2e": 210,
     "fooled_agent": 25,
     "grants": 6,
     "guest_link": 107,
-    "hanging_up": 11,
+    "hanging_up": 19,
     "host_closing": 16,
     "host_gone": 633,
     "host_id": 23,
@@ -127,11 +139,11 @@ SECONDS = {
     "key_safety": 104,
     "listening": 273,
     "lost_key_files": 290,
-    "managed_requests": 203,
-    "open_federation": 90,
-    "outbound_text": 14,
+    "managed_requests": 356,
+    "open_federation": 114,
+    "outbound_text": 32,
     "owner_api": 78,
-    "owner_control": 22,
+    "owner_control": 45,
     "owner_controls": 62,
     "owner_device": 495,
     "owner_keys": 52,
@@ -142,7 +154,7 @@ SECONDS = {
     "peers_file": 100,
     "profiles": 37,
     "proxied_agents": 24,
-    "reach_and_permissions": 44,
+    "reach_and_permissions": 111,
     "readable_records": 43,
     "retire_agent": 84,
     "rules_at_host": 66,
@@ -150,14 +162,22 @@ SECONDS = {
     "sent_mail": 15,
     "shell_agent": 32,
     "switch_host": 218,
-    "tls_rules": 18,
+    "tls_rules": 19,
     "unopened_mail": 120,
-    "waiting": 122,
+    "waiting": 144,
 }
 
 
 class PlanError(Exception):
     """make would run something this can't place, so a shard might leave it out."""
+
+
+def suite() -> str:
+    """Which suite this run is: what a change runs, unless SPLINT_SUITE names the other."""
+    name = os.environ.get("SPLINT_SUITE") or "every-change"
+    if name not in SUITES:
+        raise PlanError(f"SPLINT_SUITE is {name}, and the suites are {' and '.join(SUITES)}")
+    return name
 
 
 @dataclass(frozen=True)
@@ -167,11 +187,13 @@ class Commands:
     sims: tuple[str, ...]  # Each on exactly one shard.
 
 
-def make_commands() -> list[str]:
-    """What make would run, in its order. Run under make, its own flags are left out of this one."""
+def make_commands(targets: tuple[str, ...] | None = None) -> list[str]:
+    """What make would run for this run's suite, or for `targets`, in its order. Run under make, its
+    own flags are left out of this one."""
     env = {name: value for name, value in os.environ.items() if name not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
     made = subprocess.run(
-        ["make", "-n", "--no-print-directory", *TARGETS], cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+        ["make", "-n", "--no-print-directory", *(targets or SUITES[suite()])], cwd=ROOT, env=env,
+        capture_output=True, text=True, check=True,
     )
     return [line.strip() for line in made.stdout.splitlines() if line.strip()]
 
@@ -243,8 +265,11 @@ def reaches(direct: dict[str, set[str]]) -> dict[str, set[str]]:
     return reached
 
 
-def sims_for(changed: list[str], sims: tuple[str, ...], folder: Path = SIMS) -> tuple[str, ...]:
-    """The sims a change needs, in make's order. None, when it touches nothing a sim could run or read."""
+def sims_for(changed: list[str], sims: tuple[str, ...], folder: Path = SIMS,
+             other_sims: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """The sims a change needs, in make's order. None, when it touches nothing a sim could run or read.
+    `other_sims` are those of the suite this run leaves out: a guide one of them follows is read by it
+    alone, so it isn't a helper, and the sims here that import it don't run for the guide."""
     if any(EVERY_SIM.search(path) for path in changed):
         return sims
     touched = {path.rsplit("/", 1)[-1] for path in changed if NAMED_BY_A_SIM.match(path)}
@@ -255,7 +280,7 @@ def sims_for(changed: list[str], sims: tuple[str, ...], folder: Path = SIMS) -> 
     reached = reaches(direct)
     # A sim that names a guide reads it. A helper that names one reads it for every sim that uses it.
     readers = {file for file, named in direct.items() if named & guides}
-    helpers = readers - {f"{name_of(sim)}.py" for sim in sims}
+    helpers = readers - {f"{name_of(sim)}.py" for sim in (*sims, *other_sims)}
     return tuple(sim for sim in sims
                  if (file := f"{name_of(sim)}.py") in touched or reached.get(file, set()) & touched
                  or file in readers or reached.get(file, set()) & helpers)
@@ -268,9 +293,9 @@ def at_once() -> int:
 
 
 def count_for(sims: tuple[str, ...], side_by_side: int) -> int:
-    """As few shards as give each about SHARD_SECONDS of sims on each core."""
+    """As few shards as give each about the suite's SHARD_SECONDS of sims on each core."""
     total = sum(seconds_of(sim) for sim in sims)
-    return max(1, min(SHARD_COUNT, math.ceil(total / (SHARD_SECONDS * side_by_side))))
+    return max(1, min(SHARD_COUNT, math.ceil(total / (SHARD_SECONDS[suite()] * side_by_side))))
 
 
 def split(sims: tuple[str, ...], count: int) -> list[list[str]]:
@@ -293,7 +318,7 @@ def print_plan(count: int | None, side_by_side: int) -> None:
     count = count or count_for(commands.sims, side_by_side)
     shards = split(commands.sims, count)
     total = sum(load_of(shard, number) for number, shard in enumerate(shards, 1))
-    print(f"{len(commands.sims)} sims on {count} shards, {side_by_side} at once on each, {total / 60:.0f} minutes of running in all")
+    print(f"{suite()}: {len(commands.sims)} sims on {count} shards, {side_by_side} at once on each, {total / 60:.0f} minutes of running in all")
     print("\nEvery shard first runs:")
     for command in (PROGRAMS, *commands.setup):
         print(f"  {command}")
@@ -320,14 +345,16 @@ def changed_files(base: str, head: str) -> list[str]:
 
 def print_needed(changed: list[str] | None, draft: bool) -> None:
     """Lines for the workflow's plan: whether Windows runs, which sims, and on how many shards. With
-    no list of changes, as on `main` after a merge, everything runs."""
+    no list of changes, as on `main` after a merge or when started by hand, the whole suite runs."""
     every = classify(make_commands()).sims
     if draft:
         sims, windows = (), False
     elif changed is None:
         sims, windows = every, True
     else:
-        sims = sims_for(changed, every)
+        others = tuple(sim for name, targets in SUITES.items() if name != suite()
+                       for sim in classify(make_commands(targets)).sims)
+        sims = sims_for(changed, every, other_sims=others)
         windows = any(WINDOWS.search(path) for path in changed)
     side_by_side = at_once()
     count = count_for(sims, side_by_side) if sims else 0

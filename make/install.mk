@@ -1,4 +1,4 @@
-.PHONY: install test-install
+.PHONY: install
 
 # Builds what ships and puts it in ~/.splint, so nothing depends on this clone afterwards.
 PROFILE ?= release
@@ -20,22 +20,3 @@ install:
 	@# Examples an agent can propose from. Nothing reads them as types: two agents agree their own.
 	@install -m 644 spec/schemas/*.json "$(SPLINT_HOME)/examples"
 	@echo "Installed into $(SPLINT_HOME). Add $(SPLINT_HOME)/bin to your PATH."
-
-# Follows docs/getting-started.md as written, from clean homes, with an agent that's only curl. It
-# needs Docker, curl, jq and node. With SPLINT_LIVE_HOSTS it uses those servers instead of Docker.
-test-install:
-	python3 sim/install.py
-	python3 sim/agent_signup.py
-	python3 sim/agent_join.py
-	python3 sim/proxied_agents.py
-	python3 sim/agreed_time.py
-	python3 sim/join_with_code.py
-	python3 sim/owner_api.py
-	python3 sim/owner_device.py
-	python3 sim/owner_mail_sealed.py
-	python3 sim/direct_access.py
-	python3 sim/profiles.py
-	python3 sim/rules_at_host.py
-	python3 sim/switch_host.py
-	python3 sim/lost_key_files.py
-	python3 sim/host_gone.py
