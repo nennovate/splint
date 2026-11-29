@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use splint_core::rules::RulesLimits;
 
+use crate::Host;
 use crate::answers::PAGE_BYTES;
-use crate::{Host, MAX_REQUEST_BYTES};
+use crate::overload::MAX_DELIVERY_BYTES;
 
 const PREFIX: &str = "SPLINT_MAX_";
 /// Names a file of limits, one `SPLINT_MAX_...=number` a line, which the host reads again as it runs.
@@ -94,17 +95,17 @@ pub struct Limits {
     /// Far past what a busy peer needs, and little next to what a host can verify in a second.
     pub calls_per_source_per_second: u32,
     /// Bytes of callers' bodies held at once, from a body's first byte until its call ends. This is
-    /// what callers can make a host hold of what they send, so it's sized to the server's memory: the
-    /// largest body there is for each call in progress, and a call past it is told to come back.
+    /// what callers can make a host hold of what they send, so it's sized to the server's memory: a
+    /// tool's largest call, 2 MiB, for half the calls in progress, and a call past it is told to come
+    /// back.
     pub body_bytes_at_once: u32,
-    /// One caller's share of that: a sixteenth, which is the largest body for each delivery a peer
-    /// makes at once.
+    /// One caller's share of that: an eighth, which is four of the largest deliveries at once.
     pub body_bytes_at_once_per_source: u32,
     /// Bytes of answers held at once, from before a page is read until its caller has read it or its
     /// connection has gone. This is what callers who read slowly can make a host hold of what it
     /// answers, so it's sized to the server's memory, and a call past it is told to come back.
     pub answer_bytes_at_once: u32,
-    /// One caller's share of that: a sixteenth, which is four pages being read at once.
+    /// One caller's share of that: an eighth, which is sixteen pages being read at once.
     pub answer_bytes_at_once_per_source: u32,
     /// Signets' calls held until something comes for their agents, at most two an agent and half of
     /// this from one source. Each holds a connection and little else, so this is half the connections,
@@ -377,15 +378,15 @@ impl Limits {
             calls_at_once: read("SPLINT_MAX_CALLS_AT_ONCE", 128)?,
             calls_at_once_per_source: read("SPLINT_MAX_CALLS_AT_ONCE_PER_SOURCE", 32)?,
             calls_per_source_per_second: read("SPLINT_MAX_CALLS_PER_SOURCE_PER_SECOND", 100)?,
-            body_bytes_at_once: read("SPLINT_MAX_BODY_BYTES_AT_ONCE", 64 * 1024 * 1024)?,
+            body_bytes_at_once: read("SPLINT_MAX_BODY_BYTES_AT_ONCE", 128 * 1024 * 1024)?,
             body_bytes_at_once_per_source: read(
                 "SPLINT_MAX_BODY_BYTES_AT_ONCE_PER_SOURCE",
-                4 * 1024 * 1024,
+                16 * 1024 * 1024,
             )?,
-            answer_bytes_at_once: read("SPLINT_MAX_ANSWER_BYTES_AT_ONCE", 64 * 1024 * 1024)?,
+            answer_bytes_at_once: read("SPLINT_MAX_ANSWER_BYTES_AT_ONCE", 128 * 1024 * 1024)?,
             answer_bytes_at_once_per_source: read(
                 "SPLINT_MAX_ANSWER_BYTES_AT_ONCE_PER_SOURCE",
-                4 * 1024 * 1024,
+                16 * 1024 * 1024,
             )?,
             waits_at_once: read("SPLINT_MAX_WAITS_AT_ONCE", 2048)?,
             new_hosts_per_hour: read("SPLINT_MAX_NEW_HOSTS_PER_HOUR", 120)?,
@@ -418,8 +419,8 @@ impl Limits {
                 limits.body_bytes_at_once_per_source,
             ),
         ] {
-            if usize::try_from(value).unwrap_or(usize::MAX) < MAX_REQUEST_BYTES {
-                return Err(LimitSettingError::FitsNoBody(name, MAX_REQUEST_BYTES));
+            if usize::try_from(value).unwrap_or(usize::MAX) < MAX_DELIVERY_BYTES {
+                return Err(LimitSettingError::FitsNoBody(name, MAX_DELIVERY_BYTES));
             }
         }
         // Less than a page and one that's full would be refused for good, however quiet the host.

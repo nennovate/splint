@@ -6,6 +6,12 @@
 //! Every call is signed in through [`authenticate`], which looks the key up each time, so a sign-in
 //! that's gone is refused at its next call.
 
+mod ask;
+mod close;
+mod get_request;
+mod list;
+mod reply;
+mod wait;
 mod whoami;
 
 use std::future::Future;
@@ -13,7 +19,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -23,9 +29,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::Host;
 use crate::accounts::{self, SignedIn};
 use crate::api_error::ApiError;
+use crate::overload::CallPlace;
+use crate::{Host, registry};
 
 const BEARER: &str = "Bearer";
 const NOT_ITS_ARGUMENTS: &str = "those aren't this tool's arguments";
@@ -41,11 +48,36 @@ type Answer<'a> = Pin<Box<dyn Future<Output = Result<ToolResult, ApiError>> + Se
 /// One tool: its name, and what answers a call to it for the agent signed in, with its arguments.
 pub struct Tool {
     pub name: &'static str,
-    pub handler: for<'a> fn(&'a Host, &'a SignedIn, Value) -> Answer<'a>,
+    pub handler: for<'a> fn(&'a Host, &'a Caller, Value) -> Answer<'a>,
+}
+
+/// Who called a tool, and from where.
+pub struct Caller {
+    pub signed_in: SignedIn,
+    /// The network the call came from, by the proxy's word, as `registry::source_of` reads it.
+    pub source: String,
+    place: Option<CallPlace>,
+}
+
+impl Caller {
+    /// For a call that only waits now: it stops counting among the calls in progress.
+    pub fn only_waits(&self) {
+        if let Some(place) = &self.place {
+            place.give_back();
+        }
+    }
 }
 
 /// Every tool there is.
-static TABLE: &[Tool] = &[whoami::TOOL];
+static TABLE: &[Tool] = &[
+    whoami::TOOL,
+    ask::TOOL,
+    reply::TOOL,
+    close::TOOL,
+    list::TOOL,
+    get_request::TOOL,
+    wait::TOOL,
+];
 
 pub fn routes() -> Router<Arc<Host>> {
     Router::new().route("/v1/tools/{name}", post(call))
@@ -66,12 +98,18 @@ pub async fn authenticate(host: &Host, headers: &HeaderMap) -> Result<SignedIn, 
 async fn call(
     State(host): State<Arc<Host>>,
     Path(name): Path<String>,
+    place: Option<Extension<CallPlace>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let signed_in = match authenticate(&host, &headers).await {
         Ok(signed_in) => signed_in,
         Err(error) => return refusal(error),
+    };
+    let caller = Caller {
+        signed_in,
+        source: registry::source_of(&headers),
+        place: place.map(|Extension(place)| place),
     };
     let Some(tool) = TABLE.iter().find(|tool| tool.name == name) else {
         return refused(StatusCode::NOT_FOUND, "no_such_tool", None);
@@ -90,7 +128,7 @@ async fn call(
             }
         }
     };
-    match (tool.handler)(&host, &signed_in, arguments).await {
+    match (tool.handler)(&host, &caller, arguments).await {
         Ok(result) => Json(result.json).into_response(),
         Err(error) => refusal(error),
     }
@@ -116,6 +154,7 @@ fn refusal(error: ApiError) -> Response {
     match error {
         ApiError::Unauthorized => refused(StatusCode::UNAUTHORIZED, "unauthorized", None),
         ApiError::BadRequest(why) => refused(StatusCode::BAD_REQUEST, "bad_arguments", Some(why)),
+        ApiError::Tool(refusal) => refusal.into_response(),
         other => {
             let status = other.into_response().status();
             let word = if status.is_server_error() {

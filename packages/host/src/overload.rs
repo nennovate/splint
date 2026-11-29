@@ -13,6 +13,10 @@
 //! callers can make a host hold before a route has seen anything. What a route answers with has room
 //! of its own, in `answers`.
 //!
+//! A delivery and a tool's call carry the most, a message of up to 1 MiB of words, so each has a cap
+//! of its own, and 30 seconds to send it. Every other route takes what it always did. A tool's caller
+//! is refused here in the words its tools refuse with.
+//!
 //! A call that only waits, once it's checked, gives its places back while it waits, through the
 //! `CallPlace` it's handed, so held calls can't take room from calls doing work. They have limits of
 //! their own, in `waits`.
@@ -45,6 +49,14 @@ use crate::registry;
 const CALL_DEADLINE: Duration = Duration::from_secs(30);
 /// Plenty for the largest body on a slow line, and a caller holding one back has its own share to spend.
 const BODY_DEADLINE: Duration = Duration::from_secs(10);
+/// A delivery: an envelope of up to 3 MiB, with the sender's identity and the sending host's proof.
+pub const MAX_DELIVERY_BYTES: usize = 4 * 1024 * 1024;
+/// A tool's call: up to 1 MiB of words, which escaping in JSON can double, and its other arguments.
+pub const MAX_TOOL_CALL_BYTES: usize = 2 * 1024 * 1024;
+/// For a delivery or a tool's call, which can be large, on a slow line.
+const LARGE_BODY_DEADLINE: Duration = Duration::from_secs(30);
+const DELIVER_PATH: &str = "/v0/deliver";
+const TOOLS_PATH: &str = "/v1/tools/";
 /// Enough sources for a very busy host. Past this a new source waits for an old one to go quiet.
 const MAX_SOURCES: usize = 65_536;
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
@@ -128,6 +140,17 @@ impl CallGuard {
         Ok(())
     }
 
+    /// The most a route takes of a body, and how long its caller has to send it.
+    fn cap_for(&self, path: &str) -> (usize, Duration) {
+        if path == DELIVER_PATH {
+            (MAX_DELIVERY_BYTES, LARGE_BODY_DEADLINE)
+        } else if path.starts_with(TOOLS_PATH) {
+            (MAX_TOOL_CALL_BYTES, LARGE_BODY_DEADLINE)
+        } else {
+            (self.max_body_bytes, self.body_deadline)
+        }
+    }
+
     fn leave(&self, source: &str) {
         let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = sources.seen.get_mut(source) {
@@ -183,9 +206,33 @@ impl CallPlace {
     }
 }
 
-fn refused(status: StatusCode) -> Response {
-    let words = Json(json!({"error": "couldn't read that request"}));
-    (status, words).into_response()
+/// Whom a refusal here is for: a tool's caller, who reads the words tools refuse with, or any other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    Tool,
+    Other,
+}
+
+fn refused(status: StatusCode, caller: Caller) -> Response {
+    let words = match caller {
+        Caller::Tool if status == StatusCode::PAYLOAD_TOO_LARGE => json!({"error": "too_large"}),
+        Caller::Tool => json!({"error": "bad_arguments"}),
+        Caller::Other => json!({"error": "couldn't read that request"}),
+    };
+    (status, Json(words)).into_response()
+}
+
+/// As [`busy`], in a tool's words for a tool's caller.
+fn busy_for(status: StatusCode, caller: Caller) -> Response {
+    match caller {
+        Caller::Tool => (
+            status,
+            [(RETRY_AFTER, "1")],
+            Json(json!({"error": "try_again"})),
+        )
+            .into_response(),
+        Caller::Other => busy(status),
+    }
 }
 
 /// What a caller past a limit is told, whichever limit: to come back in a second.
@@ -308,6 +355,12 @@ pub async fn limit_calls(
     next: Next,
 ) -> Response {
     let source = registry::source_of(request.headers());
+    let (limit, deadline) = guard.cap_for(request.uri().path());
+    let caller = if request.uri().path().starts_with(TOOLS_PATH) {
+        Caller::Tool
+    } else {
+        Caller::Other
+    };
     let mut held = HeldBody {
         guard: guard.clone(),
         source: source.clone(),
@@ -318,7 +371,7 @@ pub async fn limit_calls(
         None
     } else {
         if guard.enter(&source, Instant::now()).is_err() {
-            return busy(StatusCode::TOO_MANY_REQUESTS);
+            return busy_for(StatusCode::TOO_MANY_REQUESTS, caller);
         }
         Some(InFlight {
             guard: guard.clone(),
@@ -326,17 +379,19 @@ pub async fn limit_calls(
         })
     };
     let (parts, body) = request.into_parts();
-    let reading = read_body(body, &mut held, guard.max_body_bytes);
-    let body = match tokio::time::timeout(guard.body_deadline, reading).await {
+    let reading = read_body(body, &mut held, limit);
+    let body = match tokio::time::timeout(deadline, reading).await {
         Ok(Ok(read)) => read,
-        Ok(Err(NoBody::TooLarge)) => return refused(StatusCode::PAYLOAD_TOO_LARGE),
-        Ok(Err(NoBody::TooMuchHeld)) => return busy(StatusCode::SERVICE_UNAVAILABLE),
-        Ok(Err(NoBody::SourceHoldsTooMuch)) => return busy(StatusCode::TOO_MANY_REQUESTS),
-        Ok(Err(NoBody::Unreadable)) => return refused(StatusCode::BAD_REQUEST),
-        Err(_) => return busy(StatusCode::REQUEST_TIMEOUT),
+        Ok(Err(NoBody::TooLarge)) => return refused(StatusCode::PAYLOAD_TOO_LARGE, caller),
+        Ok(Err(NoBody::TooMuchHeld)) => return busy_for(StatusCode::SERVICE_UNAVAILABLE, caller),
+        Ok(Err(NoBody::SourceHoldsTooMuch)) => {
+            return busy_for(StatusCode::TOO_MANY_REQUESTS, caller);
+        }
+        Ok(Err(NoBody::Unreadable)) => return refused(StatusCode::BAD_REQUEST, caller),
+        Err(_) => return busy_for(StatusCode::REQUEST_TIMEOUT, caller),
     };
     let Ok(permit) = guard.total.clone().try_acquire_owned() else {
-        return busy(StatusCode::SERVICE_UNAVAILABLE);
+        return busy_for(StatusCode::SERVICE_UNAVAILABLE, caller);
     };
     let place = CallPlace(Arc::new(Mutex::new(Some(Places {
         _total: permit,
@@ -346,7 +401,7 @@ pub async fn limit_calls(
     request.extensions_mut().insert(place.clone());
     match tokio::time::timeout(CALL_DEADLINE, next.run(request)).await {
         Ok(response) => response,
-        Err(_) => busy(StatusCode::SERVICE_UNAVAILABLE),
+        Err(_) => busy_for(StatusCode::SERVICE_UNAVAILABLE, caller),
     }
 }
 

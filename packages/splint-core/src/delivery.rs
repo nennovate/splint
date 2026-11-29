@@ -28,6 +28,17 @@ pub enum DeliveryFailure {
     StoppedByRules,
     /// The peer speaks another Splint protocol, so one of the two hosts has to update first.
     OtherProtocol,
+    /// No agent at the other host holds that address or ID. For a message from an account's agent,
+    /// final.
+    NoSuchAddress,
+    /// The other side doesn't take messages from this sender. For an account's agent, final.
+    NotAccepted,
+    /// The other side holds as many waiting from this sender as it will. For an account's agent,
+    /// final.
+    TooManyWaiting,
+    /// The other host doesn't hold the thread this message is on yet, as when a close overtakes its
+    /// ask, so it's tried again.
+    TooEarly,
 }
 
 /// What became of a message, as a sending host reports it to the sender. Like [`DeliveryFailure`], a
@@ -76,6 +87,10 @@ impl DeliveryFailure {
             Self::LocalError => "local_error",
             Self::StoppedByRules => "stopped_by_rules",
             Self::OtherProtocol => "other_protocol",
+            Self::NoSuchAddress => "no_such_address",
+            Self::NotAccepted => "not_accepted",
+            Self::TooManyWaiting => "too_many_waiting",
+            Self::TooEarly => "too_early",
         }
     }
 }
@@ -97,6 +112,10 @@ mod tests {
             DeliveryFailure::LocalError,
             DeliveryFailure::StoppedByRules,
             DeliveryFailure::OtherProtocol,
+            DeliveryFailure::NoSuchAddress,
+            DeliveryFailure::NotAccepted,
+            DeliveryFailure::TooManyWaiting,
+            DeliveryFailure::TooEarly,
         ] {
             assert_eq!(DeliveryFailure::from_word(failure.as_str()), Some(failure));
             let stored = serde_json::Value::String(failure.as_str().to_owned());

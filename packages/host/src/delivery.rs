@@ -15,6 +15,12 @@
 //!
 //! The owner's rules are read again before every attempt, so pausing an agent or blocking a contact
 //! also stops what's already queued. An attempt already out can still land.
+//!
+//! An account's agent sends beside the Signets, through the same queue and worker. Its rows name their
+//! thread, its messages are queued in the transaction that stores them, an ask that waited for its
+//! lookup is looked up and signed here, and a peer's answer ends one of them only with a v1 refusal
+//! word: `no_such_address`, `not_accepted`, `too_many_waiting` or `malformed`. Every other refusal is
+//! retried until the message expires, as a proxy, a peer list or a restarting host can give those too.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +36,7 @@ use splint_core::changes::is_notice_body;
 use splint_core::contact_invites::is_introduction_body;
 use splint_core::host_api::{DeliveryStatus, OutboundRequest};
 use splint_core::rules::{Admission, VerifiedRules};
+use splint_core::thread::{Body, Reason};
 use splint_core::{
     DeliveryFailure, DeliveryProof, DeliveryState, Identity, MessageId, PublicKey, SplintId,
     VerifiedBinding, VerifiedEnvelope, canonical_domain, claimed_message_id, claimed_sender,
@@ -43,10 +50,12 @@ use crate::admission::{self, QueuedMessage, SenderRecord};
 use crate::api_error::{ADMISSION_HEADER, ApiError, QUARANTINED, REFUSAL_HEADER};
 use crate::limits::Came;
 use crate::log_limit::LogLimit;
+use crate::lookup::{self, Looked};
 use crate::peering::PeerList;
+use crate::threads::send::{self as sending, Waited};
 use crate::{
-    Host, database, guest, host_identity, inbox, invites, note_receipts, refused, registry,
-    release, requests,
+    Host, accounts, database, guest, host_identity, inbox, invites, note_receipts, refused,
+    registry, release, requests, threads,
 };
 
 pub const SCHEMA: &str = "
@@ -88,6 +97,7 @@ pub const SCHEMA: &str = "
     ALTER TABLE outbound ADD COLUMN IF NOT EXISTS receipt_of TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS outbound_one_receipt ON outbound (sender, receipt_of)
         WHERE receipt_of IS NOT NULL;
+    ALTER TABLE outbound ADD COLUMN IF NOT EXISTS thread TEXT;
 ";
 
 const DELIVER_PATH: &str = "/v0/deliver";
@@ -133,6 +143,9 @@ static REFUSED_PROOFS: LogLimit = LogLimit::new();
 const MAX_SENDER_RECORD_BYTES: usize = 4096;
 /// A real answer is one short field, and a peer decides how much it sends.
 const MAX_ANSWER_BYTES: usize = 4096;
+/// How long a delivery has: a little for any call, and a second more for each 128 KiB it carries.
+const DELIVERY_BASE: Duration = Duration::from_secs(3);
+const DELIVERY_BYTES_PER_SEC: usize = 128 * 1024;
 
 pub fn routes() -> Router<Arc<Host>> {
     Router::new()
@@ -203,7 +216,12 @@ pub async fn take_outbound(
         return Err(ApiError::Forbidden("sender isn't registered here"));
     }
     let receipt = receipt_of.is_some();
-    if !has_room_to_queue(&mut *transaction, &envelope, recipient_host, receipt).await? {
+    if !has_room_to_queue(
+        &mut *transaction,
+        &Room::of(&envelope, recipient_host, receipt),
+    )
+    .await?
+    {
         return Err(ApiError::TooMany(QUEUE_FULL));
     }
     // A second receipt for the same note is taken as a repeat of the first, which is all it says.
@@ -257,7 +275,7 @@ async fn check_send_limits(
     receipt: bool,
 ) -> Result<(), ApiError> {
     if receipt {
-        return if has_room_to_queue(&host.db, envelope, recipient_host, true).await? {
+        return if has_room_to_queue(&host.db, &Room::of(envelope, recipient_host, true)).await? {
             Ok(())
         } else {
             Err(ApiError::TooMany(QUEUE_FULL))
@@ -301,10 +319,33 @@ async fn check_send_limits(
     {
         return Err(ApiError::TooMany("this agent has sent all it can for now"));
     }
-    if !has_room_to_queue(&host.db, envelope, recipient_host, false).await? {
+    if !has_room_to_queue(&host.db, &Room::of(envelope, recipient_host, false)).await? {
         return Err(ApiError::TooMany(QUEUE_FULL));
     }
     Ok(())
+}
+
+/// A message as the room for it in its sender's queue is counted.
+struct Room<'a> {
+    sender: &'a str,
+    message_id: &'a str,
+    recipient: &'a str,
+    recipient_host: &'a str,
+    bytes: usize,
+    receipt: bool,
+}
+
+impl<'a> Room<'a> {
+    fn of(envelope: &'a VerifiedEnvelope, recipient_host: &'a str, receipt: bool) -> Self {
+        Self {
+            sender: envelope.sender().as_str(),
+            message_id: envelope.id().as_str(),
+            recipient: envelope.recipient().as_str(),
+            recipient_host,
+            bytes: envelope.compact().len(),
+            receipt,
+        }
+    }
 }
 
 /// Whether the sender has room to queue this message: in all, and in the share of that one recipient
@@ -312,9 +353,7 @@ async fn check_send_limits(
 /// notes received have the same room again, apart, so a peer that never takes them fills only theirs.
 async fn has_room_to_queue<'e>(
     db: impl sqlx::PgExecutor<'e>,
-    envelope: &VerifiedEnvelope,
-    recipient_host: &str,
-    receipt: bool,
+    room: &Room<'_>,
 ) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
         "SELECT EXISTS (SELECT 1 FROM outbound WHERE message_id = $2 AND sender = $1) AS here,
@@ -329,14 +368,14 @@ async fn has_room_to_queue<'e>(
          FROM outbound WHERE sender = $1 AND status IN ('pending', 'peer_removed')
              AND (receipt_of IS NOT NULL) = $5",
     )
-    .bind(envelope.sender().as_str())
-    .bind(envelope.id().as_str())
-    .bind(recipient_host)
-    .bind(envelope.recipient().as_str())
-    .bind(receipt)
+    .bind(room.sender)
+    .bind(room.message_id)
+    .bind(room.recipient_host)
+    .bind(room.recipient)
+    .bind(room.receipt)
     .fetch_one(db)
     .await?;
-    let size = i64::try_from(envelope.compact().len()).unwrap_or(i64::MAX);
+    let size = i64::try_from(room.bytes).unwrap_or(i64::MAX);
     let fits = |messages: &str, bytes: &str, share: i64| -> Result<bool, sqlx::Error> {
         let messages = row.try_get::<i64, _>(messages)?;
         let bytes = row.try_get::<i64, _>(bytes)?.saturating_add(size);
@@ -350,6 +389,85 @@ async fn has_room_to_queue<'e>(
         RECIPIENT_SHARE_OF_QUEUE,
     )?;
     Ok(here || (fits("messages", "bytes", 1)? && to_host && to_recipient))
+}
+
+/// Whether this host may send to that host now, under the peers file and where it may call.
+pub fn may_send_to(host: &Host, domain: &str) -> bool {
+    host.call(domain, DELIVER_PATH).is_ok()
+}
+
+/// A message one of this host's accounts' agents sends, as it's queued.
+pub struct Queued<'a> {
+    pub sender: &'a SplintId,
+    /// The thread it's on, which marks the row as an account's.
+    pub thread: &'a str,
+    pub message_id: &'a str,
+    /// Empty for an ask that waits to be looked up, which the worker signs once it's found.
+    pub envelope: &'a str,
+    pub sender_identity: &'a str,
+    /// The recipient's ID, or for an ask that waits to be looked up, its address.
+    pub recipient: &'a str,
+    pub recipient_host: &'a str,
+    pub expires_at: u64,
+}
+
+/// Queues a message from an account's agent in the caller's transaction, the one that stores it, so
+/// sending holds one database connection, and the message and its queued row go in together or not at
+/// all. The agent is held while it's queued, so removing it waits, and then ends this with the rest of
+/// what it queued. It gives whether there was room, which a repeat always has.
+pub async fn queue_for_account(
+    host: &Host,
+    transaction: &mut Transaction<'_, Postgres>,
+    queued: &Queued<'_>,
+) -> Result<bool, ApiError> {
+    if !may_send_to(host, queued.recipient_host) {
+        return Err(ApiError::Tool(crate::api_error::ToolRefusal::CantReach));
+    }
+    let sender = queued.sender.as_str();
+    sqlx::query("SELECT 1 FROM account_agents WHERE id = $1 FOR SHARE")
+        .bind(sender)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    // One agent's sends take turns from here, so sends at the same moment can't each see room for one.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(sender)
+        .execute(&mut **transaction)
+        .await?;
+    let room = Room {
+        sender,
+        message_id: queued.message_id,
+        recipient: queued.recipient,
+        recipient_host: queued.recipient_host,
+        bytes: queued.envelope.len(),
+        receipt: false,
+    };
+    if !has_room_to_queue(&mut **transaction, &room).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO outbound (message_id, sender, envelope, sender_identity, recipient_host,
+             expires_at, recipient, thread)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(queued.message_id)
+    .bind(sender)
+    .bind(queued.envelope)
+    .bind(queued.sender_identity)
+    .bind(queued.recipient_host)
+    .bind(i64::try_from(queued.expires_at).unwrap_or(i64::MAX))
+    .bind(queued.recipient)
+    .bind(queued.thread)
+    .execute(&mut **transaction)
+    .await?;
+    tracing::info!(
+        message_id = %queued.message_id,
+        sender = %queued.sender,
+        recipient_host = %queued.recipient_host,
+        "signed an account's agent's message and stored it for delivery"
+    );
+    Ok(true)
 }
 
 /// Ends everything this agent still has waiting, as its retirement takes effect. An attempt already
@@ -539,11 +657,16 @@ async fn receive(
             checked
         }
     };
-    if registry::identity_of(&host, envelope.recipient())
+    // An account's agent, or a Signet's. Nobody here holding the ID is final for an account's sender.
+    let account = accounts::agent_here(&host.db, envelope.recipient())
         .await?
-        .is_none()
+        .map(|here| here.account);
+    if account.is_none()
+        && registry::identity_of(&host, envelope.recipient())
+            .await?
+            .is_none()
     {
-        return Err(ApiError::NotFound);
+        return Err(ApiError::NoSuchAddress);
     }
     // Only for a delivery to someone here, so one to nobody spends none of the hour's new hosts.
     host_identity::pin(&host, from_host, &peer_key, &source).await?;
@@ -551,6 +674,14 @@ async fn receive(
     let answer = Json(Accepted {
         message_id: envelope.id().clone(),
     });
+    if let Some(account) = account {
+        threads::arrive::take(&host, &envelope, from_host, &account).await?;
+        return Ok(answer.into_response());
+    }
+    // A Signet's agent takes no thread, and an account's agent no step or note.
+    if Body::parse(envelope.body()).is_ok() {
+        return Err(ApiError::NotAccepted);
+    }
     let record = delivery.sender_record(&identity);
     // Never the inbox or quarantine: an introduction waits in its own box, if there's room.
     if is_introduction_body(envelope.body()) {
@@ -652,13 +783,31 @@ pub async fn run_cleanup(host: Arc<Host>, every: Duration) {
 /// touch and which can never go out now.
 async fn clean_up(host: &Host) -> Result<(), sqlx::Error> {
     let now = host.clock.now_for_sql().await;
-    sqlx::query(
+    // An account's agent's message that ends this way fails on its thread, as one the worker ends does.
+    let ended: Vec<(String, String, bool)> = sqlx::query_as(
         "UPDATE outbound SET status = 'expired', envelope = '', sender_identity = ''
-         WHERE status IN ('pending', 'peer_removed') AND expires_at <= $1",
+         FROM (SELECT message_id AS ending, envelope = '' AS never_signed FROM outbound
+               WHERE status IN ('pending', 'peer_removed') AND expires_at <= $1
+               FOR UPDATE) AS was
+         WHERE outbound.message_id = was.ending
+         RETURNING outbound.message_id, outbound.sender, was.never_signed,
+             outbound.thread IS NOT NULL AS accounts",
     )
     .bind(now)
-    .execute(&host.db)
-    .await?;
+    .fetch_all(&host.db)
+    .await?
+    .into_iter()
+    .filter(|row: &(String, String, bool, bool)| row.3)
+    .map(|(message_id, sender, never_signed, _)| (message_id, sender, never_signed))
+    .collect();
+    for (message_id, sender, never_signed) in ended {
+        let reason = if never_signed {
+            Reason::CantReach
+        } else {
+            Reason::RanOut
+        };
+        threads::failed(&host.db, &sender, &message_id, reason).await?;
+    }
     sqlx::query("DELETE FROM outbound WHERE expires_at <= $1")
         .bind(now.saturating_sub(KEEP_AFTER_EXPIRY_SECS))
         .execute(&host.db)
@@ -674,6 +823,8 @@ struct Claimed {
     recipient_host: String,
     attempts: i32,
     last_failure: Option<String>,
+    /// The thread an account's agent's message is on. A Signet's has none.
+    thread: Option<String>,
 }
 
 impl Claimed {
@@ -686,6 +837,7 @@ impl Claimed {
             recipient_host: row.try_get("recipient_host")?,
             attempts: row.try_get("attempts")?,
             last_failure: row.try_get("last_failure")?,
+            thread: row.try_get("thread")?,
         })
     }
 }
@@ -776,7 +928,7 @@ async fn claim_and_send(
                  FOR UPDATE SKIP LOCKED
              )
              RETURNING message_id, sender, envelope, sender_identity, recipient_host, attempts,
-                 last_failure",
+                 last_failure, thread",
         )
         .bind(LEASE_SECS)
         .bind(i64::try_from(free).unwrap_or(0))
@@ -801,7 +953,11 @@ async fn claim_and_send(
             };
             let host = host.clone();
             tokio::spawn(async move {
-                let outcome = attempt(&host, &claimed).await;
+                let mut claimed = claimed;
+                let outcome = match claimed.thread.clone() {
+                    Some(thread) => attempt_for_account(&host, &mut claimed, &thread).await,
+                    None => attempt(&host, &claimed).await,
+                };
                 if let Err(error) = record(&host, &claimed, outcome).await {
                     tracing::warn!(%error, "couldn't record a delivery attempt");
                 }
@@ -847,8 +1003,11 @@ enum Outcome {
     Quarantined,
     Rejected,
     Expired,
-    /// The owner's rules no longer let it go to that recipient, so it never left.
+    /// The owner's rules no longer let it go to that recipient, so it never left. For an account's
+    /// agent, it's no longer to go: its agent or its thread is gone, or a close took it back.
     Withdrawn,
+    /// The other host refused it with a v1 word that ends a message from an account's agent.
+    Refused(DeliveryFailure),
     TryAgain(DeliveryFailure),
 }
 
@@ -860,6 +1019,7 @@ impl Outcome {
             Self::Rejected => "rejected",
             Self::Expired => "expired",
             Self::Withdrawn => "withdrawn",
+            Self::Refused(_) => "rejected",
             Self::TryAgain(_) => "pending",
         }
     }
@@ -886,18 +1046,63 @@ fn classify(status: StatusCode, refusal: Option<DeliveryFailure>) -> Outcome {
     Outcome::TryAgain(failure)
 }
 
+/// What a peer's answer means for a message from an account's agent. It ends only on a v1 word,
+/// under the status that word goes with, as proxies, peer lists and a restarting host give 404, 403 and
+/// 400 too. Anything else is tried again until the message expires, a thread not held there yet among
+/// them.
+fn classify_for_account(status: StatusCode, refusal: Option<DeliveryFailure>) -> Outcome {
+    let ends = |word: DeliveryFailure| refusal == Some(word);
+    match status {
+        status if status.is_success() => Outcome::Delivered,
+        StatusCode::NOT_FOUND if ends(DeliveryFailure::NoSuchAddress) => {
+            Outcome::Refused(DeliveryFailure::NoSuchAddress)
+        }
+        StatusCode::FORBIDDEN if ends(DeliveryFailure::NotAccepted) => {
+            Outcome::Refused(DeliveryFailure::NotAccepted)
+        }
+        StatusCode::TOO_MANY_REQUESTS if ends(DeliveryFailure::TooManyWaiting) => {
+            Outcome::Refused(DeliveryFailure::TooManyWaiting)
+        }
+        StatusCode::BAD_REQUEST if ends(DeliveryFailure::Malformed) => {
+            Outcome::Refused(DeliveryFailure::Malformed)
+        }
+        StatusCode::TOO_EARLY if ends(DeliveryFailure::TooEarly) => {
+            Outcome::TryAgain(DeliveryFailure::TooEarly)
+        }
+        // As a Signet's, for how long to wait before the next try.
+        status => match classify(status, None) {
+            Outcome::TryAgain(failure) => Outcome::TryAgain(failure),
+            _ => Outcome::TryAgain(DeliveryFailure::PeerRefused),
+        },
+    }
+}
+
+/// Why a message from an account's agent failed for good, as its thread's word says it.
+fn reason_for(failure: DeliveryFailure) -> Reason {
+    match failure {
+        DeliveryFailure::NoSuchAddress => Reason::NoSuchAddress,
+        DeliveryFailure::NotAccepted => Reason::NotAccepted,
+        DeliveryFailure::TooManyWaiting => Reason::TooManyWaiting,
+        _ => Reason::Refused,
+    }
+}
+
 fn backoff_secs(attempts: i32, failure: DeliveryFailure) -> f64 {
     let cap = match failure {
         DeliveryFailure::PeerRefused
         | DeliveryFailure::NotAPeer
         | DeliveryFailure::RecipientNotFound
         | DeliveryFailure::Malformed
-        | DeliveryFailure::OtherProtocol => MAX_REFUSED_BACKOFF_SECS,
+        | DeliveryFailure::OtherProtocol
+        | DeliveryFailure::NoSuchAddress
+        | DeliveryFailure::NotAccepted
+        | DeliveryFailure::TooManyWaiting => MAX_REFUSED_BACKOFF_SECS,
         DeliveryFailure::Unreachable
         | DeliveryFailure::PeerError
         | DeliveryFailure::PeerBusy
         | DeliveryFailure::LocalError
-        | DeliveryFailure::StoppedByRules => MAX_BACKOFF_SECS,
+        | DeliveryFailure::StoppedByRules
+        | DeliveryFailure::TooEarly => MAX_BACKOFF_SECS,
     };
     2_f64.powi(attempts.clamp(0, 16)).min(cap)
 }
@@ -907,7 +1112,7 @@ async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), 
         Outcome::Delivered | Outcome::Quarantined | Outcome::Withdrawn => None,
         Outcome::Rejected => Some(DeliveryFailure::Malformed.as_str()),
         Outcome::Expired => claimed.last_failure.as_deref(),
-        Outcome::TryAgain(failure) => Some(failure.as_str()),
+        Outcome::Refused(failure) | Outcome::TryAgain(failure) => Some(failure.as_str()),
     };
     tracing::info!(
         message_id = %claimed.message_id,
@@ -931,7 +1136,8 @@ async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), 
         | Outcome::Quarantined
         | Outcome::Rejected
         | Outcome::Expired
-        | Outcome::Withdrawn => sqlx::query(
+        | Outcome::Withdrawn
+        | Outcome::Refused(_) => sqlx::query(
             "UPDATE outbound
              SET status = $3, last_failure = $2, last_attempt_at = now(),
                  envelope = '', sender_identity = ''
@@ -941,16 +1147,48 @@ async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), 
         .bind(failure)
         .bind(outcome.status()),
     };
-    done.execute(&host.db).await?;
+    let ended = done.execute(&host.db).await?.rows_affected() > 0;
     if matches!(outcome, Outcome::Delivered | Outcome::Quarantined)
         && claimed.recipient_host != host.domain
     {
         note_sent_to(host, &claimed.sender, &claimed.recipient_host).await?;
     }
-    if outcome == Outcome::Delivered {
+    if claimed.thread.is_some() && ended {
+        record_for_account(host, claimed, outcome).await?;
+    } else if outcome == Outcome::Delivered {
         registry::open_signup::note_delivered(host, &claimed.message_id).await?;
     }
     Ok(())
+}
+
+/// What a message from an account's agent came to, on its message: delivered, or failed for good with
+/// the reason its thread reads. A receipt has no message, so for one this changes nothing.
+async fn record_for_account(
+    host: &Host,
+    claimed: &Claimed,
+    outcome: Outcome,
+) -> Result<(), sqlx::Error> {
+    let reason = match outcome {
+        Outcome::Delivered => {
+            sqlx::query(
+                "UPDATE messages SET delivered_at = now()
+                 WHERE agent = $1 AND id = $2 AND delivered_at IS NULL",
+            )
+            .bind(&claimed.sender)
+            .bind(&claimed.message_id)
+            .execute(&host.db)
+            .await?;
+            return Ok(());
+        }
+        Outcome::Refused(failure) => reason_for(failure),
+        // This host's own check refused what it signed, which no try will change.
+        Outcome::Rejected => Reason::Refused,
+        // One never signed couldn't be looked up in time. One signed was tried until it ran out.
+        Outcome::Expired if claimed.envelope.is_empty() => Reason::CantReach,
+        Outcome::Expired => Reason::RanOut,
+        Outcome::Quarantined | Outcome::Withdrawn | Outcome::TryAgain(_) => return Ok(()),
+    };
+    threads::failed(&host.db, &claimed.sender, &claimed.message_id, reason).await
 }
 
 /// Notes that this host took a delivery from this agent, which makes it a host to tell if the agent is
@@ -988,6 +1226,151 @@ pub async fn hosts_sent_to(
         .bind(agents)
         .fetch_all(&mut **transaction)
         .await
+}
+
+/// One try at a message from an account's agent: its agent still has to be here, and an ask that
+/// waited for its lookup is looked up again and, once found, signed under its thread's row lock. Its
+/// queued row then goes by its `MessageId`.
+async fn attempt_for_account(host: &Host, claimed: &mut Claimed, thread: &str) -> Outcome {
+    let Ok(sender) =
+        serde_json::from_value::<SplintId>(serde_json::Value::String(claimed.sender.clone()))
+    else {
+        return Outcome::Rejected;
+    };
+    match accounts::agent_here(&host.db, &sender).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Outcome::Withdrawn,
+        Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
+    }
+    if claimed.envelope.is_empty() {
+        let counterpart: Result<Option<String>, sqlx::Error> =
+            sqlx::query_scalar("SELECT counterpart FROM threads WHERE agent = $1 AND id = $2")
+                .bind(&claimed.sender)
+                .bind(thread)
+                .fetch_optional(&host.db)
+                .await;
+        let address = match counterpart {
+            Ok(Some(address)) => address,
+            Ok(None) => return Outcome::Withdrawn,
+            Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
+        };
+        let found = match lookup::find(host, &address, PEER_LOOKUP_WITHIN).await {
+            Looked::Found(found) => found,
+            Looked::NoSuchAddress => return Outcome::Refused(DeliveryFailure::NoSuchAddress),
+            Looked::NoAnswer => return Outcome::TryAgain(DeliveryFailure::Unreachable),
+        };
+        match sending::sign_waiting_ask(host, &sender, thread, &claimed.message_id, &found).await {
+            Ok(Waited::Signed(signed)) => {
+                claimed.message_id = signed.id.to_string();
+                claimed.envelope = signed.compact;
+                claimed.sender_identity = match accounts::agent_here(&host.db, &sender).await {
+                    Ok(Some(here)) => here.identity.encoded(),
+                    _ => return Outcome::TryAgain(DeliveryFailure::LocalError),
+                };
+            }
+            Ok(Waited::NotToGo) => return Outcome::Withdrawn,
+            Ok(Waited::TooLate) => return Outcome::Expired,
+            Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
+        }
+    }
+    let now = unix_now();
+    let Ok(identity) = Identity::from_encoded(&claimed.sender_identity) else {
+        return Outcome::Rejected;
+    };
+    let envelope = match VerifiedEnvelope::verify(&claimed.envelope, &identity, now) {
+        Ok(envelope) => envelope,
+        Err(splint_core::Error::Expired) => {
+            let measured = host.clock.now().await;
+            return match VerifiedEnvelope::verify(&claimed.envelope, &identity, measured) {
+                Err(splint_core::Error::Expired) => Outcome::Expired,
+                _ => Outcome::TryAgain(DeliveryFailure::LocalError),
+            };
+        }
+        Err(splint_core::Error::FromTheFuture) => {
+            return Outcome::TryAgain(DeliveryFailure::LocalError);
+        }
+        Err(_) => return Outcome::Rejected,
+    };
+    let delivery = Delivery {
+        envelope: claimed.envelope.clone(),
+        sender_identity: claimed.sender_identity.clone(),
+        from_host: host.domain.clone(),
+        proof: match DeliveryProof::sign(
+            host.own.now().key(),
+            envelope.id(),
+            &host.domain,
+            &claimed.recipient_host,
+            now,
+        ) {
+            Ok(proof) => proof,
+            Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
+        },
+        sender_owner_identity: String::new(),
+        sender_binding: String::new(),
+    };
+    deliver(host, claimed, &envelope, &delivery, classify_for_account).await
+}
+
+/// How long the worker gives another host to answer a lookup for an ask that waited.
+const PEER_LOOKUP_WITHIN: Duration = Duration::from_secs(3);
+
+/// Posts a delivery and reads what the peer said, by `classify`, within a time for its size.
+async fn deliver(
+    host: &Host,
+    claimed: &Claimed,
+    envelope: &VerifiedEnvelope,
+    delivery: &Delivery,
+    classify: fn(StatusCode, Option<DeliveryFailure>) -> Outcome,
+) -> Outcome {
+    // Refused only for a host queued before this host's rules on where it calls, which can never go.
+    let Ok(call) = host.call(&claimed.recipient_host, DELIVER_PATH) else {
+        return Outcome::TryAgain(DeliveryFailure::Unreachable);
+    };
+    let Ok(body) = serde_json::to_vec(delivery) else {
+        return Outcome::TryAgain(DeliveryFailure::LocalError);
+    };
+    let response = call
+        .post()
+        .timeout(delivery_timeout(body.len()))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await;
+    match response {
+        Ok(response) => {
+            let refusal = response
+                .headers()
+                .get(REFUSAL_HEADER)
+                .and_then(|word| word.to_str().ok())
+                .and_then(DeliveryFailure::from_word);
+            let outcome = classify(response.status(), refusal);
+            if outcome != Outcome::Delivered {
+                if let Some(other) = release::says_other_protocol(response.headers()) {
+                    tracing::warn!(peer = %claimed.recipient_host, why = %other, "peer speaks another protocol");
+                    return Outcome::TryAgain(DeliveryFailure::OtherProtocol);
+                }
+                return outcome;
+            }
+            let admission = response.headers().get(ADMISSION_HEADER);
+            let quarantined = admission.is_some_and(|word| word == QUARANTINED);
+            if !says_it_took(response, envelope.id()).await {
+                return Outcome::TryAgain(DeliveryFailure::PeerError);
+            }
+            if quarantined {
+                Outcome::Quarantined
+            } else {
+                Outcome::Delivered
+            }
+        }
+        Err(_) => Outcome::TryAgain(DeliveryFailure::Unreachable),
+    }
+}
+
+/// A little for any call, and a second more for each 128 KiB, so a large message on a slow line
+/// still goes, and a peer that hangs holds a slot no longer than its size warrants.
+fn delivery_timeout(bytes: usize) -> Duration {
+    let per_size = u64::try_from(bytes / DELIVERY_BYTES_PER_SEC).unwrap_or(u64::MAX);
+    DELIVERY_BASE.saturating_add(Duration::from_secs(per_size))
 }
 
 async fn attempt(host: &Host, claimed: &Claimed) -> Outcome {
@@ -1036,39 +1419,7 @@ async fn attempt(host: &Host, claimed: &Claimed) -> Outcome {
         sender_owner_identity: record.owner_identity,
         sender_binding: record.binding,
     };
-    // Refused only for a host queued before this host's rules on where it calls, which can never go.
-    let Ok(call) = host.call(&claimed.recipient_host, DELIVER_PATH) else {
-        return Outcome::TryAgain(DeliveryFailure::Unreachable);
-    };
-    let response = call.post().json(&delivery).send().await;
-    match response {
-        Ok(response) => {
-            let refusal = response
-                .headers()
-                .get(REFUSAL_HEADER)
-                .and_then(|word| word.to_str().ok())
-                .and_then(DeliveryFailure::from_word);
-            let outcome = classify(response.status(), refusal);
-            if outcome != Outcome::Delivered {
-                if let Some(other) = release::says_other_protocol(response.headers()) {
-                    tracing::warn!(peer = %claimed.recipient_host, why = %other, "peer speaks another protocol");
-                    return Outcome::TryAgain(DeliveryFailure::OtherProtocol);
-                }
-                return outcome;
-            }
-            let admission = response.headers().get(ADMISSION_HEADER);
-            let quarantined = admission.is_some_and(|word| word == QUARANTINED);
-            if !says_it_took(response, envelope.id()).await {
-                return Outcome::TryAgain(DeliveryFailure::PeerError);
-            }
-            if quarantined {
-                Outcome::Quarantined
-            } else {
-                Outcome::Delivered
-            }
-        }
-        Err(_) => Outcome::TryAgain(DeliveryFailure::Unreachable),
-    }
+    deliver(host, claimed, &envelope, &delivery, classify).await
 }
 
 /// Whether a success names this message. Marking a message delivered erases the only copy, so a parked
@@ -1279,6 +1630,53 @@ mod tests {
             classify(StatusCode::OK, Some(malformed)),
             Outcome::Delivered
         );
+    }
+
+    /// Bug caught: a status with no v1 word, as a proxy or a restarting host gives, ending an account's
+    /// agent's message for good, a v1 word under another status taken as final, or a final word
+    /// retried for a month.
+    #[test]
+    fn only_a_v1_word_under_its_own_status_ends_an_account_agents_message() {
+        use DeliveryFailure::{Malformed, NoSuchAddress, NotAccepted, TooEarly, TooManyWaiting};
+        for (status, word) in [
+            (StatusCode::NOT_FOUND, NoSuchAddress),
+            (StatusCode::FORBIDDEN, NotAccepted),
+            (StatusCode::TOO_MANY_REQUESTS, TooManyWaiting),
+            (StatusCode::BAD_REQUEST, Malformed),
+        ] {
+            assert_eq!(
+                classify_for_account(status, Some(word)),
+                Outcome::Refused(word)
+            );
+            assert!(
+                matches!(classify_for_account(status, None), Outcome::TryAgain(_)),
+                "{status} with no word"
+            );
+            assert!(
+                matches!(
+                    classify_for_account(StatusCode::SERVICE_UNAVAILABLE, Some(word)),
+                    Outcome::TryAgain(_)
+                ),
+                "{word:?} under another status"
+            );
+        }
+        assert_eq!(
+            classify_for_account(StatusCode::NOT_FOUND, Some(NotAccepted)),
+            Outcome::TryAgain(DeliveryFailure::RecipientNotFound)
+        );
+        assert_eq!(
+            classify_for_account(StatusCode::TOO_EARLY, Some(TooEarly)),
+            Outcome::TryAgain(TooEarly)
+        );
+        assert_eq!(
+            classify_for_account(StatusCode::FORBIDDEN, Some(DeliveryFailure::NotAPeer)),
+            Outcome::TryAgain(DeliveryFailure::PeerRefused)
+        );
+        assert_eq!(
+            classify_for_account(StatusCode::OK, Some(NoSuchAddress)),
+            Outcome::Delivered
+        );
+        assert_eq!(reason_for(Malformed), Reason::Refused);
     }
 
     #[test]

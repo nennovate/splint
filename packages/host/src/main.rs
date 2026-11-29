@@ -37,6 +37,7 @@ mod refused;
 mod registry;
 mod release;
 mod requests;
+mod threads;
 mod tools;
 mod waits;
 
@@ -54,8 +55,10 @@ use sqlx::PgPool;
 
 use crate::operator::{SettingError, Stopped, required, yes_or_unset};
 
+/// The most a host reads of a request's body, apart from a delivery and a tool's call, which have caps
+/// of their own in `overload`.
 const MAX_REQUEST_BYTES: usize = 512 * 1024;
-// Every body is read under the cap above before any route sees it, so no route can take more, and a
+// Every body is read under its route's cap before any route sees it, so no route can take more, and a
 // Signet trims its owner's view to fit this one. A bigger view would be refused here, and only here.
 const _: () = assert!(splint_core::host_api::MAX_OWNER_VIEW_BYTES <= MAX_REQUEST_BYTES);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -152,6 +155,7 @@ pub struct Settings {
     pub key_file: PathBuf,
     pub new_host_key: bool,
     cleanup_every: Duration,
+    keep_requests: Duration,
     kept_names: registry::kept_names::KeptNames,
 }
 
@@ -228,6 +232,8 @@ pub fn settings() -> Result<Settings, Stopped> {
         ),
         Err(_) => inbox::DEFAULT_CLEANUP_INTERVAL,
     };
+    let keep_requests =
+        operator::keep_requests_from(env::var(operator::KEEP_REQUESTS_SETTING).ok().as_deref())?;
     Ok(Settings {
         domain,
         peers,
@@ -242,6 +248,7 @@ pub fn settings() -> Result<Settings, Stopped> {
         key_file: PathBuf::from(required(own_id::KEY_FILE_SETTING)?),
         new_host_key,
         cleanup_every,
+        keep_requests,
         kept_names: registry::kept_names::KeptNames::at_start()?,
     })
 }
@@ -263,6 +270,7 @@ async fn serve() -> Result<(), Stopped> {
         key_file,
         new_host_key,
         cleanup_every,
+        keep_requests,
         kept_names,
     } = settings()?;
     let connections = connections::within_file_limit(limits.connections);
@@ -298,6 +306,7 @@ async fn serve() -> Result<(), Stopped> {
         .await?;
     sqlx::raw_sql(closing::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(accounts::SCHEMA).execute(&db).await?;
+    sqlx::raw_sql(threads::SCHEMA).execute(&db).await?;
     host_identity::accept_new_keys(&db, &env::var("SPLINT_REPIN_PEERS").unwrap_or_default())
         .await?;
     host_identity::accept_new_keys_named(&db, peers.repin()).await?;
@@ -353,6 +362,11 @@ async fn serve() -> Result<(), Stopped> {
     tokio::spawn(guest::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(invites::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(accounts::run_cleanup(host.clone(), cleanup_every));
+    tokio::spawn(threads::run_cleanup(
+        host.clone(),
+        cleanup_every,
+        keep_requests,
+    ));
     tokio::spawn(registry::open_signup::run_cleanup(
         host.clone(),
         cleanup_every,
@@ -395,7 +409,8 @@ async fn serve() -> Result<(), Stopped> {
         .merge(refused::routes())
         .merge(release::routes(release))
         .merge(tools::routes())
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        // `overload` has read each body under its own route's cap by here, so this is only the largest.
+        .layer(DefaultBodyLimit::max(overload::MAX_DELIVERY_BYTES))
         .layer(middleware::map_response(api_error::fixed_words_only))
         .layer(middleware::from_fn_with_state(
             host.answers.clone(),
