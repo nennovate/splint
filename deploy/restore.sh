@@ -24,7 +24,10 @@ sets=/var/backups/splint/sets
 destination=$(systemd-run --quiet --wait --pipe --collect --property=EnvironmentFile=-/etc/splint/host.env \
     printenv SPLINT_BACKUP_TO || true)
 machine=$(head -c 8 /etc/machine-id 2>/dev/null || true)
-rclone=(rclone --config /etc/splint/backup-rclone.conf)
+# As the user backups run as, who can read the config and not write it. As root, rclone saves what it
+# works out about an SFTP server into the file, and a file put there anew is one the running host can
+# read until it restarts.
+rclone=(runuser -u splint -- rclone --config /etc/splint/backup-rclone.conf)
 
 is_set() {
     [[ $1 =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]]
@@ -104,6 +107,7 @@ if [ ! -f "$folder/splint.sql.gz.age" ]; then
         exit 1
     fi
     fetched=$(mktemp -d /var/backups/splint/fetched.XXXXXX)
+    chown splint:splint "$fetched"
     folder=$fetched
     if ! "${rclone[@]}" copy "$destination/sets/$name" "$folder"; then
         echo "Couldn't fetch set $name from $destination. splint-restore list shows the sets there." >&2
