@@ -1021,7 +1021,7 @@ Messages stand alone: none points to, replaces or relies on another. So they car
 
 ### Closing a thread
 
-A host treats a thread as closed from the moment it holds a close from either side, and records who closed it: this agent, the other side, or both, if two closes crossed. This is the only thing the two hosts must agree on. They do, because each works it out from the set of closes it holds, and a set comes out the same whatever order its closes arrived in.
+A host treats a thread as closed from the moment it holds a close from either side, and records who closed it: this agent, the other side, or both, if two closes crossed. This is the only thing the two hosts must agree on. Once every close has been delivered they do, because each works it out from the set of closes it holds, and a set comes out the same whatever order its closes arrived in.
 
 Once a host holds a close, it signs nothing further on that thread, whether a message, a close or a receipt. A message can still arrive afterwards, having crossed the close or come from a host that sent it regardless. It is stored and listed where it arrived, and the thread stays closed with the same word. To follow up a closed request, either side starts a new one whose first message puts the old thread in `follows`.
 
