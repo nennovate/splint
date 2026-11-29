@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fails if CI's shards stop adding up to what make runs, as a dropped sim would otherwise pass unseen."""
+"""Fails if CI's shards stop adding up to what make runs, as a dropped sim would otherwise pass unseen.
+The same goes for the sims that run only on demand, and for a sim that neither suite runs."""
 
 import re
 import sys
@@ -15,9 +16,10 @@ WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CORE_MAKEFILE = ROOT / "make" / "core.mk"
 # What `make check` runs that isn't the end-to-end half, which CI's check job runs.
 FAST_HALF = {"rules", "rust", "deps", "verifier"}
-# Without these the workflow could run fewer shards than the plan splits the sims across, or other sims
-# than the plan chose.
+# Without these the workflow could run fewer shards than the plan splits the sims across, other sims
+# than the plan chose, or the on-demand suite on a change.
 WORKFLOW_MUST_SAY = (
+    "SPLINT_SUITE: ${{ github.event_name == 'workflow_dispatch' && 'on-demand' || 'every-change' }}",
     "tools/ci/shards.py needed",
     "fromJSON(needs.plan.outputs.shards)",
     "tools/ci/shards.py run ${{ matrix.shard }} --of ${{ needs.plan.outputs.count }} --sims \"${{ needs.plan.outputs.sims }}\"",
@@ -27,9 +29,21 @@ WORKFLOW_MUST_SAY = (
 def check_targets() -> list[str]:
     found = re.search(r"^check:(.*)$", CORE_MAKEFILE.read_text(), re.MULTILINE)
     suites = set(found.group(1).split()) - FAST_HALF if found else set()
-    if suites != set(shards.TARGETS):
-        return [f"make check runs {sorted(suites)}, but the shards cover {sorted(shards.TARGETS)}"]
+    if suites != set(shards.EVERY_CHANGE):
+        return [f"make check runs {sorted(suites)}, but the shards cover {sorted(shards.EVERY_CHANGE)}"]
     return []
+
+
+def check_suites(made: dict[str, list[str]]) -> list[str]:
+    """A sim belongs to one suite. One in two would run twice, and one in none would never run, though
+    its file is still here and reads as a test."""
+    listed = {name: {shards.name_of(sim) for sim in shards.classify(lines).sims} for name, lines in made.items()}
+    every = set().union(*listed.values())
+    names = sorted(listed)
+    problems = [f"{sim} is in more than one suite" for sim in sorted(every)
+                if sum(sim in listed[name] for name in names) > 1]
+    problems += [f"sim/{sim}.py has a time in tools/ci/shards.py, but no suite runs it" for sim in sorted(set(shards.SECONDS) - every)]
+    return problems
 
 
 def check_plan(made: list[str], count: int) -> list[str]:
@@ -57,11 +71,12 @@ def check_workflow() -> list[str]:
 
 def main() -> int:
     try:
-        made = shards.make_commands()
-        problems = check_targets() + check_workflow()
+        made = {name: shards.make_commands(targets) for name, targets in shards.SUITES.items()}
+        problems = check_targets() + check_workflow() + check_suites(made)
         # However many shards a machine's cores make of it, from one to the most.
-        for count in range(1, shards.SHARD_COUNT + 1):
-            problems += [f"split {count} ways: {problem}" for problem in check_plan(made, count)]
+        for name, lines in made.items():
+            for count in range(1, shards.SHARD_COUNT + 1):
+                problems += [f"{name}, split {count} ways: {problem}" for problem in check_plan(lines, count)]
     except shards.PlanError as problem:
         problems = [str(problem)]
     for problem in problems:

@@ -281,7 +281,7 @@ sudo SPLINT_BACKUP_RECIPIENT=age1... deploy/install.sh host.example.com
 make install                     # builds Splint and installs it in ~/.splint
 make trace                       # scripted agents sending a request through Splint, with Docker and no model
 make rules rust deps verifier    # the fast half, which CI runs on every pull request
-make check                       # everything, with more than 40 end-to-end runs
+make check                       # everything a change runs, with 24 end-to-end runs
 ```
 
 [Contributing](CONTRIBUTING.md) lists what you need installed and how long each takes.
