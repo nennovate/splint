@@ -26,7 +26,7 @@ use crate::delegation::is_a_name;
 use crate::identity::hex;
 use crate::keys::{create_new, derived_scalar, read_secret, write_new};
 use crate::requests::{InteractionType, StepKind, outside_of};
-use crate::{Error, MessageId, SigningKey, SplintId, jws};
+use crate::{Error, KeepingKey, MessageId, SigningKey, SplintId, jws};
 
 type Kem = DhP256HkdfSha256;
 type PrivateKey = <Kem as hpke::Kem>::PrivateKey;
@@ -153,6 +153,16 @@ impl SealingKey {
 
     pub fn public_key(&self) -> SealPublicKey {
         self.public.clone()
+    }
+
+    /// This key sealed under `keeping` for the place it's kept, as [`KeepingKey`] says.
+    pub fn kept_under(&self, keeping: &KeepingKey, place: &str) -> Result<String, Error> {
+        keeping.seal(&self.private.to_bytes(), place)
+    }
+
+    /// A key [`Self::kept_under`] sealed, opened only for the same place.
+    pub fn from_kept(keeping: &KeepingKey, kept: &str, place: &str) -> Result<Self, Error> {
+        Self::from_bytes(&keeping.open(kept, place)?)
     }
 
     /// The private scalar, for looking for this key in what an agent writes, which never prints it.

@@ -31,4 +31,14 @@ if [ -f /var/backups/splint/host.key.age ]; then
     fi
     /usr/local/bin/splint-hostctl key restore "${pair[@]}"
 fi
+# The dump's account keys open only under the key they were kept under, so the backup's goes in
+# place of any other, which is kept beside it.
+accounts=/var/lib/splint/host.key.accounts
+if [ -f /var/backups/splint/host.key.accounts.age ]; then
+    if [ -f "$accounts" ]; then
+        mv "$accounts" "$accounts.replaced"
+    fi
+    (umask 077 && age -d -i "$identity" /var/backups/splint/host.key.accounts.age >"$accounts")
+    chown splint:splint "$accounts"
+fi
 systemctl start splint-host

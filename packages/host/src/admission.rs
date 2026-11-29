@@ -1407,7 +1407,16 @@ async fn take_rules(
     State(host): State<Arc<Host>>,
     Json(notice): Json<RulesNotice>,
 ) -> Result<Json<RulesApplied>, ApiError> {
-    let agent = claimed_rules_agent(&notice.rules)?;
+    Ok(Json(RulesApplied {
+        seq: keep_rules(&host, &notice.rules).await?,
+    }))
+}
+
+/// [`take_rules`], for rules whoever carried them, such as those this host signs for an account's
+/// agent with the owner's key it keeps. They're checked under the owner's ID as any others are. It
+/// gives the `seq` of the rules now held.
+pub async fn keep_rules(host: &Host, compact: &str) -> Result<u64, ApiError> {
+    let agent = claimed_rules_agent(compact)?;
     let row = sqlx::query(
         "SELECT agents.identity, agents.owner_identity, rules.seq, rules.compact
          FROM agents
@@ -1420,14 +1429,13 @@ async fn take_rules(
     .ok_or(ApiError::NotFound)?;
     let owner = Identity::from_encoded(&row.try_get::<String, _>("owner_identity")?)?;
     // The same rules again, or in the renewed form from before 2026-11-15, whose owner's part is them.
-    if row.try_get::<Option<String>, _>("compact")?.as_deref()
-        == Some(claimed_owner_part(&notice.rules))
+    if row.try_get::<Option<String>, _>("compact")?.as_deref() == Some(claimed_owner_part(compact))
     {
-        let rules = VerifiedRules::reload(&notice.rules, &owner)?;
-        changes::note_rules(&host, &agent, &rules).await?;
-        invites::forget_agreed_named(&host, &agent, &rules).await?;
-        apply_to_quarantine(&host, &rules, &agent).await?;
-        return Ok(Json(RulesApplied { seq: rules.seq() }));
+        let rules = VerifiedRules::reload(compact, &owner)?;
+        changes::note_rules(host, &agent, &rules).await?;
+        invites::forget_agreed_named(host, &agent, &rules).await?;
+        apply_to_quarantine(host, &rules, &agent).await?;
+        return Ok(rules.seq());
     }
     // Later by the owner's `seq`, so a host can't bring back what came before.
     let held = row
@@ -1435,7 +1443,7 @@ async fn take_rules(
         .and_then(|number| u64::try_from(number).ok())
         .unwrap_or(0);
     let identity = Identity::from_encoded(&row.try_get::<String, _>("identity")?)?;
-    let rules = VerifiedRules::verify_newer(&notice.rules, &owner, &identity, held, unix_now())?;
+    let rules = VerifiedRules::verify_newer(compact, &owner, &identity, held, unix_now())?;
     let seq = i64::try_from(rules.seq()).map_err(|_| Error::Malformed)?;
     sqlx::query(
         "INSERT INTO rules (agent, seq, compact) VALUES ($1, $2, $3)
@@ -1447,11 +1455,11 @@ async fn take_rules(
     .bind(rules.compact())
     .execute(&host.db)
     .await?;
-    changes::note_rules(&host, &agent, &rules).await?;
-    invites::forget_agreed_named(&host, &agent, &rules).await?;
-    apply_to_quarantine(&host, &rules, &agent).await?;
+    changes::note_rules(host, &agent, &rules).await?;
+    invites::forget_agreed_named(host, &agent, &rules).await?;
+    apply_to_quarantine(host, &rules, &agent).await?;
     tracing::info!(%agent, seq = rules.seq(), "kept rules the owner signed");
-    Ok(Json(RulesApplied { seq: rules.seq() }))
+    Ok(rules.seq())
 }
 
 /// So a Signet hears of rules its owner's device gave this host directly, with no agent in between.

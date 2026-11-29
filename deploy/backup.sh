@@ -18,8 +18,9 @@ pg_dump --format=plain --no-owner --host=/var/run/postgresql --username=splint s
     gzip | age -R "$recipient" -o "$backups/splint-$at.sql.gz.age.partial"
 mv "$backups/splint-$at.sql.gz.age.partial" "$backups/splint-$at.sql.gz.age"
 # The host's ID with its key, which other hosts pin. The ID is public, and kept with the key so a
-# restore has both. The database holds a copy of the ID too.
-for file in host.key host.key.identity; do
+# restore has both. The database holds a copy of the ID too. The key its accounts' keys are kept
+# under goes too, as without it the dump's account keys open for nobody.
+for file in host.key host.key.identity host.key.accounts; do
     if [ -r "/var/lib/splint/$file" ]; then
         age -R "$recipient" -o "$backups/$file.age.partial" "/var/lib/splint/$file"
         mv "$backups/$file.age.partial" "$backups/$file.age"

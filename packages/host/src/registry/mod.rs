@@ -215,10 +215,30 @@ async fn register(
 ) -> Result<Json<Resolved>, ApiError> {
     let proof = inbox::access_proof_in(&headers).ok_or(ApiError::Unauthorized)?;
     let registration = VerifiedRegistration::verify(proof, &body, &host.domain, unix_now())?;
+    take_registration(&host, &registration, &source_of(&headers)).await?;
+    let agent = registration.agent();
+    Ok(Json(Resolved {
+        agent_id: agent.id().clone(),
+        identity: agent.encoded(),
+        owner_identity: registration.owner().encoded(),
+        binding: registration.binding().compact().to_owned(),
+        history: String::new(),
+        moved_to: String::new(),
+    }))
+}
+
+/// What a registration that verified does here, whoever carried it: a new agent claims its handle,
+/// and one already here takes the newer statement. An account's agent, whose keys this host keeps,
+/// comes through here as a Signet's does, with the same checks.
+pub async fn take_registration(
+    host: &Host,
+    registration: &VerifiedRegistration,
+    source: &str,
+) -> Result<(), ApiError> {
     let agent = registration.agent();
     // On access as well as on a schedule, so room a newcomer needs is there when they ask.
     if host.open_signup {
-        open_signup::release_unused(&host).await?;
+        open_signup::release_unused(host).await?;
     }
 
     let existing = sqlx::query(
@@ -243,10 +263,8 @@ async fn register(
     }
     match existing.as_slice() {
         // An agent here already keeps registering as it starts, and an agent moving here is new.
-        [] if host.closing.at().is_some() => {
-            return Err(ApiError::AtJoinLimit(JoinLimit::HostClosing));
-        }
-        [] => claim_handle(&host, &registration, &source_of(&headers)).await?,
+        [] if host.closing.at().is_some() => Err(ApiError::AtJoinLimit(JoinLimit::HostClosing)),
+        [] => claim_handle(host, registration, source).await,
         [row] if row.try_get::<String, _>("id")? == agent.id().as_str() => {
             if row.try_get::<Option<String>, _>("retirement")?.is_some() {
                 return Err(ApiError::Forbidden("this agent has been retired"));
@@ -257,18 +275,10 @@ async fn register(
             {
                 return Err(ApiError::AtJoinLimit(JoinLimit::HostClosing));
             }
-            take_newer_statement(&host, &registration, row).await?;
+            take_newer_statement(host, registration, row).await
         }
-        _ => return Err(ApiError::Conflict),
+        _ => Err(ApiError::Conflict),
     }
-    Ok(Json(Resolved {
-        agent_id: agent.id().clone(),
-        identity: agent.encoded(),
-        owner_identity: registration.owner().encoded(),
-        binding: registration.binding().compact().to_owned(),
-        history: String::new(),
-        moved_to: String::new(),
-    }))
 }
 
 /// What a registration from an agent already here changes. A stale identity can't bring back a key
@@ -1196,14 +1206,20 @@ async fn revoke(
     State(host): State<Arc<Host>>,
     Json(notice): Json<RevocationNotice>,
 ) -> Result<(), ApiError> {
-    let agent = claimed_released_agent(&notice.revocation)?;
+    take_revocation(&host, &notice.revocation).await
+}
+
+/// [`revoke`], for a revocation whoever carried it, such as one this host signed for an account's
+/// agent as the account closed. It's checked under the owner's key as any other is.
+pub async fn take_revocation(host: &Host, revocation: &str) -> Result<(), ApiError> {
+    let agent = claimed_released_agent(revocation)?;
     let row = sqlx::query("SELECT owner_identity, binding_seq FROM agents WHERE id = $1")
         .bind(agent.as_str())
         .fetch_optional(&host.db)
         .await?
         .ok_or(ApiError::NotFound)?;
     let owner = Identity::from_encoded(&row.try_get::<String, _>("owner_identity")?)?;
-    let release = VerifiedRelease::verify(&notice.revocation, &owner, &agent)?;
+    let release = VerifiedRelease::verify(revocation, &owner, &agent)?;
     let held_seq = u64::try_from(row.try_get::<i64, _>("binding_seq")?).unwrap_or(u64::MAX);
     if release.to().is_some() || release.seq() <= held_seq {
         return Err(ApiError::Forbidden("that doesn't revoke what's held"));

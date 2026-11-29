@@ -170,6 +170,32 @@ impl SigningKey {
         self.agents
     }
 
+    /// A new key for an agent whose host keeps its keys, held as Signet holds an agent's own: it
+    /// signs only what an agent signs, by type, so the host can't sign as the agent's owner with it.
+    pub fn generate_for_agent() -> Result<Self, Error> {
+        let mut key = Self::generate()?;
+        key.agents = true;
+        Ok(key)
+    }
+
+    /// This key sealed under `keeping` for the place it's kept, as [`KeepingKey`] says. Only a key held
+    /// in this process has bytes to seal.
+    pub fn kept_under(&self, keeping: &KeepingKey, place: &str) -> Result<String, Error> {
+        keeping.seal(self.pkcs8()?, place)
+    }
+
+    /// A key [`Self::kept_under`] sealed, opened only for the same place.
+    pub fn from_kept(keeping: &KeepingKey, kept: &str, place: &str) -> Result<Self, Error> {
+        Self::from_pkcs8(&keeping.open(kept, place)?)
+    }
+
+    /// The same for an agent's key, held as [`Self::generate_for_agent`] holds it.
+    pub fn agents_from_kept(keeping: &KeepingKey, kept: &str, place: &str) -> Result<Self, Error> {
+        let mut key = Self::from_kept(keeping, kept, place)?;
+        key.agents = true;
+        Ok(key)
+    }
+
     /// The agent's own key at `path`, which must be there already, held as
     /// [`Self::load_or_create_for_agent`] holds it. For a Signet whose agent has an ID, as a new key
     /// in place of a lost file would leave it unable to speak for that ID.
@@ -549,6 +575,107 @@ impl Locked {
     }
 }
 
+/// What a host keeps the keys of its accounts under: 32 random bytes in a file only the host's user can
+/// read, made once, as the host's own key is. Each key kept under it is sealed with AES-256-GCM, with a
+/// fresh random nonce, and with the place it's kept bound to it as associated data, so a sealed key
+/// copied to another row or column doesn't open there. Like the keys it keeps, it has no `Debug`,
+/// `Display` or `Serialize`:
+///
+/// ```compile_fail
+/// # fn wrong(key: splint_core::KeepingKey) -> String {
+/// format!("{key:?}")
+/// # }
+/// ```
+pub struct KeepingKey(LessSafeKey);
+
+const KEEPING_KEY_LEN: usize = 32;
+const KEPT_VERSION: u8 = 1;
+const KEPT_CONTEXT: &[u8] = b"splint kept key v1\0";
+
+impl KeepingKey {
+    /// A new one held only in memory, which a host writes with [`Self::create_new`] instead. For tests.
+    pub fn generate() -> Result<Self, Error> {
+        Self::from_bytes(&Self::random_bytes()?)
+    }
+
+    fn random_bytes() -> Result<[u8; KEEPING_KEY_LEN], Error> {
+        let mut bytes = [0_u8; KEEPING_KEY_LEN];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| Error::Crypto)?;
+        Ok(bytes)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() != KEEPING_KEY_LEN {
+            return Err(Error::Malformed);
+        }
+        let key = UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| Error::Crypto)?;
+        Ok(Self(LessSafeKey::new(key)))
+    }
+
+    /// The one at `path`, or `None` if there's no file. One others can read, or of another length,
+    /// is refused.
+    pub fn load(path: &Path) -> Result<Option<Self>, Error> {
+        read_secret(path)?
+            .map(|bytes| Self::from_bytes(&bytes))
+            .transpose()
+    }
+
+    /// Makes one at `path`, readable only by this user, and refuses if there's a file there already:
+    /// replacing it would lose every key kept under it.
+    pub fn create_new(path: &Path) -> Result<Self, Error> {
+        let bytes = Self::random_bytes()?;
+        create_new(path, &bytes)?;
+        Self::from_bytes(&bytes)
+    }
+
+    fn bound_to(place: &str) -> Vec<u8> {
+        [KEPT_CONTEXT, place.as_bytes()].concat()
+    }
+
+    /// The version, the nonce, and the secret sealed with its tag, as one base64url string.
+    pub(crate) fn seal(&self, secret: &[u8], place: &str) -> Result<String, Error> {
+        let mut nonce = [0_u8; NONCE_LEN];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| Error::Crypto)?;
+        let mut sealed = secret.to_vec();
+        self.0
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(Self::bound_to(place).as_slice()),
+                &mut sealed,
+            )
+            .map_err(|_| Error::Crypto)?;
+        Ok(jws::encode(
+            &[[KEPT_VERSION].as_slice(), nonce.as_slice(), &sealed].concat(),
+        ))
+    }
+
+    /// What [`Self::seal`] sealed for this place. Anything else, a change to it included, is
+    /// [`Error::CantOpen`].
+    pub(crate) fn open(&self, kept: &str, place: &str) -> Result<Vec<u8>, Error> {
+        let raw = jws::decode(kept)?;
+        let (version, rest) = raw.split_first().ok_or(Error::Malformed)?;
+        if *version != KEPT_VERSION {
+            return Err(Error::Malformed);
+        }
+        let (nonce, sealed) = rest.split_at_checked(NONCE_LEN).ok_or(Error::Malformed)?;
+        let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| Error::Malformed)?;
+        let mut sealed = sealed.to_vec();
+        let opened = self
+            .0
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(Self::bound_to(place).as_slice()),
+                &mut sealed,
+            )
+            .map_err(|_| Error::CantOpen)?;
+        Ok(opened.to_vec())
+    }
+}
+
 /// A P-256 public key, as an uncompressed point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicKey(Vec<u8>);
@@ -746,6 +873,73 @@ mod tests {
             Some(Error::Malformed)
         );
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Bug caught: a key a host keeps opening somewhere it wasn't kept, as a sealed key copied to
+    /// another account's row, or to another column of its own, or opening after a change to it.
+    #[test]
+    fn a_kept_key_opens_only_where_it_was_kept() {
+        let keeping = KeepingKey::generate().unwrap();
+        let agent = SigningKey::generate_for_agent().unwrap();
+        let kept = agent.kept_under(&keeping, "agent-1/signing").unwrap();
+        let opened = SigningKey::agents_from_kept(&keeping, &kept, "agent-1/signing").unwrap();
+        assert_eq!(opened.public_key(), agent.public_key());
+        assert!(opened.is_agents());
+        let seal = crate::SealingKey::generate().unwrap();
+        let kept_seal = seal.kept_under(&keeping, "agent-1/sealing").unwrap();
+        assert_eq!(
+            crate::SealingKey::from_kept(&keeping, &kept_seal, "agent-1/sealing")
+                .unwrap()
+                .public_key(),
+            seal.public_key()
+        );
+        assert_ne!(kept, agent.kept_under(&keeping, "agent-1/signing").unwrap());
+
+        for place in ["agent-2/signing", "agent-1/backup", ""] {
+            assert_eq!(
+                SigningKey::from_kept(&keeping, &kept, place).err(),
+                Some(Error::CantOpen),
+                "{place}"
+            );
+        }
+        let other = KeepingKey::generate().unwrap();
+        assert_eq!(
+            SigningKey::from_kept(&other, &kept, "agent-1/signing").err(),
+            Some(Error::CantOpen)
+        );
+        let mut changed = jws::decode(&kept).unwrap();
+        if let Some(last) = changed.last_mut() {
+            *last ^= 1;
+        }
+        assert_eq!(
+            SigningKey::from_kept(&keeping, &jws::encode(&changed), "agent-1/signing").err(),
+            Some(Error::CantOpen)
+        );
+    }
+
+    /// Bug caught: a host's keeping key replaced by a new one, which would leave every key kept under
+    /// the old one closed for good, or one others can read taken as private.
+    #[test]
+    fn a_keeping_key_is_made_once_and_kept_private() {
+        let directory = std::env::temp_dir().join(format!("splint-keeping-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("host.key.accounts");
+        assert!(KeepingKey::load(&path).unwrap().is_none());
+        let made = KeepingKey::create_new(&path).unwrap();
+        let kept = SigningKey::generate()
+            .unwrap()
+            .kept_under(&made, "here")
+            .unwrap();
+        assert_eq!(KeepingKey::create_new(&path).err(), Some(Error::KeyStorage));
+        let loaded = KeepingKey::load(&path).unwrap().unwrap();
+        assert!(SigningKey::from_kept(&loaded, &kept, "here").is_ok());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(KeepingKey::load(&path).err(), Some(Error::KeyStorage));
+        }
         fs::remove_dir_all(&directory).unwrap();
     }
 

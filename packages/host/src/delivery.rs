@@ -151,35 +151,47 @@ async fn accept_outbound(
     State(host): State<Arc<Host>>,
     Json(request): Json<OutboundRequest>,
 ) -> Result<Json<Accepted>, ApiError> {
+    let message_id = take_outbound(&host, &request.envelope, &request.recipient_host).await?;
+    Ok(Json(Accepted { message_id }))
+}
+
+/// Every check a message from one of this host's agents passes before it's queued, and queuing it,
+/// whoever signed it: a Signet, or this host for an account's agent whose key it keeps. The envelope
+/// is verified here under the agent's ID as held, so a message signed by any other key is refused.
+pub async fn take_outbound(
+    host: &Host,
+    signed: &str,
+    recipient_host: &str,
+) -> Result<MessageId, ApiError> {
     // Judged now, so a message this host could never send isn't taken. A name that resolves somewhere
     // it mustn't go is found out as it's sent.
-    host.call(&request.recipient_host, DELIVER_PATH)
+    host.call(recipient_host, DELIVER_PATH)
         .map_err(|_| ApiError::Forbidden("this host doesn't send to that host"))?;
-    let sender = claimed_sender(&request.envelope)?;
-    let identity = registry::identity_of(&host, &sender)
+    let sender = claimed_sender(signed)?;
+    let identity = registry::identity_of(host, &sender)
         .await?
         .ok_or(ApiError::Forbidden("sender isn't registered here"))?;
-    let envelope = VerifiedEnvelope::verify(&request.envelope, &identity, unix_now())?;
-    let rules = match admission::check_may_send(&host, &envelope).await {
+    let envelope = VerifiedEnvelope::verify(signed, &identity, unix_now())?;
+    let rules = match admission::check_may_send(host, &envelope).await {
         Ok(rules) => rules,
         Err(error) => {
-            refused::going_out(&host, envelope.sender(), &error).await;
+            refused::going_out(host, envelope.sender(), &error).await;
             return Err(error);
         }
     };
     // A receipt for a note its agent was sent here counts against nothing the agent sends, and has
     // room of its own, so confirming what came in can't stop the agent writing.
-    let receipt_of = note_receipts::for_note_received(&host, &envelope).await?;
+    let receipt_of = note_receipts::for_note_received(host, &envelope).await?;
     check_send_limits(
-        &host,
+        host,
         &envelope,
         rules.as_ref(),
-        &request.recipient_host,
+        recipient_host,
         receipt_of.is_some(),
     )
     .await?;
-    requests::store_if_step(&host, &envelope, &identity).await?;
-    admission::note_met(&host, &envelope).await?;
+    requests::store_if_step(host, &envelope, &identity).await?;
+    admission::note_met(host, &envelope).await?;
 
     let mut transaction = database::begin(&host.db).await?;
     // One agent's sends take turns from here, so sends at the same moment can't each see room for one.
@@ -191,14 +203,7 @@ async fn accept_outbound(
         return Err(ApiError::Forbidden("sender isn't registered here"));
     }
     let receipt = receipt_of.is_some();
-    if !has_room_to_queue(
-        &mut *transaction,
-        &envelope,
-        &request.recipient_host,
-        receipt,
-    )
-    .await?
-    {
+    if !has_room_to_queue(&mut *transaction, &envelope, recipient_host, receipt).await? {
         return Err(ApiError::TooMany(QUEUE_FULL));
     }
     // A second receipt for the same note is taken as a repeat of the first, which is all it says.
@@ -212,7 +217,7 @@ async fn accept_outbound(
     .bind(envelope.sender().as_str())
     .bind(envelope.compact())
     .bind(identity.encoded())
-    .bind(&request.recipient_host)
+    .bind(recipient_host)
     .bind(i64::try_from(envelope.expires_at()).unwrap_or(i64::MAX))
     .bind(is_notice_body(envelope.body()))
     .bind(envelope.recipient().as_str())
@@ -222,7 +227,7 @@ async fn accept_outbound(
     transaction.commit().await?;
     // The list can change while a message is on its way into the queue. The worker holds what was
     // queued before it looked, and this holds one queued after, so neither waits unseen as `pending`.
-    if !host.peers.current().exchanges_with(&request.recipient_host) {
+    if !host.peers.current().exchanges_with(recipient_host) {
         sqlx::query(
             "UPDATE outbound SET status = 'peer_removed'
              WHERE message_id = $1 AND status = 'pending'",
@@ -234,12 +239,10 @@ async fn accept_outbound(
     tracing::info!(
         message_id = %envelope.id(),
         sender = %envelope.sender(),
-        recipient_host = %request.recipient_host,
+        recipient_host = %recipient_host,
         "verified the agent's signature and stored it for delivery"
     );
-    Ok(Json(Accepted {
-        message_id: envelope.id().clone(),
-    }))
+    Ok(envelope.id().clone())
 }
 
 /// Refuses a new message from an agent at its limits. A repeat of one already taken is free, so a
