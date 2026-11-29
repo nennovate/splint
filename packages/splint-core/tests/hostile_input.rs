@@ -47,6 +47,8 @@ const ACCESS_METHOD: &str = "POST";
 const ACCESS_PATH: &str = "/v0/inbox/ack";
 const ACCESS_BODY: &[u8] = b"{\"seqs\":[1]}";
 const MAX_COMPACT_LEN: usize = 256 * 1024;
+/// An envelope has more room, for a thread body of up to a mebibyte.
+const MAX_ENVELOPE_LEN: usize = 3 * 1024 * 1024;
 const DEFAULT_SECS: u64 = 600;
 /// No call here should take more than a moment, even on a busy machine.
 const HANG_AFTER: Duration = Duration::from_secs(60);
@@ -146,6 +148,13 @@ impl Kind {
             Self::Envelope => ENVELOPE_TYPE,
             Self::Delivery => DELIVERY_TYPE,
             Self::Access => ACCESS_TYPE,
+        }
+    }
+
+    fn max_len(self) -> usize {
+        match self {
+            Self::Envelope => MAX_ENVELOPE_LEN,
+            Self::Delivery | Self::Access => MAX_COMPACT_LEN,
         }
     }
 }
@@ -1070,7 +1079,7 @@ fn clock_and_size_edges(world: &World, rng: &mut Rng, tally: &mut Tally) -> Resu
         return Err(format!("{kind} at clock {now} gave {result:?}"));
     }
     if rng.below(64) == 0 {
-        let padding = MAX_COMPACT_LEN.saturating_sub(world.compact(kind).len());
+        let padding = kind.max_len().saturating_sub(world.compact(kind).len());
         let oversized = format!(
             "{}{}",
             world.compact(kind),

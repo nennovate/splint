@@ -9,13 +9,29 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
+use crate::envelope::ENVELOPE_TYPE;
 use crate::passkey::MAX_SEGMENT_CHARS;
 use crate::{Error, PublicKey, SigningKey};
 
 const ES256: &str = "ES256";
 const WA256: &str = "WA256";
 const P256_SIGNATURE_LEN: usize = 64;
+/// The most a signed object can be, apart from an envelope.
 pub(crate) const MAX_COMPACT_LEN: usize = 256 * 1024;
+/// The most an envelope can be, so that it can carry a thread body of up to a mebibyte. A `const`
+/// assertion beside `thread::MAX_BODY_BYTES` shows one fits.
+pub(crate) const MAX_ENVELOPE_LEN: usize = 3 * 1024 * 1024;
+
+/// The longest compact form read as `typ`, the type the caller expects, whatever the header claims.
+/// Only an envelope gets more than 256 KiB, so every other signed object, such as a host ID or a
+/// delivery proof, stays as small as it was.
+fn max_len(typ: &str) -> usize {
+    if typ == ENVELOPE_TYPE {
+        MAX_ENVELOPE_LEN
+    } else {
+        MAX_COMPACT_LEN
+    }
+}
 
 /// What an owner key signs, and nothing else may be signed by a passkey. Each is verified only through
 /// the owner's identity, never under a bare key, so nothing can check one the wrong way.
@@ -162,7 +178,7 @@ pub(crate) struct Parts<'a> {
 }
 
 pub(crate) fn parse<'a>(compact: &'a str, typ: &str) -> Result<Parts<'a>, Error> {
-    if compact.len() > MAX_COMPACT_LEN {
+    if compact.len() > max_len(typ) {
         return Err(Error::Malformed);
     }
     let (signing_input, signature) = compact.rsplit_once('.').ok_or(Error::Malformed)?;
@@ -236,4 +252,35 @@ pub(crate) fn verify(compact: &str, key: &PublicKey, typ: &str) -> Result<Vec<u8
         Signature::Passkey(_) => return Err(Error::BadSignature),
     }
     Ok(parts.payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bug caught: the envelope's room spreading to every type, so any signed object could make a
+    /// reader decode and check megabytes. One key signs a 300 KiB object as rules and as an envelope,
+    /// and only the envelope is read, while rules under 256 KiB still are.
+    #[test]
+    fn only_an_envelope_may_be_over_256_kib() {
+        const RULES: &str = "splint-rules";
+        let key = SigningKey::generate().unwrap();
+        let signer = crate::test_identity(&key);
+        let signed = |typ: &str, compact_len: usize| {
+            let payload = vec![b'a'; compact_len * 3 / 4];
+            let compact = sign(&key, typ, &payload).unwrap();
+            assert!(compact.len().abs_diff(compact_len) < 200);
+            compact
+        };
+        assert!(signer.verify(&signed(RULES, 200 * 1024), RULES).is_ok());
+        assert_eq!(
+            signer.verify(&signed(RULES, 300 * 1024), RULES).err(),
+            Some(Error::Malformed)
+        );
+        assert!(
+            signer
+                .verify(&signed(ENVELOPE_TYPE, 300 * 1024), ENVELOPE_TYPE)
+                .is_ok()
+        );
+    }
 }
