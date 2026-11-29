@@ -7,18 +7,35 @@ one-shots with its own settings, makes an account with `account()`, and calls a 
 with `tool()`. Every check prints one line, and the run fails if any did. Whatever the run started, it
 stops at the end, on a failure, or on SIGTERM or SIGHUP, and nothing it didn't start.
 
-Needs Docker. Everything is on 127.0.0.1 over plain HTTP, which a real host refuses.
+A host's peers file is the one way a sim holds deliveries: `block()` names another host in it, which
+this host then neither calls nor takes deliveries from, and `unblock()` empties it again. Each returns
+once the running host says it goes by the new file.
+
+What a forger can make is here too: a key of its own (`new_key`, `new_identity`), an envelope signed
+with any key (`signed_envelope`), and a host's delivery proof signed with any host's key file
+(`delivery_proof`), posted straight to a host with `deliver()`. A sim that holds a host's key file
+forges as that host would, and one with a key of its own as anyone could.
+
+The run times each tool call, and whatever else a sim times with `timed()`, and prints them at the
+end. Every message's words a sim sends go in `words`, and with every key in `secrets` they're what the
+leak check looks for in the logs.
+
+Needs Docker and openssl. Everything is on 127.0.0.1 over plain HTTP, which a real host refuses.
 """
 
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
 import signal
 import socket
+import statistics
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -34,6 +51,8 @@ POSTGRES_IMAGE = "postgres:16-alpine"
 # Everything here is on 127.0.0.1, and a real server refuses both of these.
 PLAIN_HTTP_FOR_TESTS = {"SPLINT_SCHEME": "http", "SPLINT_TEST_ONLY_PLAIN_HTTP": "yes"}
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+# The tools whose `text` goes out in a message.
+WORDS_GO_OUT = ("ask", "reply", "close")
 WAIT_SECONDS = 30
 ONE_SHOT_SECONDS = 60
 # A host that won't start stops within this.
@@ -42,6 +61,13 @@ REFUSED_WITHIN = 20
 SECRET_WINDOW = 16
 # A key an agent signs in with: spl_ and 32 random bytes in base64url.
 KEY_SHAPE = re.compile(r"spl_[A-Za-z0-9_-]{43}")
+# Where a log could hold something encoded, as an envelope's payload is.
+BASE64_RUN = re.compile(rb"[A-Za-z0-9_+/-]{16,}")
+REFUSAL_HEADER = "Splint-Refusal"
+# What a running host logs once a new peers file is in force.
+PEERS_IN_FORCE = b"the peers file changed, and this host goes by it from now"
+# A host reads its peers file every 2 seconds and takes a change once two readings agree.
+PEERS_WITHIN = 10
 
 failures = 0
 
@@ -94,20 +120,152 @@ def http(method: str, url: str, body: object = None, token: str | None = None, t
             return error.code, {"raw": content.decode(errors="replace")}
 
 
+def posted(url: str, body: object) -> tuple[int, dict, str | None]:
+    """A POST as another host makes one, and the refusal word, if the answer has one."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST")
+    request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, json.loads(response.read() or b"{}"), response.headers.get(REFUSAL_HEADER)
+    except urllib.error.HTTPError as error:
+        content = error.read()
+        try:
+            answer = json.loads(content)
+        except ValueError:
+            answer = {"raw": content.decode(errors="replace")}
+        return error.code, answer, error.headers.get(REFUSAL_HEADER)
+
+
 def is_key(text: str) -> bool:
     return bool(KEY_SHAPE.fullmatch(text))
 
 
+def decoded_base64_runs(logs: bytes) -> bytes:
+    """What each base64 run decodes to, from every offset, as a log might hold part of an envelope."""
+    decoded = []
+    for run in set(BASE64_RUN.findall(logs)):
+        standard = run.replace(b"-", b"+").replace(b"_", b"/")
+        for offset in range(4):
+            aligned = standard[offset:]
+            decoded.append(base64.b64decode(aligned[: len(aligned) - len(aligned) % 4]))
+    return b"\n".join(decoded)
+
+
 def content_in(logs: bytes, secrets: set[str]) -> list[str]:
     """Each secret found in the logs, or anything else read back, whole or any run of it long enough
-    not to be chance. A key a failed one-shot never printed is empty, which every log would hold."""
+    not to be chance, as written or inside something base64 encoded. A key a failed one-shot never
+    printed is empty, which every log would hold."""
+    text = logs + b"\n" + decoded_base64_runs(logs)
     found = []
     for secret in filter(None, secrets):
         raw = secret.encode()
         windows = {raw[start : start + SECRET_WINDOW] for start in range(max(1, len(raw) - SECRET_WINDOW + 1))}
-        if any(window in logs for window in windows):
+        if any(window in text for window in windows):
             found.append(secret)
     return found
+
+
+def encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def compact_json(value: dict) -> bytes:
+    """The one encoding Splint signs: no spare bytes, with fields in the order given."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def new_key(key_path: Path) -> str:
+    """A fresh P-256 key on disk, and its public point as an ID's event writes it."""
+    subprocess.run(
+        ["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+         "-outform", "DER", "-out", str(key_path)],
+        check=True, capture_output=True,
+    )
+    return public_of(key_path)
+
+
+def public_of(key_path: Path) -> str:
+    """The public point of a key file, a forger's own or a host's, as an ID's event writes it."""
+    public = subprocess.run(
+        ["openssl", "pkey", "-inform", "DER", "-in", str(key_path), "-pubout", "-outform", "DER"],
+        check=True, capture_output=True,
+    ).stdout
+    return encode(public[-65:])
+
+
+def new_identity(key_path: Path) -> tuple[str, str]:
+    """An ID of a forger's own, with its key at `key_path` and a backup and a sealing key beside it:
+    the encoded identity, and the ID it gives."""
+    backup = decode(new_key(key_path.with_name(f"{key_path.stem}-backup.key")))
+    seal = new_key(key_path.with_name(f"{key_path.stem}-seal.key"))
+    recovery = {"rule": "backup_key", "commitment": hashlib.sha256(backup).hexdigest()}
+    event = compact_json({"v": 4, "alg": "ES256", "key": new_key(key_path), "seal": seal, "recovery": recovery})
+    return encode(event), f"splint1{hashlib.sha256(event).hexdigest()}"
+
+
+def der_integer(der: bytes, offset: int) -> tuple[int, int]:
+    length = der[offset + 1]
+    start = offset + 2
+    return int.from_bytes(der[start : start + length], "big"), start + length
+
+
+def es256(key_path: Path, message: bytes) -> bytes:
+    pem = key_path.with_suffix(".pem")
+    if not pem.exists():
+        # Written under a name of this thread's own and moved into place, so threads signing with a new
+        # key at the same moment each find no file or a whole one.
+        part = pem.with_name(f"{pem.name}.{os.getpid()}.{threading.get_ident()}.part")
+        subprocess.run(["openssl", "pkey", "-inform", "DER", "-in", str(key_path), "-out", str(part)], check=True, capture_output=True)
+        os.replace(part, pem)
+    der = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(pem)], input=message, check=True, capture_output=True).stdout
+    first = 3 if der[1] & 0x80 else 2
+    r, offset = der_integer(der, first)
+    s, _ = der_integer(der, offset)
+    return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+
+def sign_jws(key_path: Path, typ: str, payload: bytes) -> str:
+    signing_input = f"{encode(compact_json({'alg': 'ES256', 'typ': typ}))}.{encode(payload)}"
+    return f"{signing_input}.{encode(es256(key_path, signing_input.encode()))}"
+
+
+def signed_envelope(key_path: Path, sender_id: str, recipient_id: str, body: str, lifetime: int = 3600) -> str:
+    """An unsealed envelope, signed with whatever key is at `key_path`, saying whatever it's told."""
+    now = int(time.time())
+    payload = {
+        "v": 1, "sender": sender_id, "recipient": recipient_id, "body": body,
+        "created_at": now, "expires_at": now + lifetime, "nonce": encode(os.urandom(16)),
+    }
+    return sign_jws(key_path, "splint-envelope", compact_json(payload))
+
+
+def payload_of(envelope: str) -> dict:
+    return json.loads(decode(envelope.split(".")[1]))
+
+
+def message_id_of(envelope: str) -> str:
+    return hashlib.sha256(decode(envelope.split(".")[1])).hexdigest()
+
+
+def delivery_proof(host_key: Path, envelope: str, from_host: str, to_host: str) -> str:
+    """A delivery proof, as the host whose key file this is signs one."""
+    proof = {"message": message_id_of(envelope), "from_host": from_host, "to_host": to_host, "issued_at": int(time.time())}
+    return sign_jws(host_key, "splint-delivery", compact_json(proof))
+
+
+def deliver(to_domain: str, envelope: str, sender_identity: str, from_host: str, host_key: Path) -> tuple[int, str | None]:
+    """Posts a delivery to the host at `to_domain`, as `from_host` with a proof signed by `host_key`,
+    and gives the status and the refusal word."""
+    fields = {
+        "envelope": envelope, "sender_identity": sender_identity, "from_host": from_host,
+        "proof": delivery_proof(host_key, envelope, from_host, to_domain),
+    }
+    status, _, refusal = posted(f"http://{to_domain}/v0/deliver", fields)
+    return status, refusal
 
 
 def said(done: subprocess.CompletedProcess, label: str) -> str:
@@ -192,6 +350,19 @@ class Agent:
     def tool(self, name: str, arguments: dict | None = None, scheme: str = "Bearer") -> tuple[int, dict]:
         return self.host.tool(self.key, name, arguments, scheme)
 
+    def id(self) -> str:
+        """Its Splint ID, as its host's lookup gives it to anyone."""
+        return self.looked_up()["agent_id"]
+
+    def identity(self) -> str:
+        return self.looked_up()["identity"]
+
+    def looked_up(self) -> dict:
+        status, found = http("GET", f"http://{self.host.domain}/.well-known/splint/agents/{self.address}")
+        if status != 200:
+            raise RuntimeError(f"{self.address} isn't found at its host: {status} {found}")
+        return found
+
 
 class Host:
     """One real host, on its own database, port and folder."""
@@ -202,6 +373,8 @@ class Host:
         self.domain = f"127.0.0.1:{free_port()}"
         self.key_file = run.work / f"{name}.key"
         self.accounts_key = run.work / f"{name}.key.accounts"
+        self.peers_file = run.work / f"{name}.peers"
+        self.peers_file.write_text("")
         self.log = run.work / f"{name}.log"
         self.process: subprocess.Popen | None = None
         # What each one-shot wrote to stderr, which is its log, for the check that no secret is in one.
@@ -211,6 +384,7 @@ class Host:
             "SPLINT_LISTEN": self.domain,
             "SPLINT_DATABASE_URL": run.postgres.create_database(name),
             "SPLINT_HOST_KEY_FILE": str(self.key_file),
+            "SPLINT_PEERS_FILE": str(self.peers_file),
             "SPLINT_CLEANUP_SECS": "1",
             "SPLINT_RESERVED_NAMES": str(RESERVED_NAMES),
             **PLAIN_HTTP_FOR_TESTS,
@@ -285,7 +459,31 @@ class Host:
         return Agent(self, address, key)
 
     def tool(self, key: str | None, name: str, arguments: dict | None = None, scheme: str = "Bearer") -> tuple[int, dict]:
-        return http("POST", f"http://{self.domain}/v1/tools/{name}", arguments, token=key, scheme=scheme)
+        if name in WORDS_GO_OUT and isinstance((arguments or {}).get("text"), str):
+            self.run.words.add(arguments["text"])
+        started = time.monotonic()
+        # Past a held wait's 25 seconds, so a wait that answers late shows as a failed check.
+        answer = http("POST", f"http://{self.domain}/v1/tools/{name}", arguments, token=key, scheme=scheme, timeout=40)
+        self.run.timed(f"{name} at {self.name}", time.monotonic() - started)
+        return answer
+
+    def block(self, other: "Host") -> None:
+        """Names `other` in this host's peers file as blocked, so this host neither calls it nor takes
+        a delivery from it, and returns once the running host goes by that."""
+        self.write_peers(f"block {other.domain}\n")
+
+    def unblock(self) -> None:
+        self.write_peers("")
+
+    def write_peers(self, content: str) -> None:
+        """A new peers file moved into place, as an operator is told to change it, once the host says
+        it goes by it."""
+        before = self.logged().count(PEERS_IN_FORCE)
+        new = self.peers_file.with_suffix(".new")
+        new.write_text(content)
+        os.replace(new, self.peers_file)
+        if not wait_until(lambda: self.logged().count(PEERS_IN_FORCE) > before, PEERS_WITHIN):
+            raise RuntimeError(f"{self.name} didn't take its new peers file")
 
     def warned_of(self, setting: str) -> bool:
         """Whether its log has a warning naming this setting."""
@@ -304,6 +502,11 @@ class Run:
         self.hosts: list[Host] = []
         # Every key and token the run was shown, none of which may reach a log.
         self.secrets: set[str] = set()
+        # Every message's words the run sent, which a host stores and never logs.
+        self.words: set[str] = set()
+        # Seconds each kind of call or wait took, by what it was.
+        self.timings: dict[str, list[float]] = {}
+        self.timings_lock = threading.Lock()
 
     def __enter__(self) -> "Run":
         subprocess.run(["cargo", "build", "--quiet", "-p", "host"], cwd=PACKAGES, check=True)
@@ -321,9 +524,21 @@ class Run:
         self.hosts.append(host)
         return host
 
+    def timed(self, what: str, seconds: float) -> None:
+        with self.timings_lock:
+            self.timings.setdefault(what, []).append(seconds)
+
+    def print_timings(self) -> None:
+        if not self.timings:
+            return
+        print("\ntimings, in seconds: how many, the median and the longest", flush=True)
+        for what, taken in sorted(self.timings.items()):
+            print(f"  {what:<40} {len(taken):>4}  {statistics.median(taken):7.3f}  {max(taken):7.3f}", flush=True)
+
     def __exit__(self, *_) -> None:
         for stop_signal in STOP_SIGNALS:
             signal.signal(stop_signal, signal.SIG_IGN)
+        self.print_timings()
         if failures:
             for host in self.hosts:
                 print(f"\n--- {host.log.name}\n{host.logged().decode(errors='replace')[-2000:]}")

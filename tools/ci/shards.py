@@ -163,6 +163,7 @@ SECONDS = {
     "sent_mail": 15,
     "shell_agent": 32,
     "switch_host": 218,
+    "threads": 150,
     "tls_rules": 19,
     "unopened_mail": 120,
     "waiting": 144,
