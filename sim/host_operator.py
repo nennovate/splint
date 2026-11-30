@@ -38,7 +38,7 @@ from pathlib import Path
 
 import real_hosts
 from other_hosts import MadeUpHost
-from real_hosts import Host, body, check, wait_until
+from real_hosts import Host, check, message, wait_until
 
 DEPLOY = Path(__file__).resolve().parent.parent / "deploy"
 # The host looks at its limits file every 2 seconds.
@@ -142,7 +142,7 @@ def limits_change_while_it_runs(host: Host) -> None:
         sender = other.agent("desk")
         words = f"A first delivery from a new host, number {len(made)}."
         run.words.add(words)
-        return other.deliver(host, sender.envelope(ben.id(), body(**{"from": sender.address, "text": words})), sender)[0]
+        return other.deliver(host, sender.envelope(ben.id(), message(sender.address, [ben.address], words)), sender)[0]
 
     def took(logged: int) -> bool:
         """Whether the host says, past this much of its log, that it took a new limits file. Each

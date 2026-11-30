@@ -7,7 +7,7 @@
     python3 tools/ci/shards.py run 3 --of 5            runs shard 3 of 5
 
 There are two suites. A change runs the sims for what it can't be allowed to break: TLS between hosts,
-accounts, the requests their agents exchange on one host or two, gate 1, the outbound queue and where
+accounts, the messages their agents send each other on one host or two, gate 1, the outbound queue and where
 a host may call. The rest of the host's sims run only when someone starts them, with
 SPLINT_SUITE=on-demand in front of any command above, or from the workflow's "Run workflow" button.
 
@@ -83,8 +83,8 @@ ONCE_SECONDS = 90
 # For a sim not in the table yet. It only affects how evenly the shards come out.
 DEFAULT_SECONDS = 120
 # Seconds in CI from a full run's job logs, three at once on GitHub's 4-core runners, which takes each
-# about twice as long as alone: accounts and threads timed on 2026-11-29. between_hosts is twice a run
-# alone on a faster machine, as those two were, and the sims moved onto sim/real_hosts.py about 1.6
+# about twice as long as alone: accounts timed on 2026-11-29. between_hosts and messages are twice a
+# run alone on a faster machine, as accounts was, and the sims moved onto sim/real_hosts.py about 1.6
 # times, until CI times them. The balance needs them only roughly.
 SECONDS = {
     "accounts": 60,
@@ -94,8 +94,8 @@ SECONDS = {
     "host_id": 47,
     "host_limits": 137,
     "host_operator": 40,
+    "messages": 230,
     "peers_file": 100,
-    "threads": 180,
     "tls_rules": 40,
 }
 

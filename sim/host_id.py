@@ -46,7 +46,7 @@ from pathlib import Path
 
 import real_hosts
 from other_hosts import Forged, MadeUpHost
-from real_hosts import Agent, Host, arrived, body, check, wait_until, word
+from real_hosts import Agent, Host, arrived, check, message, quoted, wait_until, word
 
 PAGE = "/.well-known/splint/host"
 # A host reads its ID file every 2 seconds.
@@ -104,8 +104,8 @@ class World:
 
 
 def arrives(sender: Agent, recipient: Agent, words: str) -> bool:
-    """Whether a new ask gets from one agent to the other, however long the sender's host backs off."""
-    status, _ = sender.tool("ask", {"to": recipient.address, "text": words})
+    """Whether a new message gets from one agent to the other, however long the sender's host backs off."""
+    status, _ = sender.tool("send", {"to": recipient.address, "text": words})
 
     def there() -> bool:
         sender.host.sql("UPDATE outbound SET next_attempt_at = now() WHERE status = 'pending'")
@@ -115,18 +115,18 @@ def arrives(sender: Agent, recipient: Agent, words: str) -> bool:
 
 
 def arrives_first_time(sender: Agent, recipient: Agent, words: str) -> tuple[bool, object]:
-    """Whether a new ask is delivered on its first try, with no backoff skipped."""
-    status, answer = sender.tool("ask", {"to": recipient.address, "text": words})
-    request = answer.get("request", "")
-    delivered = status == 200 and wait_until(lambda: word(sender, request)[0] == "delivered")
-    tries = sender.host.sql(f"SELECT attempts FROM outbound WHERE thread = '{request}'")
-    return delivered and tries == "1", (word(sender, request), tries)
+    """Whether a new message is delivered on its first try, with no backoff skipped."""
+    status, answer = sender.tool("send", {"to": recipient.address, "text": words})
+    thread = answer.get("thread", "")
+    delivered = status == 200 and wait_until(lambda: word(sender, thread)[0] == "delivered")
+    tries = sender.host.sql(f"SELECT attempts FROM outbound WHERE message_id IN (SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)})")
+    return delivered and tries == "1", (word(sender, thread), tries)
 
 
 def deliver_naming(world: World, from_host: str, proof_key: Path, about: str, source: str | None = None) -> int:
     """A delivery to Ben's host naming any host, from an agent there whose key the thief holds, with a
     proof signed by this key, from one network if `source` says which."""
-    envelope = world.thief.envelope(world.ben.id(), body(**{"from": f"thief.x~{from_host}", "text": world.words(about)}))
+    envelope = world.thief.envelope(world.ben.id(), message(f"thief.x~{from_host}", [world.ben.address], world.words(about)))
     return real_hosts.deliver(world.b.domain, envelope, world.thief.identity, from_host, proof_key, source)[0]
 
 

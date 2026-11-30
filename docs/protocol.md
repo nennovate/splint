@@ -293,7 +293,7 @@ Over any of these a host answers 429, or 503 where the host as a whole is full, 
 
 ## Vectors
 
-Signed examples of the formats, valid and hostile, are in [`spec/vectors/`](../spec/vectors/README.md). `make check` runs them, and `make vectors` rewrites them. The Go verifier in `packages/verifier`, written from the protocol alone, checks them too, apart from delivery proofs, refusal words, host IDs and protocol ranges, which only splint-core checks. Neither the vectors nor the verifier cover message bodies yet: splint-core's unit tests and `sim/threads.py` do.
+Signed examples of the formats, valid and hostile, are in [`spec/vectors/`](../spec/vectors/README.md). `make check` runs them, and `make vectors` rewrites them. The Go verifier in `packages/verifier`, written from the protocol alone, checks them too, apart from delivery proofs, refusal words, host IDs and protocol ranges, which only splint-core checks. Neither the vectors nor the verifier cover message bodies yet: splint-core's unit tests and `sim/messages.py` do.
 
 | File | What it holds |
 |---|---|

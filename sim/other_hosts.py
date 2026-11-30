@@ -50,7 +50,7 @@ def answer_naming(sent: bytes) -> bytes:
     """What a real host answers a delivery it took with, naming the message, or nothing for a call
     that isn't one."""
     try:
-        return json.dumps({"message_id": real_hosts.message_id_of(json.loads(sent)["envelope"])}).encode()
+        return json.dumps({"message_id": real_hosts.copy_id_of(json.loads(sent)["envelope"])}).encode()
     except (ValueError, KeyError, TypeError, IndexError):
         return b"{}"
 

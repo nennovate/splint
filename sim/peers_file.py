@@ -30,7 +30,7 @@ from pathlib import Path
 
 import real_hosts
 from other_hosts import DELIVER_PATH, MadeUpHost
-from real_hosts import Agent, Host, arrived, body, check, posted, wait_until, word
+from real_hosts import Agent, Host, arrived, check, message, posted, quoted, wait_until, word
 
 # A host reads its file every 2 seconds and takes a change on the second reading that says the same,
 # and its delivery worker looks every quarter of a second. So after this long a change is in force,
@@ -69,8 +69,8 @@ class World:
 
 
 def arrives(world: World, sender: Agent, recipient: Agent, words: str) -> bool:
-    """Whether a new ask gets from one agent to the other, however long the sender's host backs off."""
-    status, _ = sender.tool("ask", {"to": recipient.address, "text": words})
+    """Whether a new message gets from one agent to the other, however long the sender's host backs off."""
+    status, _ = sender.tool("send", {"to": recipient.address, "text": words})
 
     def there() -> bool:
         world.due_now(sender.host)
@@ -79,19 +79,19 @@ def arrives(world: World, sender: Agent, recipient: Agent, words: str) -> bool:
     return status == 200 and wait_until(there)
 
 
-def ask_gets(sender: Agent, recipient: Agent, words: str, wanted: int) -> bool:
-    """Whether an ask comes to get this answer, once a change to a file is in force. It asks once a
-    second, as each one that's taken is a real request."""
+def send_gets(sender: Agent, recipient: Agent, words: str, wanted: int) -> bool:
+    """Whether a message comes to get this answer, once a change to a file is in force. It sends once a
+    second, as each one that's taken is a real message."""
     for attempt in range(IN_FORCE_SECS + 1):
-        if sender.tool("ask", {"to": recipient.address, "text": f"{words}, try {attempt}"})[0] == wanted:
+        if sender.tool("send", {"to": recipient.address, "text": f"{words}, try {attempt}"})[0] == wanted:
             return True
         time.sleep(1)
     return False
 
 
 def queued(host: Host, words: str) -> str:
-    """The queued row's status for its agent's message with these words."""
-    return host.sql(f"SELECT o.status FROM outbound AS o JOIN messages AS m ON m.id = o.message_id AND m.agent = o.sender WHERE m.text = '{words}'")
+    """The queued row's status for the copy of its agent's message with these words."""
+    return host.sql(f"SELECT o.status FROM outbound AS o WHERE o.message_id IN (SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)})")
 
 
 def a_host_named_while_running_is_reached(world: World) -> None:
@@ -100,14 +100,15 @@ def a_host_named_while_running_is_reached(world: World) -> None:
     c = world.hosts["c"]
     ana, cara = world.agents["ana"], world.agents["cara"]
     pid = world.pid("a")
-    status, refused = ana.tool("ask", {"to": cara.address, "text": "For a host Ana's hasn't named."})
-    check("control: Ana's host takes no ask for a host it hasn't named", status == 403 and refused.get("error") == "cant_reach", (status, refused))
+    status, refused = ana.tool("send", {"to": cara.address, "text": "For a host Ana's hasn't named."})
+    check("control: Ana's host takes no message for a host it hasn't named", status == 403 and refused.get("error") == "cant_reach", (status, refused))
     waiting = "Sent to Ana before her host named Cara's"
-    status, answer = cara.tool("ask", {"to": ana.address, "text": waiting})
-    request = answer.get("request", "")
-    check("control: Cara's host, which names Ana's, takes an ask for Ana", status == 200, (status, answer))
-    check("control: and Ana's host refuses it, so it waits", wait_until(lambda: c.sql(f"SELECT count(*) FROM outbound WHERE thread = '{request}' AND last_failure IS NOT NULL") == "1"),
-          c.sql(f"SELECT status, last_failure FROM outbound WHERE thread = '{request}'"))
+    status, answer = cara.tool("send", {"to": ana.address, "text": waiting})
+    thread = answer.get("thread", "")
+    words = waiting
+    check("control: Cara's host, which names Ana's, takes a message for Ana", status == 200, (status, answer))
+    check("control: and Ana's host refuses it, so it waits", wait_until(lambda: c.sql(f"SELECT count(*) FROM outbound WHERE message_id IN (SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)}) AND last_failure IS NOT NULL") == "1"),
+          c.sql(f"SELECT status, last_failure FROM outbound WHERE message_id IN (SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)})"))
     check("control: Ana hasn't got it", arrived(ana, waiting, 0) == "")
     world.name_peers("a", [*world.listed["a"], c.domain])
 
@@ -115,8 +116,8 @@ def a_host_named_while_running_is_reached(world: World) -> None:
         world.due_now(c)
         return arrived(ana, waiting, 0) != ""
 
-    check("once the file names Cara's host, the waiting ask arrives", wait_until(got_it), word(cara, request))
-    check("and Ana's first ask to Cara goes through", arrives(world, ana, cara, "Ana's first to Cara, with nothing restarted"))
+    check("once the file names Cara's host, the waiting message arrives", wait_until(got_it), word(cara, thread))
+    check("and Ana's first message to Cara goes through", arrives(world, ana, cara, "Ana's first to Cara, with nothing restarted"))
     check("with Ana's host never restarted", world.never_restarted("a", pid))
     world.listed["a"].append(c.domain)
 
@@ -131,42 +132,43 @@ def removing_a_peer_holds_mail_both_ways(world: World) -> None:
     # Ben's host is down, so this can't arrive before his host comes out of the file.
     b.stop()
     queued_words = "Queued for a peer about to be removed"
-    status, answer = ana.tool("ask", {"to": ben.address, "text": queued_words})
-    held_request = answer.get("request", "")
-    check("control: an ask is queued for a named peer", status == 200, (status, answer))
+    status, answer = ana.tool("send", {"to": ben.address, "text": queued_words})
+    held_thread = answer.get("thread", "")
+    check("control: a message is queued for a named peer", status == 200, (status, answer))
     world.name_peers("a", world.all_but("a", b.domain))
     check("what was queued for the removed peer is held", wait_until(lambda: queued(a, queued_words) == "peer_removed", IN_FORCE_SECS), queued(a, queued_words))
     check("control: Ben's host is back", b.started())
     # Due, and its peer up, so a worker that went by the old list would send it on its next pass.
     world.due_now(a)
     time.sleep(1)
-    check("the queued ask isn't sent", arrived(ben, queued_words, 0) == "", queued(a, queued_words))
+    check("the queued message isn't sent", arrived(ben, queued_words, 0) == "", queued(a, queued_words))
     check("and stays held", queued(a, queued_words) == "peer_removed", queued(a, queued_words))
-    status, refused = ana.tool("ask", {"to": ben.address, "text": "A new ask for a removed peer"})
-    check("a new ask for the removed peer is refused, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
+    status, refused = ana.tool("send", {"to": ben.address, "text": "A new message for a removed peer"})
+    check("a new message for the removed peer is refused, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
 
     from_ben = "Sent while Ana's host doesn't name Ben's"
-    status, answer = ben.tool("ask", {"to": ana.address, "text": from_ben})
-    request = answer.get("request", "")
-    check("control: Ben's host, which still names Ana's, takes an ask for her", status == 200, (status, answer))
-    check("mail from the removed peer is refused too", wait_until(lambda: b.sql(f"SELECT count(*) FROM outbound WHERE thread = '{request}' AND last_failure IS NOT NULL") == "1"),
-          b.sql(f"SELECT status, last_failure FROM outbound WHERE thread = '{request}'"))
+    status, answer = ben.tool("send", {"to": ana.address, "text": from_ben})
+    thread = answer.get("thread", "")
+    words = from_ben
+    check("control: Ben's host, which still names Ana's, takes a message for her", status == 200, (status, answer))
+    check("mail from the removed peer is refused too", wait_until(lambda: b.sql(f"SELECT count(*) FROM outbound WHERE message_id IN (SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)}) AND last_failure IS NOT NULL") == "1"),
+          b.sql(f"SELECT status, last_failure FROM outbound WHERE message_id IN (SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)})"))
     check("and never reaches Ana", arrived(ana, from_ben, 0) == "")
 
     world.name_peers("a", world.listed["a"])
-    check("once the peer is back in the file, the held ask is delivered", wait_until(lambda: word(ana, held_request)[0] == "delivered", 30), word(ana, held_request))
+    check("once the peer is back in the file, the held message is delivered", wait_until(lambda: word(ana, held_thread)[0] == "delivered", 30), word(ana, held_thread))
     check("and Ben gets it", arrived(ben, queued_words) != "")
 
     def from_ben_arrived() -> bool:
         world.due_now(b)
         return arrived(ana, from_ben, 0) != ""
 
-    check("and Ben's reaches Ana, without being sent again as a new message", wait_until(from_ben_arrived) and word(ben, request)[0] == "delivered", word(ben, request))
+    check("and Ben's reaches Ana, without being sent again as a new message", wait_until(from_ben_arrived) and word(ben, thread)[0] == "delivered", word(ben, thread))
 
     world.name_peers("a", world.listed["a"], f"block {b.domain}")
-    check("a block line stops a peer the file still names", ask_gets(ana, ben, "For a peer that's named and blocked", 403))
+    check("a block line stops a peer the file still names", send_gets(ana, ben, "For a peer that's named and blocked", 403))
     world.name_peers("a", world.listed["a"])
-    check("and taking the line out lets it through again", ask_gets(ana, ben, "For a peer no longer blocked", 200))
+    check("and taking the line out lets it through again", send_gets(ana, ben, "For a peer no longer blocked", 200))
     check("with Ana's host never restarted", world.never_restarted("a", pid))
 
 
@@ -201,9 +203,9 @@ def a_file_that_cant_be_used_changes_nothing(world: World) -> None:
     # Five unusable files over half a minute are fifteen readings or more, and a line a minute.
     check("its log says which file it couldn't use, without a line for every reading", 1 <= said <= 2, said)
     a.write_peers(f"private\n{without_ben}")
-    check("control: the same file without the bad line is taken", ask_gets(ana, ben, "For a peer a usable file left out", 403))
+    check("control: the same file without the bad line is taken", send_gets(ana, ben, "For a peer a usable file left out", 403))
     world.name_peers("a", world.listed["a"])
-    check("control: and the full list is taken back", ask_gets(ana, ben, "Sent once the file was whole", 200))
+    check("control: and the full list is taken back", send_gets(ana, ben, "Sent once the file was whole", 200))
 
 
 def a_repin_line_takes_a_new_key_once(world: World) -> None:
@@ -221,7 +223,7 @@ def a_repin_line_takes_a_new_key_once(world: World) -> None:
     def delivers(signer: Path) -> int:
         words = f"From a peer that changes its key, number {next(count)}."
         run.words.add(words)
-        envelope = sender.envelope(ben.id(), body(**{"from": sender.address, "text": words}))
+        envelope = sender.envelope(ben.id(), message(sender.address, [ben.address], words))
         return real_hosts.deliver(b.domain, envelope, sender.identity, peer.domain, signer)[0]
 
     def refused(signer: Path) -> bool:
@@ -275,7 +277,7 @@ def how_a_host_starts(world: World) -> None:
         names host a, and 403 when it doesn't."""
         words = "A delivery to a host that's starting."
         run.words.add(words)
-        envelope = world.forger.envelope("splint1" + "0" * 64, body(**{"from": f"x.y~{a.domain}", "text": words}))
+        envelope = world.forger.envelope("splint1" + "0" * 64, message(f"x.y~{a.domain}", [f"x.y~{starting.domain}"], words))
         return real_hosts.deliver(starting.domain, envelope, world.forger.identity, a.domain, a.key_file)[0]
 
     file.write_text(f"private\npeer {a.domain}\n")

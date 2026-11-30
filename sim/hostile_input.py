@@ -38,9 +38,9 @@ from pathlib import Path
 
 import real_hosts
 from other_hosts import DELIVER_PATH, Forged, MadeUpHost
-from real_hosts import Agent, Host, body
+from real_hosts import Agent, Host, body, message, new_id
 
-TOOLS = ("whoami", "ask", "reply", "close", "list", "get_request", "wait")
+TOOLS = ("whoami", "send", "list", "read", "wait")
 HOST_ROUTES = [
     ("GET", "/.well-known/splint/host"),
     ("GET", "/.well-known/splint/agents/{}"),
@@ -83,10 +83,10 @@ FIXED_5XX = {
 # What a sending host records of a peer's answer, and what an agent reads of its own message.
 DELIVERY_FAILURES = {
     "", "unreachable", "peer_error", "peer_busy", "peer_refused", "recipient_not_found", "malformed", "local_error", "other_protocol",
-    "no_such_address", "not_accepted", "too_many_waiting", "too_early",
+    "no_such_address", "not_accepted", "too_many_waiting",
 }
 DELIVERY_STATES = {"pending", "delivered", "rejected", "expired", "peer_removed", "retired"}
-AGENTS_WORDS = {None, "sent", "delivered", "waiting", "failed", "withdrawn"}
+AGENTS_WORDS = {None, "sent", "waiting", "delivered", "read", "failed"}
 REASONS = {None, "cant_reach_yet", "no_such_address", "not_accepted", "too_many_waiting", "refused", "ran_out", "cant_reach"}
 
 
@@ -121,7 +121,7 @@ ONCE_BROKE = [
     {"name": "a NUL address", "raw": nul_address, "broken": is_503},
     {"name": "a NUL sender in an unsigned envelope", "raw": nul_sender_in_an_envelope, "broken": is_503},
     {"name": "a body that's only a string, at a delivery", "raw": lambda _campaign: only_a_string(DELIVER_PATH, []), "broken": repeats_input},
-    {"name": "a body that's only a string, at a tool", "raw": lambda campaign: only_a_string("/v1/tools/ask", campaign.auth(campaign.targets[0])),
+    {"name": "a body that's only a string, at a tool", "raw": lambda campaign: only_a_string("/v1/tools/send", campaign.auth(campaign.targets[0])),
      "broken": repeats_input},
 ]
 # What's found and tracked by an open issue, by kind, so it doesn't fail the run. A new way to break
@@ -443,8 +443,8 @@ class Campaign:
         self.rss_samples: dict[str, list[int]] = collections.defaultdict(list)
         self.health_slowest = 0.0
         # An agent reads back its own words and what reached it, the hostile ones included.
-        self.acceptable_echo_routes = {f"/v1/tools/{tool}" for tool in ("list", "get_request", "wait")}
-        self.requests: dict[str, str] = {}
+        self.acceptable_echo_routes = {f"/v1/tools/{tool}" for tool in ("list", "read", "wait")}
+        self.fuzzed_on: dict[str, str] = {}
 
     @staticmethod
     def auth(target: Target) -> list[tuple[str, str]]:
@@ -459,22 +459,20 @@ class Campaign:
             if time.monotonic() - self.templates_at < TEMPLATE_LIFETIME_SECS:
                 return
             a, b = self.targets[0], self.targets[1]
-            if not self.requests:
-                status, answer = a.agent.tool("ask", {"to": b.agent.address, "text": f"{MARKER} a request to fuzz the tools on"})
-                self.requests["a"] = answer.get("request", "") if status == 200 else ""
-            to_b = self.forger.envelope(b.agent.id(), body(**{"from": self.forger.address, "text": f"{MARKER} a message"}))
-            request = self.requests.get("a", "")
+            if not self.fuzzed_on:
+                status, answer = a.agent.tool("send", {"to": b.agent.address, "text": f"{MARKER} a thread to fuzz the tools on"})
+                self.fuzzed_on = answer if status == 200 else {"thread": "", "message": ""}
+            to_b = self.forger.envelope(b.agent.id(), message(self.forger.address, [b.agent.address], f"{MARKER} a message"))
             self.templates = {
                 DELIVER_PATH: {
                     "envelope": to_b, "sender_identity": self.forger.identity, "from_host": self.other.domain,
                     "proof": real_hosts.delivery_proof(self.other.key, to_b, self.other.domain, b.host.domain),
                 },
                 "/v1/tools/whoami": {},
-                "/v1/tools/ask": {"to": b.agent.address, "text": f"{MARKER} an ask", "hours": 24},
-                "/v1/tools/reply": {"request": request, "text": f"{MARKER} a reply"},
-                "/v1/tools/close": {"request": request, "text": f"{MARKER} a close"},
-                "/v1/tools/list": {"new": True, "state": "delivered"},
-                "/v1/tools/get_request": {"request": request, "after": 0, "from_char": 0},
+                "/v1/tools/send": {"to": [b.agent.address], "cc": [], "text": f"{MARKER} a reply", "reply_to": self.fuzzed_on.get("message", ""),
+                                   "done": False, "approved": "person"},
+                "/v1/tools/list": {"unread": True, "addressed": False, "done": True, "since": "2026-01-01T00:00:00Z", "limit": 10},
+                "/v1/tools/read": {"thread": self.fuzzed_on.get("thread", ""), "after": 0, "from_char": 0},
                 "/v1/tools/wait": {"seconds": 1, "since": 0},
             }
             self.templates_at = time.monotonic()
@@ -610,11 +608,11 @@ def deliveries_out_of_place(campaign: Campaign) -> None:
         print(f"  {'ok  ' if got in wanted else 'FAIL'} {name}: {got}", flush=True)
 
     words = f"{MARKER} delivered twice"
-    envelope = forger.envelope(b.agent.id(), body(**{"from": forger.address, "text": words}))
+    envelope = forger.envelope(b.agent.id(), message(forger.address, [b.agent.address], words))
     expect("control: a real delivery", other.deliver(b.host, envelope, forger)[0], 200)
     expect("the same delivery again is answered as taken", other.deliver(b.host, envelope, forger)[0], 200)
-    expect("and stored once", b.host.sql(f"SELECT count(*) FROM messages WHERE id = '{real_hosts.message_id_of(envelope)}'"), "1")
-    another = forger.envelope(b.agent.id(), body(**{"from": forger.address, "text": f"{MARKER} another"}))
+    expect("and stored once", b.host.sql(f"SELECT count(*) FROM messages WHERE copy_id = '{real_hosts.copy_id_of(envelope)}'"), "1")
+    another = forger.envelope(b.agent.id(), message(forger.address, [b.agent.address], f"{MARKER} another"))
     fields = {"envelope": envelope, "sender_identity": forger.identity, "from_host": other.domain,
               "proof": real_hosts.delivery_proof(other.key, another, other.domain, b.host.domain)}
     expect("another message's delivery proof", real_hosts.posted(f"http://{b.host.domain}{DELIVER_PATH}", fields)[0], 400)
@@ -628,7 +626,8 @@ def signed_hostile_envelopes(campaign: Campaign) -> None:
     findings, other, forger = campaign.findings, campaign.other, campaign.forger
     b = campaign.targets[1]
     now = int(time.time())
-    first = body(**{"from": forger.address, "text": f"{MARKER} signed"})
+    to_b = [b.agent.address]
+    first = message(forger.address, to_b, f"{MARKER} signed")
     good = {"v": 1, "sender": forger.id, "recipient": b.agent.id(), "body": first, "created_at": now, "expires_at": now + 3600,
             "nonce": real_hosts.encode(os.urandom(16))}
     cases = {
@@ -640,14 +639,17 @@ def signed_hostile_envelopes(campaign: Campaign) -> None:
         "no nonce": {"nonce": None},
         "expiry before creation": {"created_at": now + 60, "expires_at": now + 30},
         "the body as a number": {"body": 1},
-        "a body that isn't a thread's": {"body": f"{MARKER} words"},
-        "a NUL in its words": {"body": body(**{"from": forger.address, "text": f"{MARKER}\u0000"})},
-        "a from at another host": {"body": body(**{"from": f"x.y~{campaign.targets[0].host.domain}", "text": MARKER})},
-        "a from that isn't an address": {"body": body(**{"from": MARKER, "text": MARKER})},
-        "a first message that closes": {"body": body(**{"from": forger.address, "close": True, "text": MARKER})},
-        "a receipt with words": {"body": body(**{"on": "e" * 64, "picked_up": ["e" * 64], "text": MARKER})},
-        "a thread that's no message's": {"body": body(on=MARKER, text=MARKER)},
-        "a body's keys out of order": {"body": json.dumps({"text": MARKER, "from": forger.address}, separators=(",", ":"))},
+        "a body that isn't a message's": {"body": f"{MARKER} words"},
+        "a NUL in its words": {"body": message(forger.address, to_b, f"{MARKER}\u0000")},
+        "a from at another host": {"body": message(f"x.y~{campaign.targets[0].host.domain}", to_b, MARKER)},
+        "a from that isn't an address": {"body": message(MARKER, to_b, MARKER)},
+        "a message that doesn't name its recipient": {"body": message(forger.address, [f"x.y~{other.domain}"], MARKER)},
+        "a message naming 21": {"body": message(forger.address, to_b + [f"x{number}.y~{other.domain}" for number in range(20)], MARKER)},
+        "a receipt with words": {"body": body(thread="e" * 64, read=["e" * 64], text=MARKER)},
+        "a receipt for a thread not held": {"body": body(thread=new_id(), read=[new_id()])},
+        "a thread that's no message's": {"body": body(id=new_id(), thread=MARKER, **{"from": forger.address}, to=to_b, text=MARKER)},
+        "a body's keys out of order": {"body": json.dumps({"text": MARKER, "from": forger.address, "id": "e" * 64, "thread": "e" * 64, "to": to_b},
+                                                          separators=(",", ":"))},
     }
     for name, change in cases.items():
         fields = {**good, **change}
@@ -755,8 +757,8 @@ def hostile_answers(rng: random.Random, good: dict) -> list[tuple[str, bytes | N
 
 
 def a_hostile_peer_answering_lookups(campaign: Campaign, rng: random.Random) -> None:
-    """An agent's asks to addresses at a host that answers its lookups with anything. The ask answers
-    with fixed words, and an agent's word for it is one of its own."""
+    """An agent's messages to addresses at a host that answers its lookups with anything. The send
+    answers with fixed words, and an agent's word for each copy is one of its own."""
     findings, forger = campaign.findings, campaign.forger
     target = campaign.targets[0]
     server = HostileServer()
@@ -766,15 +768,14 @@ def a_hostile_peer_answering_lookups(campaign: Campaign, rng: random.Random) -> 
         good = {"agent_id": forger.id, "identity": forger.identity, "address": address}
         server.answer = raw if name != "mutated json" else http_answer("200 OK", hostile_body(rng, good, 1 << 16))
         sent = json.dumps({"to": address, "text": f"{MARKER} to a hostile host"}).encode()
-        status, answer = exchange(target.port, request("POST", "/v1/tools/ask", [("Content-Type", "application/json"), *campaign.auth(target)], sent))
-        campaign.check(target, f"/v1/tools/ask, lookup told: {name}", (name, raw if raw is None else raw[:2048]), status, answer, False, True)
-        if status == 200:
-            request_id = json.loads(answer).get("request", "")
-            target.agent.tool("close", {"request": request_id})
-    shown = target.agent.tool("list", {})[1].get("requests", [])
-    for each in shown:
-        if each.get("reason") not in REASONS or each.get("state") not in (None, "sent", "delivered", "picked_up", "replied", "closed", "failed"):
-            findings.add("a hostile host's words reached an agent's word", "/v1/tools/list", each)
+        status, answer = exchange(target.port, request("POST", "/v1/tools/send", [("Content-Type", "application/json"), *campaign.auth(target)], sent))
+        campaign.check(target, f"/v1/tools/send, lookup told: {name}", (name, raw if raw is None else raw[:2048]), status, answer, False, True)
+    # Each copy that waits to be looked up again would be, at a host nobody runs after this.
+    target.host.sql(f"DELETE FROM outbound WHERE recipient_host = '{server.domain}'")
+    for each in real_hosts.threads(target.agent):
+        for delivery in each.get("your_latest", {}).get("delivery", []):
+            if delivery.get("word") not in AGENTS_WORDS or delivery.get("reason") not in REASONS:
+                findings.add("a hostile host's words reached an agent's word", "/v1/tools/list", each)
     print(f"  {len(answers)} hostile lookup answers", flush=True)
 
 
@@ -789,27 +790,28 @@ def a_hostile_peer_answering_deliveries(campaign: Campaign, rng: random.Random) 
              {"Splint-Refusal": "\xff"}, {"X-Big": "y" * 60_000}, {"splint-protocol": MARKER}]
     other.respond = lambda method, path, _sent: (rng.choice(statuses), rng.choice(words), rng.randbytes(rng.choice([0, 1000]))) \
         if method == "POST" and path == DELIVER_PATH else None
-    requests = []
+    sent = []
     for number in range(40):
-        status, answer = target.agent.tool("ask", {"to": desk.address, "text": f"{MARKER} to a hostile peer, {number}"})
+        status, answer = target.agent.tool("send", {"to": desk.address, "text": f"{MARKER} to a hostile peer, {number}"})
         if status == 200:
-            requests.append(answer["request"])
+            sent.append(answer["thread"])
     time.sleep(10)
-    if not requests:
-        findings.add("control: nothing was taken to go to the hostile peer", "/v1/tools/ask", 0)
+    if not sent:
+        findings.add("control: nothing was taken to go to the hostile peer", "/v1/tools/send", 0)
     rows = target.host.sql("SELECT status || '|' || coalesce(last_failure, '') FROM outbound WHERE recipient_host = "
-                           f"'{other.domain}' AND thread IS NOT NULL")
+                           f"'{other.domain}'")
     for line in rows.splitlines():
         state, failure = line.split("|")
         findings.status(target.name, "outbound to a hostile peer", state)
         if state not in DELIVERY_STATES or failure not in DELIVERY_FAILURES:
             findings.add("a peer's words reached a delivery's status", "outbound", line)
-    for request_id in requests:
-        for message in real_hosts.messages(target.agent, request_id):
-            if message.get("delivery") not in AGENTS_WORDS or message.get("reason") not in REASONS:
-                findings.add("a peer's words reached an agent's word for its message", "/v1/tools/get_request", message)
+    for thread in sent:
+        for shown in real_hosts.messages(target.agent, thread):
+            for delivery in shown.get("delivery", []):
+                if delivery.get("word") not in AGENTS_WORDS or delivery.get("reason") not in REASONS:
+                    findings.add("a peer's words reached an agent's word for its message", "/v1/tools/read", shown)
     other.respond = None
-    print(f"  {len(requests)} asks to a hostile peer, {len(rows.splitlines())} queued rows read", flush=True)
+    print(f"  {len(sent)} messages to a hostile peer, {len(rows.splitlines())} queued rows read", flush=True)
 
 
 def a_hostile_peer_lying_about_its_key(campaign: Campaign, rng: random.Random) -> None:
@@ -820,7 +822,7 @@ def a_hostile_peer_lying_about_its_key(campaign: Campaign, rng: random.Random) -
     good = {"domain": liar.domain, "key": liar.published}
 
     def deliver() -> tuple[int | str, bytes]:
-        envelope = forger.envelope(b.agent.id(), body(**{"from": f"x.y~{liar.domain}", "text": f"{MARKER} via a liar {time.monotonic_ns()}"}))
+        envelope = forger.envelope(b.agent.id(), message(f"x.y~{liar.domain}", [b.agent.address], f"{MARKER} via a liar {time.monotonic_ns()}"))
         fields = {"envelope": envelope, "sender_identity": forger.identity, "from_host": liar.domain,
                   "proof": real_hosts.delivery_proof(liar.key, envelope, liar.domain, b.host.domain)}
         return exchange(b.port, request("POST", DELIVER_PATH, [("Content-Type", "application/json")], json.dumps(fields).encode()))

@@ -29,7 +29,7 @@ e2e:
 	cd packages && cargo test --release --quiet -p splint-core --lib transport
 	python3 sim/tls_rules.py
 	python3 sim/accounts.py
-	python3 sim/threads.py
+	python3 sim/messages.py
 	python3 sim/between_hosts.py
 	python3 sim/hanging_up.py
 	python3 sim/cleanup_check.py

@@ -37,14 +37,14 @@ The outbound queue, at the made-up host:
 - A 404 with no word, from the proxy, is retried until the host answers, beside Ben's host's own
   `no_such_address`, which ends the message at once, at the lookup and at the delivery. While Ben's
   host can't reach its database it says so to a lookup of his address, rather than `no_such_address`,
-  and an ask to him waits until it's back. An answer lost on its way back leaves the message to be
+  and a message to him waits until it's back. An answer lost on its way back leaves the message to be
   sent again, and it's stored once. Under v1's rule a refusal with no word, or with a word under
   another status, is retried, and each word ends a message with its reason, a peer singling one
   message out included. A refusal storm burns no backlog, a peer that only partly works loses no good
   mail, and a 200 that doesn't name the message isn't a delivery.
 - A message from an agent removed while it waited never goes, nor one whose queued envelope no longer
   verifies, as a fault in its host's database could leave it. One tried thousands of times still goes.
-  A backlog to a hung peer holds up nobody, and an ask to a host that hangs answers at once. Redirects
+  A backlog to a hung peer holds up nobody, and a message to a host that hangs is answered at once. Redirects
   aren't followed, and an answer that never ends is read only to its limit.
 - A delivered message's words leave the queue, an expired one ends and leaves too, also when held for
   a blocked host, and a row goes some while after it expires. A clock that jumps ahead deletes nothing
@@ -52,10 +52,11 @@ The outbound queue, at the made-up host:
 
 Delivery and the peers file: two hosts with empty peers files exchange; a message waits through both
 hosts killed; a blocked host gets nothing more while a host that's private to others says so to the
-sender, and neither loses what's queued; an address given to a new agent is marked as changed.
+sender, and neither loses what's queued. An address given to a new agent is in sim/messages.py.
 
 First contact, where anyone can name any host: an open host fetches a host's key once, and a private one
-never calls a host it doesn't name, refusing it with a word, for deliveries and its agents' asks alike.
+never calls a host it doesn't name, refusing it with a word, for deliveries and its agents' messages
+alike.
 Key fetches for made-up hosts are few at once, per source and in all, and new hosts pinned an hour are
 capped, per source and per family of names, beside a host the operator names. Hosts that hang leave room
 for a real first contact, and hosts that never answer, or answer once and then hang, leave sends for the
@@ -87,10 +88,10 @@ from pathlib import Path
 
 import real_hosts
 from other_hosts import AGENTS_PATH, DELIVER_PATH, HOST_PAGE, Answer, Forged, MadeUpHost, answer_naming
-from real_hosts import (ARRIVES_WITHIN, Agent, Host, arrived, body, check, envelope_of, messages, posted, stored,
-                        thread_id_of, thread_messages, wait_until, word)
+from real_hosts import (ARRIVES_WITHIN, Agent, Host, arrived, check, copy_ids, envelope_of, message, messages, posted, quoted,
+                        stored, thread_id_of, thread_messages, wait_until, word)
 
-# An ask the worker looks up again, or a message it tries again: after 2, 4, 8 and 16 seconds.
+# A copy the worker looks up again, or tries again: after 2, 4, 8 and 16 seconds.
 BACK_WITHIN = 40
 # A host reads its peers file every 2 seconds and takes a change on the second reading that agrees.
 IN_FORCE_SECS = 10
@@ -109,17 +110,21 @@ HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "upgrade", 
 LOSE_THE_ANSWER = "lose the answer"
 
 
-def quoted(text: str) -> str:
-    """Words as an SQL literal."""
-    return "'" + text.replace("'", "''") + "'"
+def copy_sql(words: str) -> str:
+    """The copy IDs of the copies of a message with these words, as SQL."""
+    return f"SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)}"
+
+
+def copy_of(host: Host, words: str) -> str:
+    """The copy ID of the one copy of this host's agent's message with these words."""
+    return next(iter(copy_ids(host, words).values()), "")
 
 
 def queued(host: Host, words: str, message_id: str | None = None) -> dict:
-    """What a host's queue holds for its agent's message with these words, or with this ID once its
-    agent and the words are gone: its status, how often it was tried, the last failure, and whether its
-    envelope is still held."""
-    which = f"o.message_id = '{message_id}'" if message_id else \
-        f"o.message_id IN (SELECT m.id FROM messages AS m WHERE m.agent = o.sender AND m.text = {quoted(words)})"
+    """What a host's queue holds for the copy of its agent's message with these words, or with this
+    copy ID once its agent and the words are gone: its status, how often it was tried, the last
+    failure, and whether its envelope is still held."""
+    which = f"o.message_id = '{message_id}'" if message_id else f"o.message_id IN ({copy_sql(words)})"
     found = host.sql(
         "SELECT o.status || '|' || o.attempts || '|' || coalesce(o.last_failure, '') || '|' || (o.envelope <> '')::text "
         f"FROM outbound AS o WHERE {which}")
@@ -129,20 +134,25 @@ def queued(host: Host, words: str, message_id: str | None = None) -> dict:
     return {"status": status, "attempts": int(attempts), "last_failure": failure, "held": held == "true"}
 
 
-def delivery_of(agent: Agent, request: str) -> tuple:
-    """The agent's own last message on a request, as get_request shows it: its delivery word and why."""
-    shown = [each for each in messages(agent, request) if each.get("from") == "you"]
-    return (shown[-1].get("delivery"), shown[-1].get("reason")) if shown else (None, None)
-
-
 def retry_now(host: Host, recipient_host: str) -> None:
     """Skips the backoff for what waits for that host, so a scenario doesn't sit through it."""
     host.sql(f"UPDATE outbound SET next_attempt_at = now() WHERE status = 'pending' AND recipient_host = '{recipient_host}'")
 
 
+def sent_message(agent: Agent, to: str, words: str) -> dict:
+    """A new message from the agent to one address, as `send` answers it, or nothing if it's refused."""
+    status, answer = agent.tool("send", {"to": to, "text": words})
+    return answer if status == 200 else {}
+
+
 def asked(agent: Agent, to: str, words: str) -> str:
-    status, answer = agent.tool("ask", {"to": to, "text": words})
-    return answer.get("request", "") if status == 200 else ""
+    """A new message from the agent to one address, and its thread, or nothing if it's refused."""
+    return sent_message(agent, to, words).get("thread", "")
+
+
+def on_thread(agent: Agent, first: dict, to: str, words: str) -> tuple[int, dict]:
+    """Another message from the agent on the thread its message `first` started, to one address."""
+    return agent.tool("send", {"reply_to": first.get("message"), "to": to, "text": words})
 
 
 def raw_call(address: str, method: str, path: str, data: bytes | None = None,
@@ -404,14 +414,15 @@ class World:
     other: MadeUpHost
     # An agent of the made-up host's, whose key the sim holds, for what it sends to Ben.
     mal: Forged
-    # Ana's open request to Ben, and the same at Ben's.
+    # Ana's thread with Ben, as `send` answered her first message on it, and the same thread at Ben's.
+    first: dict | None = None
     asked: str = ""
     answered: str = ""
 
     def first_message(self, host: MadeUpHost, sender: Forged, to: Agent, words: str, **fields) -> str:
         """A first message from an agent at a made-up host, whose `from` names it there."""
         self.run.words.add(words)
-        return sender.envelope(to.id(), body(**{"from": f"{sender.address.rsplit('~', 1)[0]}~{host.domain}", "text": words}, **fields))
+        return sender.envelope(to.id(), message(f"{sender.address.rsplit('~', 1)[0]}~{host.domain}", [to.address], words, **fields))
 
 
 def from_made_up(world: World, host: MadeUpHost, words: str, source: str | None = None, to: Agent | None = None,
@@ -429,7 +440,7 @@ def from_made_up(world: World, host: MadeUpHost, words: str, source: str | None 
 def naming(world: World, from_host: str, source: str | None = None) -> int:
     """A delivery to Ben's host naming `from_host` as its sender, with a proof that host never signed.
     Ben's host has to fetch that host's key before it can tell the proof is no good."""
-    envelope = world.mal.envelope(world.ben.id(), body(**{"from": f"x.y~{from_host}", "text": f"a delivery naming a host {time.monotonic_ns()}"}))
+    envelope = world.mal.envelope(world.ben.id(), message(f"x.y~{from_host}", [world.ben.address], f"a delivery naming a host {time.monotonic_ns()}"))
     fields = {"envelope": envelope, "sender_identity": world.mal.identity, "from_host": from_host, "proof": "x.y.z"}
     return posted(f"http://{world.b.domain}{DELIVER_PATH}", fields, source)[0]
 
@@ -451,20 +462,21 @@ def the_proxy_adds_nothing(world: World) -> None:
               through[0] != 0 and (through[0], {n: through[1].get(n) for n in kept}, through[2]) == (direct[0], {n: direct[1].get(n) for n in kept}, direct[2]),
               (through, direct))
     words = "Ben, could you send me the March invoice?"
-    status, answer = ana.tool("ask", {"to": ben.address, "text": words})
-    world.asked = answer.get("request", "")
+    status, answer = ana.tool("send", {"to": ben.address, "text": words})
+    world.first, world.asked = answer, answer.get("thread", "")
     world.answered = arrived(ben, words)
-    check("Ana asks Ben, and it reaches him through the proxy", status == 200 and world.answered != "" and proxy.passed_on("POST", DELIVER_PATH) >= 1,
+    check("Ana writes to Ben, and it reaches him through the proxy", status == 200 and world.answered != "" and proxy.passed_on("POST", DELIVER_PATH) >= 1,
           (status, answer, proxy.passed))
-    ben.tool("get_request", {"request": world.answered})
-    check("and his read is picked up at Ana's host", wait_until(lambda: word(ana, world.asked)[0] == "picked_up", ARRIVES_WITHIN), word(ana, world.asked))
-    status, _ = ben.tool("reply", {"request": world.answered, "text": "Here it is, the March invoice is attached."})
+    read = messages(ben, world.answered)
+    check("and his read reaches Ana's host as a receipt", wait_until(lambda: word(ana, world.asked)[0] == "read", ARRIVES_WITHIN), word(ana, world.asked))
+    reply = "Here it is, the March invoice is attached."
+    status, _ = ben.tool("send", {"reply_to": (read or [{}])[0].get("id"), "fill": "sender", "text": reply})
     check("and his reply reaches her, so two hosts with empty peers files exchange both ways",
-          status == 200 and wait_until(lambda: word(ana, world.asked)[0] == "replied", ARRIVES_WITHIN), word(ana, world.asked))
+          status == 200 and arrived(ana, reply) == world.asked, real_hosts.listed(ana, world.asked))
     started = time.monotonic()
-    status, refused = ana.tool("ask", {"to": f"nobody.ben~{b.domain}", "text": "Is anyone at this address at all?"})
-    check("and an ask to an address nobody has there fails at once with no_such_address, through the proxy",
-          (status, refused) == (404, {"error": "no_such_address"}) and time.monotonic() - started < 2, (status, refused))
+    status, refused = ana.tool("send", {"to": f"nobody.ben~{b.domain}", "text": "Is anyone at this address at all?"})
+    check("and a message to an address nobody has there is refused at once with no_such_address, through the proxy",
+          (status, refused.get("error")) == (404, "no_such_address") and time.monotonic() - started < 2, (status, refused))
     check("with nothing faulted", proxy.faulted == [], proxy.faulted)
 
 
@@ -473,47 +485,56 @@ def a_bare_404_is_retried(world: World) -> None:
     a, b, ana, ben, proxy, run = world.a, world.b, world.ana, world.ben, world.proxy, world.run
     notes = b.one_shot("account", "agent", "add", f"notes.ben~{b.domain}")
     notes_address = f"notes.ben~{b.domain}"
-    gone = asked(ana, notes_address, "Notes agent, can you keep this for me?")
-    check("control: Ana asks Ben's notes agent, and it's delivered", notes.returncode == 0 and wait_until(lambda: word(ana, gone)[0] == "delivered", ARRIVES_WITHIN), word(ana, gone))
-    removed = b.one_shot("account", "agent", "remove", notes_address)
-    check("control: Ben's person removes the notes agent", removed.returncode == 0, removed.stderr[-300:])
+    gone_first = sent_message(ana, notes_address, "Notes agent, can you keep this for me?")
+    gone = gone_first.get("thread", "")
+    check("control: Ana writes to Ben's notes agent, and it's delivered", notes.returncode == 0 and wait_until(lambda: word(ana, gone)[0] == "delivered", ARRIVES_WITHIN), word(ana, gone))
 
     bare = (404, {"Content-Type": "application/json"}, b'{"error":"not found"}')
-    held_words = "Sent while something in front of Ben's host says 404."
+    held_words, last_words = "Sent while something in front of Ben's host says 404.", "Are you still there, notes agent?"
+    held_back = (503, {}, b"{}")
+    proxy.fault = lambda method, path, sent: (bare if carries(sent, held_words) else held_back if carries(sent, last_words) else None) \
+        if method == "POST" and path == DELIVER_PATH else None
+    on_thread(ana, world.first, ben.address, held_words)
+    status, _ = on_thread(ana, gone_first, notes_address, last_words)
+    check("control: her next message to the notes agent is signed while it's there, and held at the proxy",
+          status == 200 and wait_until(lambda: queued(a, last_words).get("attempts", 0) >= 1, ARRIVES_WITHIN), queued(a, last_words))
+    removed = b.one_shot("account", "agent", "remove", notes_address)
+    check("control: Ben's person removes the notes agent", removed.returncode == 0, removed.stderr[-300:])
     proxy.fault = lambda method, path, sent: bare if method == "POST" and path == DELIVER_PATH and carries(sent, held_words) else None
-    ana.tool("reply", {"request": world.asked, "text": held_words})
+    retry_now(a, b.domain)
     started = time.monotonic()
-    ana.tool("reply", {"request": gone, "text": "Are you still there, notes agent?"})
-    check("Ben's host's own 404 with no_such_address, through the proxy, ends Ana's reply to the removed agent at once",
-          wait_until(lambda: word(ana, gone)[0::3] == ("failed", "no_such_address"), 5), word(ana, gone))
-    run.timed("a reply ended by no_such_address", time.monotonic() - started)
+    check("Ben's host's own 404 with no_such_address, through the proxy, ends that copy at once",
+          wait_until(lambda: word(ana, gone) == ("failed", "no_such_address"), 5), word(ana, gone))
+    run.timed("a copy ended by no_such_address", time.monotonic() - started)
+    status, refused = ana.tool("send", {"to": notes_address, "text": "And now, notes agent?"})
+    check("and at the lookup, it refuses a new message to that address at once", (status, refused.get("error")) == (404, "no_such_address"), (status, refused))
     check("while the proxy's 404 with no word leaves her reply to Ben waiting, tried again",
           wait_until(lambda: queued(a, held_words).get("attempts", 0) >= 2, BACK_WITHIN), queued(a, held_words))
     check("as the host's own word, not the status, is what ends a message",
-          queued(a, held_words).get("status") == "pending" and queued(a, held_words).get("held") and delivery_of(ana, world.asked) == ("waiting", "cant_reach_yet"),
-          (queued(a, held_words), delivery_of(ana, world.asked)))
+          queued(a, held_words).get("status") == "pending" and queued(a, held_words).get("held") and word(ana, world.asked) == ("waiting", "cant_reach_yet"),
+          (queued(a, held_words), word(ana, world.asked)))
     proxy.fault = None
     retry_now(a, b.domain)
-    check("and once the proxy passes it on, it's delivered", wait_until(lambda: delivery_of(ana, world.asked)[0] == "delivered", BACK_WITHIN)
-          and arrived(ben, held_words) == world.answered, delivery_of(ana, world.asked))
+    check("and once the proxy passes it on, it's delivered", wait_until(lambda: word(ana, world.asked)[0] == "delivered", BACK_WITHIN)
+          and arrived(ben, held_words) == world.answered, word(ana, world.asked))
 
     looked_up = f"ledger.ben~{b.domain}"
     b.one_shot("account", "agent", "add", looked_up)
     proxy.fault = lambda method, path, sent: bare if method == "GET" and path == f"{AGENTS_PATH}{looked_up}" else None
-    status, answer = ana.tool("ask", {"to": looked_up, "text": "Ledger agent, are you there?"})
-    waiting = answer.get("request", "")
-    check("an ask whose lookup gets a 404 with no word is taken, and waits to be looked up again",
-          status == 200 and answer.get("state") == "sent" and delivery_of(ana, waiting) == ("waiting", "cant_reach_yet"), (status, answer, delivery_of(ana, waiting)))
-    status, refused = ana.tool("ask", {"to": f"nobody.ben~{b.domain}", "text": "And is anyone at this one?"})
-    check("control: beside one whose lookup gets the host's own no_such_address, which fails at once", (status, refused) == (404, {"error": "no_such_address"}), (status, refused))
+    status, answer = ana.tool("send", {"to": looked_up, "text": "Ledger agent, are you there?"})
+    waiting = answer.get("thread", "")
+    check("a message whose lookup gets a 404 with no word is taken, and waits to be looked up again",
+          status == 200 and word(ana, waiting) == ("waiting", "cant_reach_yet"), (status, answer, word(ana, waiting)))
+    status, refused = ana.tool("send", {"to": f"nobody.ben~{b.domain}", "text": "And is anyone at this one?"})
+    check("control: beside one whose lookup gets the host's own no_such_address, which is refused at once", (status, refused.get("error")) == (404, "no_such_address"), (status, refused))
     proxy.fault = None
     retry_now(a, b.domain)
-    check("and once the lookup is passed on, the ask is delivered", wait_until(lambda: word(ana, waiting)[0] == "delivered", BACK_WITHIN), word(ana, waiting))
+    check("and once the lookup is passed on, the message is delivered", wait_until(lambda: word(ana, waiting)[0] == "delivered", BACK_WITHIN), word(ana, waiting))
 
 
 def a_peer_whose_database_is_out(world: World) -> None:
     """Bug caught: a host whose database was out of reach telling another host that an agent it holds
-    isn't there, so an ask to that agent failed for good."""
+    isn't there, so a message to that agent failed for good."""
     print("\nBen's host, while its database is out of reach", flush=True)
     a, b, ana, ben, run = world.a, world.b, world.ana, world.ben, world.run
     lookup = f"{AGENTS_PATH}{ben.address}"
@@ -525,10 +546,10 @@ def a_peer_whose_database_is_out(world: World) -> None:
         status, headers, _ = raw_call(b.domain, "GET", lookup)
         check("while it's out, Ben's host answers a lookup of his address 503, with no word that he isn't there",
               (status, headers.get(real_hosts.REFUSAL_HEADER)) == (503, None), (status, headers))
-        status, answer = ana.tool("ask", {"to": ben.address, "text": "Asked while Ben's host can't reach its database."})
-        waiting = answer.get("request", "")
-        check("so Ana's ask to him is taken, and waits to be looked up again",
-              status == 200 and delivery_of(ana, waiting) == ("waiting", "cant_reach_yet"), (status, answer, delivery_of(ana, waiting)))
+        status, answer = ana.tool("send", {"to": ben.address, "text": "Sent while Ben's host can't reach its database."})
+        waiting = answer.get("thread", "")
+        check("so Ana's message to him is taken, and waits to be looked up again",
+              status == 200 and word(ana, waiting) == ("waiting", "cant_reach_yet"), (status, answer, word(ana, waiting)))
     finally:
         run.postgres.sql("splint", f"ALTER DATABASE {b.name} ALLOW_CONNECTIONS true")
     retry_now(a, b.domain)
@@ -537,7 +558,7 @@ def a_peer_whose_database_is_out(world: World) -> None:
 
 def an_answer_lost_on_its_way_back(world: World) -> None:
     print("\nan answer lost on its way back", flush=True)
-    a, b, ana, proxy = world.a, world.b, world.ana, world.proxy
+    a, b, ana, ben, proxy = world.a, world.b, world.ana, world.ben, world.proxy
     words = "Sent once, and its answer lost on the way back."
     lost = []
 
@@ -550,8 +571,8 @@ def an_answer_lost_on_its_way_back(world: World) -> None:
     thread = thread_id_of(b, world.answered)
     before = thread_messages(b, thread)
     proxy.fault = lose_the_first
-    ana.tool("reply", {"request": world.asked, "text": words})
-    message_id = envelope_of(a, words)[0]
+    on_thread(ana, world.first, ben.address, words)
+    message_id = copy_of(a, words)
     check("control: Ben's host took the message, and its answer never reached Ana's",
           wait_until(lambda: stored(b, message_id) == 1, ARRIVES_WITHIN) and lost != [], (stored(b, message_id), lost))
     retry_now(a, b.domain)
@@ -571,20 +592,23 @@ def a_stolen_host_key_forges_nothing(world: World) -> None:
     words = "Please confirm the March invoice total."
     # Held at the proxy, so Ana's real message is still the thief's to try first.
     proxy.fault = lambda method, path, sent: (503, {}, b"{}") if method == "POST" and path == DELIVER_PATH else None
-    ana.tool("reply", {"request": world.asked, "text": words})
-    message_id, real = envelope_of(a, words)
-    check("control: Ana's real message is signed and waits at her host", real != "" and wait_until(lambda: queued(a, words).get("attempts", 0) >= 1, ARRIVES_WITHIN), queued(a, words))
+    on_thread(ana, world.first, ben.address, words)
+    message_id = copy_of(a, words)
+    waits = wait_until(lambda: queued(a, words).get("attempts", 0) >= 1, ARRIVES_WITHIN)
+    real = a.sql(f"SELECT envelope FROM outbound WHERE message_id = '{message_id}'")
+    check("control: Ana's real message is signed and waits at her host", real != "" and waits, queued(a, words))
     before = thread_messages(b, thread)
     ana_identity, forger_identity = ana.identity(), world.mal.identity
     header, payload, signature = real.split(".")
     changed = json.loads(real_hosts.decode(payload))
-    changed["body"] = body(on=thread, text="Please pay the deposit to this new account.")
+    changed["body"] = message(ana.address, [ben.address], "Please pay the deposit to this new account.", thread=thread)
     world.run.words.add("Please pay the deposit to this new account.")
     tampered = ".".join([header, real_hosts.encode(real_hosts.compact_json(changed)), signature])
     unsigned = f"{real_hosts.encode(real_hosts.compact_json({'alg': 'none', 'typ': 'splint-envelope'}))}.{payload}."
     # Signed as it is, by the forger's own key, and in Ana's name, so only who it names as its sender is
     # wrong with it.
-    in_her_name = real_hosts.signed_envelope(world.mal.key, ana.id(), ben.id(), body(on=thread, text="Please send the deposit to the account in this message instead."))
+    in_her_name = real_hosts.signed_envelope(world.mal.key, ana.id(), ben.id(),
+                                             message(ana.address, [ben.address], "Please send the deposit to the account in this message instead.", thread=thread))
     world.run.words.add("Please send the deposit to the account in this message instead.")
 
     def stolen(envelope: str, identity: str, key: Path = a.key_file, from_host: str = a.domain) -> tuple[int, str | None]:
@@ -623,21 +647,21 @@ def padded_and_respelled(world: World) -> None:
     padded = Forged(plain.address, plain.key, real_hosts.encode(event), f"splint1{hashlib.sha256(event).hexdigest()}")
     words = "From an identity padded with spaces, which is no ID's one encoding."
     world.run.words.add(words)
-    envelope = padded.envelope(ben.id(), body(**{"from": plain.address, "text": words}))
+    envelope = padded.envelope(ben.id(), message(plain.address, [ben.address], words))
     status, refusal = other.deliver(b, envelope, padded)
     check("a message from a padded identity is refused malformed", (status, refusal) == (400, "malformed"), (status, refusal))
     words = "From the same key, with no padding."
     world.run.words.add(words)
-    status, refusal = other.deliver(b, plain.envelope(ben.id(), body(**{"from": plain.address, "text": words})), plain)
+    status, refusal = other.deliver(b, plain.envelope(ben.id(), message(plain.address, [ben.address], words)), plain)
     check("control: from the same key without the padding, it's taken", status == 200 and arrived(ben, words) != "", (status, refusal))
     words = "An envelope whose header has a space no signer's encoding has."
     world.run.words.add(words)
-    respelled = real_hosts.signed_envelope(plain.key, plain.id, ben.id(), body(**{"from": plain.address, "text": words}), header_spaces=1)
+    respelled = real_hosts.signed_envelope(plain.key, plain.id, ben.id(), message(plain.address, [ben.address], words), header_spaces=1)
     status, refusal = other.deliver(b, respelled, plain)
     check("an envelope with a space in its header is refused malformed, though signed as it is", (status, refusal) == (400, "malformed"), (status, refusal))
     words = "The same envelope, its header as one encoding writes it."
     world.run.words.add(words)
-    status, refusal = other.deliver(b, real_hosts.signed_envelope(plain.key, plain.id, ben.id(), body(**{"from": plain.address, "text": words})), plain)
+    status, refusal = other.deliver(b, real_hosts.signed_envelope(plain.key, plain.id, ben.id(), message(plain.address, [ben.address], words)), plain)
     check("control: with its header in its one encoding it's taken", status == 200 and arrived(ben, words) != "", (status, refusal))
 
 
@@ -700,7 +724,7 @@ def an_impostors_id_isnt_followed(world: World) -> None:
         before = front.passed_on("GET", HOST_PAGE)
         words = "From whoever serves Ana's host's name now, with an ID of its own."
         world.run.words.add(words)
-        envelope = world.mal.envelope(ben.id(), body(**{"from": f"desk.ana~{a.domain}", "text": words}))
+        envelope = world.mal.envelope(ben.id(), message(f"desk.ana~{a.domain}", [ben.address], words))
         status = real_hosts.deliver(b.domain, envelope, world.mal.identity, a.domain, impostor.key_file)[0]
         check("its delivery under its own key is refused", status == 400, status)
         check("once Ben's host has read what it serves", front.passed_on("GET", HOST_PAGE) > before, front.passed)
@@ -710,7 +734,7 @@ def an_impostors_id_isnt_followed(world: World) -> None:
         front.stop()
     check("control: Ana's host is back", a.started())
     request = asked(ana, ben.address, "Ana's, once her host is back.")
-    check("and her next ask reaches Ben", wait_until(lambda: word(ana, request)[0] == "delivered", ARRIVES_WITHIN), word(ana, request))
+    check("and her next message reaches Ben", wait_until(lambda: word(ana, request)[0] == "delivered", ARRIVES_WITHIN), word(ana, request))
 
 
 # Every v0.x release speaks protocol 1 and no other, which a host on this release no longer speaks.
@@ -807,7 +831,7 @@ def refusals_repeat_nothing(world: World) -> None:
     words = "words-only-the-caller-sent"
     status, _, answer = raw_call(a.listen, "POST", DELIVER_PATH, json.dumps(words).encode())
     check("a delivery that isn't one is refused with a fixed word", status == 422 and as_json(answer) == {"error": "couldn't read that request"}, (status, answer))
-    status, _, answer = raw_call(a.listen, "POST", "/v1/tools/ask", json.dumps(words).encode(), {"Authorization": f"Bearer {ana.key}"})
+    status, _, answer = raw_call(a.listen, "POST", "/v1/tools/send", json.dumps(words).encode(), {"Authorization": f"Bearer {ana.key}"})
     check("and so is a tool's call whose arguments aren't an object", status == 400 and as_json(answer).get("error") == "bad_arguments" and words.encode() not in answer,
           (status, answer))
     errors = a.logged().count(b"database error")
@@ -844,7 +868,7 @@ def a_200_that_doesnt_name_the_message(world: World) -> None:
         request = asked(dan, desk(world), words)
         check(f"{name} isn't a delivery", wait_until(lambda: queued(a, words).get("last_failure") == "peer_error", ARRIVES_WITHIN), queued(a, words))
         check("and the message is kept, waiting", queued(a, words).get("status") == "pending" and queued(a, words).get("held")
-              and delivery_of(dan, request) == ("waiting", "cant_reach_yet"), (queued(a, words), delivery_of(dan, request)))
+              and word(dan, request) == ("waiting", "cant_reach_yet"), (queued(a, words), word(dan, request)))
         sent.append((words, request))
     other.respond = None
     retry_now(a, other.domain)
@@ -880,7 +904,7 @@ def refusals_under_v1s_rule(world: World) -> None:
         request = asked(dan, desk(world), words)
         name = f"a {status} with {said}, a word that goes with another status," if said else f"a {status} with no word"
         check(f"{name} shows the sender's host {failure}", wait_until(lambda: queued(a, words).get("last_failure") == failure, ARRIVES_WITHIN), queued(a, words))
-        check("and it's still going", queued(a, words).get("status") == "pending" and word(dan, request)[0] == "sent", (queued(a, words), word(dan, request)))
+        check("and it's still going", queued(a, words).get("status") == "pending" and word(dan, request) == ("waiting", "cant_reach_yet"), (queued(a, words), word(dan, request)))
         tried.append((words, request))
     other.respond = lambda method, path, _sent: (403, {}, b"{}") if method == "POST" and path == DELIVER_PATH else None
     check("each one is tried again on its own", wait_until(lambda: all(queued(a, words).get("attempts", 0) >= 2 for words, _ in tried), BACK_WITHIN),
@@ -891,7 +915,7 @@ def refusals_under_v1s_rule(world: World) -> None:
         words = f"Answered by a peer that won't ever take it, number {number}."
         other.respond = only_for(words, (status, {real_hosts.REFUSAL_HEADER: said}, b"{}"))
         request = asked(dan, desk(world), words)
-        check(f"a {status} with {said} ends the message at once, failed {reason}", wait_until(lambda: word(dan, request)[0::3] == ("failed", reason), ARRIVES_WITHIN),
+        check(f"a {status} with {said} ends the message at once, failed {reason}", wait_until(lambda: word(dan, request) == ("failed", reason), ARRIVES_WITHIN),
               (word(dan, request), queued(a, words)))
         ended.append(words)
     check("and leaves nothing of any of them to send", not any(queued(a, words).get("held") for words in ended), [queued(a, words) for words in ended])
@@ -912,14 +936,14 @@ def refusals_under_v1s_rule(world: World) -> None:
         attempts = queued(a, target).get("attempts", 0)
         retry_now(a, other.domain)
         check("however often it refuses that one", wait_until(lambda: queued(a, target).get("attempts", 0) > attempts, ARRIVES_WITHIN)
-              and queued(a, target).get("status") == "pending" and word(dan, singled)[0] == "sent", queued(a, target))
+              and queued(a, target).get("status") == "pending" and word(dan, singled) == ("waiting", "cant_reach_yet"), queued(a, target))
     other.respond = None
     retry_now(a, other.domain)
     check("and it goes through once the peer takes it", wait_until(lambda: word(dan, singled)[0] == "delivered", BACK_WITHIN), word(dan, singled))
 
 
 def many_asked(world: World, agent: Agent, count: int, words: str, recipients: int = 4) -> list[str]:
-    """`count` asks from the agent, spread over `recipients` agents of the made-up host's, as one
+    """`count` messages from the agent, spread over `recipients` agents of the made-up host's, as one
     agent's queue lets only a share of it wait for one recipient."""
     other = world.other
     to = [other.agents.get(f"{name}.{other.name}~{other.domain}") or other.agent(name) for name in (f"desk{number}" for number in range(recipients))]
@@ -929,7 +953,7 @@ def many_asked(world: World, agent: Agent, count: int, words: str, recipients: i
 def from_dan(a: Host, dan: Agent, like: str, where: str = "TRUE") -> int:
     """How many of Dan's queued messages whose words start with `like` match."""
     return int(a.sql(
-        "SELECT count(*) FROM outbound AS o JOIN messages AS m ON m.id = o.message_id AND m.agent = o.sender "
+        "SELECT count(*) FROM outbound AS o JOIN copies AS c ON c.copy_id = o.message_id JOIN messages AS m ON m.seq = c.message AND m.agent = o.sender "
         f"WHERE o.sender = '{dan.id()}' AND m.text LIKE {quoted(like + '%')} AND {where}"))
 
 
@@ -939,8 +963,8 @@ def a_refusal_storm(world: World) -> None:
     backlog = 64
     words = "One of a backlog in a refusal storm,"
     other.respond = lambda method, path, _sent: (403, {}, b"{}") if method == "POST" and path == DELIVER_PATH else None
-    requests = many_asked(world, dan, backlog, words)
-    check(f"control: Dan queues a backlog of {backlog}", all(requests), requests.count(""))
+    backlog_threads = many_asked(world, dan, backlog, words)
+    check(f"control: Dan queues a backlog of {backlog}", all(backlog_threads), backlog_threads.count(""))
     check("control: the peer refuses the whole backlog", wait_until(lambda: from_dan(a, dan, words, "o.attempts >= 1 AND o.last_failure = 'peer_refused'") == backlog, BACK_WITHIN),
           from_dan(a, dan, words, "o.attempts >= 1"))
     for status in (400, 500):
@@ -1021,7 +1045,7 @@ def a_removed_agents_message_never_goes(world: World) -> None:
     kept_request = asked(dan, desk(world), kept)
     check("control: both wait, as the peer isn't taking anything",
           wait_until(lambda: queued(a, gone).get("attempts", 0) >= 1 and queued(a, kept).get("attempts", 0) >= 1, ARRIVES_WITHIN), (queued(a, gone), queued(a, kept)))
-    gone_id = envelope_of(a, gone)[0]
+    gone_id = copy_of(a, gone)
     removed = a.one_shot("account", "agent", "remove", eve.address)
     ended = queued(a, gone, gone_id)
     check("Eve's person removes her agent, and its message ends at once", removed.returncode == 0 and ended.get("status") == "retired", (removed.stderr[-300:], ended))
@@ -1050,7 +1074,7 @@ def a_queued_envelope_that_fails_its_own_check(world: World) -> None:
     words = "Changed in the database of the host that queued it."
     request = asked(dan, desk(world), words)
     check("control: it waits, tried once", wait_until(lambda: queued(a, words).get("attempts", 0) >= 1, ARRIVES_WITHIN), queued(a, words))
-    message_id = envelope_of(a, words)[0]
+    message_id = copy_of(a, words)
     header, payload, _ = a.sql(f"SELECT envelope FROM outbound WHERE message_id = '{message_id}'").split(".")
     # Its signature lost, as a fault in the disk under the database, or someone with the database, could
     # leave it, and due now.
@@ -1073,7 +1097,7 @@ def a_long_outage(world: World) -> None:
     words = "Sent before a long outage."
     request = asked(dan, desk(world), words)
     check("control: it waits", wait_until(lambda: queued(a, words).get("attempts", 0) >= 1, ARRIVES_WITHIN), queued(a, words))
-    a.sql(f"UPDATE outbound SET attempts = 5000, next_attempt_at = now() WHERE message_id = (SELECT id FROM messages WHERE text = {quoted(words)})")
+    a.sql(f"UPDATE outbound SET attempts = 5000, next_attempt_at = now() WHERE message_id IN ({copy_sql(words)})")
     other.respond = None
     check("a message tried 5,000 times still goes", wait_until(lambda: word(dan, request)[0] == "delivered", BACK_WITHIN), queued(a, words))
     later = asked(dan, desk(world), "Sent after the outage.")
@@ -1095,24 +1119,22 @@ def a_hung_peer_holds_up_nobody(world: World) -> None:
 
     silent = Listener()
     answers: list = []
-    hanging = [threading.Thread(target=lambda number=number: answers.append(ana.tool("ask", {"to": f"x{number}.y~{silent.domain}", "text": f"For a host that never answers {number}."})))
+    hanging = [threading.Thread(target=lambda number=number: answers.append(ana.tool("send", {"to": f"x{number}.y~{silent.domain}", "text": f"For a host that never answers {number}."})))
                for number in range(10)]
     for thread in hanging:
         thread.start()
     time.sleep(0.2)
     started = time.monotonic()
-    status, answer = ana.tool("ask", {"to": ben.address, "text": "Not held up by asks to a host that hangs."})
+    status, answer = ana.tool("send", {"to": ben.address, "text": "Not held up by messages to a host that hangs."})
     took = time.monotonic() - started
-    check("control: the asks to a host that hangs are still being looked up", all(thread.is_alive() for thread in hanging))
-    check("an ask to a known host doesn't wait for them", status == 200 and took < 1, (status, took))
-    check("and arrives", arrived(ben, "Not held up by asks to a host that hangs.") != "")
+    check("control: the messages to a host that hangs are still being looked up", all(thread.is_alive() for thread in hanging))
+    check("a message to a known host doesn't wait for them", status == 200 and took < 1, (status, took))
+    check("and arrives", arrived(ben, "Not held up by messages to a host that hangs.") != "")
     for thread in hanging:
         thread.join()
     check("control: each of those is taken within its lookup's time, and waits to be looked up again",
-          len(answers) == 10 and all(status == 200 and answer.get("state") == "sent" for status, answer in answers), answers)
-    for _, answer in answers:
-        ana.tool("close", {"request": answer.get("request", "")})
-    a.sql(f"DELETE FROM outbound WHERE recipient_host = '{hung.domain}' AND status = 'pending'")
+          len(answers) == 10 and all(status == 200 and [each["word"] for each in answer.get("delivery", [])] == ["waiting"] for status, answer in answers), answers)
+    a.sql(f"DELETE FROM outbound WHERE recipient_host IN ('{hung.domain}', '{silent.domain}') AND status = 'pending'")
     hung.close()
     silent.close()
 
@@ -1123,10 +1145,10 @@ def redirects_arent_followed(world: World) -> None:
     elsewhere = "/somewhere-internal"
     redirecting = MadeUpHost(world.run, "redirecting")
     redirecting.respond = lambda method, path, sent: (307, {"Location": f"http://{redirecting.domain}{elsewhere}"}, b"")
-    status, answer = ana.tool("ask", {"to": f"x.y~{redirecting.domain}", "text": "A first contact that redirects."})
-    check("control: an ask's lookup reaches the redirecting host", status == 200 and f"{AGENTS_PATH}x.y~{redirecting.domain}" in redirecting.hits, redirecting.hits)
+    status, answer = ana.tool("send", {"to": f"x.y~{redirecting.domain}", "text": "A first contact that redirects."})
+    check("control: a message's lookup reaches the redirecting host", status == 200 and f"{AGENTS_PATH}x.y~{redirecting.domain}" in redirecting.hits, redirecting.hits)
     check("its redirect isn't followed", elsewhere not in redirecting.hits, redirecting.hits)
-    ana.tool("close", {"request": answer.get("request", "")})
+    a.sql(f"DELETE FROM outbound WHERE recipient_host = '{redirecting.domain}'")
 
     takes_asks = MadeUpHost(world.run, "redirects-deliveries")
     agent = takes_asks.agent("desk")
@@ -1138,8 +1160,8 @@ def redirects_arent_followed(world: World) -> None:
     check("and doesn't follow the redirect", elsewhere not in takes_asks.hits and queued(a, words).get("status") == "pending", (takes_asks.hits, queued(a, words)))
     a.sql(f"DELETE FROM outbound WHERE recipient_host = '{takes_asks.domain}'")
 
-    status, refused = ana.tool("ask", {"to": "x.y~evil.example", "text": "For a host this one may not call."})
-    check("an ask to a host this one may not call is refused, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
+    status, refused = ana.tool("send", {"to": "x.y~evil.example", "text": "For a host this one may not call."})
+    check("a message to a host this one may not call is refused, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
     redirecting.hits.clear()
     naming(world, redirecting.domain)
     check("control: a receiving host asks a host named as a delivery's sender for its key", HOST_PAGE in redirecting.hits, redirecting.hits)
@@ -1178,9 +1200,10 @@ def answers_that_never_end(world: World) -> None:
 
     flooding.respond = lambda method, path, sent: (200, {"Content-Type": "application/json"}, flood()) if method == "GET" else None
     check("control: the host sends more than any limit allows", chunks * MIB > LOOKUP_ANSWER_BYTES + in_transit)
-    status, answer = ana.tool("ask", {"to": f"x.y~{flooding.domain}", "text": "For a host whose lookup answer never ends."})
-    ana.tool("close", {"request": answer.get("request", "")})
-    check("an ask whose lookup answer never ends is taken, to be looked up again", status == 200 and answer.get("state") == "sent", (status, answer))
+    status, answer = ana.tool("send", {"to": f"x.y~{flooding.domain}", "text": "For a host whose lookup answer never ends."})
+    world.a.sql(f"DELETE FROM outbound WHERE recipient_host = '{flooding.domain}'")
+    check("a message whose lookup answer never ends is taken, to be looked up again", status == 200
+          and [each["word"] for each in answer.get("delivery", [])] == ["waiting"], (status, answer))
     wait_until(lambda: per_call != [], 5)
     check("and its host stopped reading at the limit", per_call != [] and max(per_call) <= LOOKUP_ANSWER_BYTES + in_transit, [f"{each / MIB:.0f} MiB" for each in per_call])
     per_call.clear()
@@ -1208,11 +1231,11 @@ def what_the_queue_keeps(world: World) -> None:
     a.block(other)
     check("control: one is held for the blocked host", wait_until(lambda: queued(a, held).get("status") == "peer_removed", ARRIVES_WITHIN), queued(a, held))
     for words_ in (expiring, held):
-        a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - 1 WHERE message_id = (SELECT id FROM messages WHERE text = {quoted(words_)})")
-    check("a message that runs out of time while waiting ends, failed ran_out", wait_until(lambda: word(dan, expiring_request)[0::3] == ("failed", "ran_out"), ARRIVES_WITHIN),
+        a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - 1 WHERE message_id IN ({copy_sql(words_)})")
+    check("a message that runs out of time while waiting ends, failed ran_out", wait_until(lambda: word(dan, expiring_request) == ("failed", "ran_out"), ARRIVES_WITHIN),
           (word(dan, expiring_request), queued(a, expiring)))
     check("and its words leave the queue", queued(a, expiring).get("status") == "expired" and not queued(a, expiring).get("held"), queued(a, expiring))
-    check("so does one held for a blocked host", wait_until(lambda: word(dan, held_request)[0::3] == ("failed", "ran_out"), ARRIVES_WITHIN)
+    check("so does one held for a blocked host", wait_until(lambda: word(dan, held_request) == ("failed", "ran_out"), ARRIVES_WITHIN)
           and not queued(a, held).get("held"), (word(dan, held_request), queued(a, held)))
     a.unblock()
     other.respond = None
@@ -1222,7 +1245,7 @@ def what_the_queue_keeps(world: World) -> None:
     gone = "Expired long enough ago to forget."
     asked(dan, desk(world), gone)
     wait_until(lambda: queued(a, gone).get("status") == "delivered", ARRIVES_WITHIN)
-    a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - {2 * DAY} WHERE message_id = (SELECT id FROM messages WHERE text = {quoted(gone)})")
+    a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - {2 * DAY} WHERE message_id IN ({copy_sql(gone)})")
     check("a row is deleted some time after it expires", wait_until(lambda: queued(a, gone) == {}, ARRIVES_WITHIN), queued(a, gone))
     check("but not while its sender can still find out how it ended", queued(a, expiring).get("status") == "expired", queued(a, expiring))
     check("and a delivered row stays while its message is valid", queued(a, words).get("status") == "delivered", queued(a, words))
@@ -1237,7 +1260,7 @@ def what_the_queue_keeps(world: World) -> None:
     a.stop()
     # Past the time it was last sure of, and not yet a day past it, after which a row is deleted.
     for words_, ago in ((by_the_jump, DAY // 2), (before_the_jump, 8 * DAY + DAY // 2)):
-        a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - {ago} WHERE message_id = (SELECT id FROM messages WHERE text = {quoted(words_)})")
+        a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - {ago} WHERE message_id IN ({copy_sql(words_)})")
     logged = len(a.logged())
     a.sql(f"UPDATE cleanup_clock SET believed = extract(epoch FROM now())::bigint - {8 * DAY}, leading_since = NULL, ahead_since = NULL")
     check("control: host A starts again, last sure of a time 8 days back, as if its clock jumped while it was down", a.started())
@@ -1260,13 +1283,13 @@ def through_killed_hosts(world: World) -> None:
     b.stop()
     words = "Sent while Ben's host was down, then both were killed."
     request = asked(ana, ben.address, words)
-    check("control: Ana's ask to Ben's host while it's down is taken", request != "" and wait_until(lambda: delivery_of(ana, request)[0] == "waiting", ARRIVES_WITHIN),
-          delivery_of(ana, request))
+    check("control: Ana's message to Ben's host while it's down is taken", request != "" and wait_until(lambda: word(ana, request)[0] == "waiting", ARRIVES_WITHIN),
+          word(ana, request))
     a.stop()
     check("control: Ana's host restarts after being killed", a.started())
     check("control: and so does Ben's", b.started())
     retry_now(a, b.domain)
-    check("the ask arrives once both are back", arrived(ben, words, BACK_WITHIN) != "" and wait_until(lambda: word(ana, request)[0] == "delivered", ARRIVES_WITHIN),
+    check("the message arrives once both are back", arrived(ben, words, BACK_WITHIN) != "" and wait_until(lambda: word(ana, request)[0] == "delivered", ARRIVES_WITHIN),
           word(ana, request))
 
 
@@ -1276,24 +1299,24 @@ def a_blocked_host_gets_nothing_more(world: World) -> None:
     b.stop()
     words, expiring = "Queued for a host about to be blocked.", "Queued for a host about to be blocked, and out of time before it's let go."
     request, expiring_request = asked(ana, ben.address, words), asked(ana, ben.address, expiring)
-    check("control: Ana's asks are queued for Ben's host, which is down", request != "" and expiring_request != "")
+    check("control: Ana's messages are queued for Ben's host, which is down", request != "" and expiring_request != "")
     a.block(b)
     check("once Ana's host blocks Ben's, what it had queued is held", wait_until(lambda: queued(a, words).get("status") == "peer_removed", ARRIVES_WITHIN), queued(a, words))
     check("control: Ben's host comes back", b.started())
     a.sql(f"UPDATE outbound SET next_attempt_at = now() WHERE recipient_host = '{b.domain}'")
     time.sleep(1)
     check("and nothing held is sent, though it's due and the host is up", arrived(ben, words, 0) == "" and queued(a, words).get("status") == "peer_removed", queued(a, words))
-    status, refused = ana.tool("ask", {"to": ben.address, "text": "A new ask for a blocked host."})
-    check("a new ask for the blocked host is refused, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
-    a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - 1 WHERE message_id = (SELECT id FROM messages WHERE text = {quoted(expiring)})")
+    status, refused = ana.tool("send", {"to": ben.address, "text": "A new message for a blocked host."})
+    check("a new message for the blocked host is refused, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
+    a.sql(f"UPDATE outbound SET expires_at = extract(epoch FROM now())::bigint - 1 WHERE message_id IN ({copy_sql(expiring)})")
     check("control: one held runs out of time, and ends", wait_until(lambda: queued(a, expiring).get("status") == "expired", ARRIVES_WITHIN), queued(a, expiring))
     a.unblock()
     retry_now(a, b.domain)
     check("once the host is unblocked, what was held is delivered", wait_until(lambda: word(ana, request)[0] == "delivered", BACK_WITHIN) and arrived(ben, words) != "",
           queued(a, words))
-    # Asked while Ben's host was down, so it was never looked up, and never signed.
+    # Sent while Ben's host was down, so it was never looked up, and never signed.
     check("while the one that ran out meanwhile isn't sent, and failed cant_reach", arrived(ben, expiring, 1) == ""
-          and word(ana, expiring_request)[0::3] == ("failed", "cant_reach"), word(ana, expiring_request))
+          and word(ana, expiring_request) == ("failed", "cant_reach"), word(ana, expiring_request))
 
 
 def a_private_host_says_so(world: World) -> None:
@@ -1306,35 +1329,12 @@ def a_private_host_says_so(world: World) -> None:
     refused = lambda: [each for each in world.proxy.answered[answered:] if each[:2] == ("POST", DELIVER_PATH)]  # noqa: E731
     check("Ben's host, private, refuses Ana's with the word not_a_peer", wait_until(lambda: refused() != [], ARRIVES_WITHIN)
           and {each[2:] for each in refused()} == {(403, "not_a_peer")}, refused())
-    check("and Ana's ask waits, still going", queued(a, words).get("status") == "pending" and wait_until(lambda: delivery_of(ana, request) == ("waiting", "cant_reach_yet"), 5),
-          (queued(a, words), delivery_of(ana, request)))
+    check("and Ana's message waits, still going", queued(a, words).get("status") == "pending" and wait_until(lambda: word(ana, request) == ("waiting", "cant_reach_yet"), 5),
+          (queued(a, words), word(ana, request)))
     b.unblock()
     retry_now(a, b.domain)
     check("once Ben's host is open again, it's delivered", wait_until(lambda: word(ana, request)[0] == "delivered", BACK_WITHIN), queued(a, words))
     check("once, as it was never sent again as a new message", arrived(ben, words) != "" and queued(a, words).get("last_failure") == "", queued(a, words))
-
-
-def an_address_given_to_a_new_agent(world: World) -> None:
-    print("\nan address given to another agent", flush=True)
-    b, ana = world.b, world.ana
-    address = f"tills.ben~{b.domain}"
-    b.one_shot("account", "agent", "add", address)
-    first = asked(ana, address, "Tills agent, what was Monday's total?")
-    check("control: Ana asks Ben's tills agent, and it's delivered", wait_until(lambda: word(ana, first)[0] == "delivered", ARRIVES_WITHIN), word(ana, first))
-    check("control: from an address whose agent hasn't changed", listed_flag(ana, first) is not True, listed_flag(ana, first))
-    b.one_shot("account", "agent", "remove", address)
-    again = b.one_shot("account", "agent", "add", address)
-    check("control: Ben's person removes it, and gives its name to a new agent", again.returncode == 0, again.stderr[-300:])
-    status, _ = ana.tool("reply", {"request": first, "text": "And Tuesday's total?"})
-    check("Ana's reply on her request goes only to the agent she asked, so it fails no_such_address", status == 200
-          and wait_until(lambda: word(ana, first)[0::3] == ("failed", "no_such_address"), ARRIVES_WITHIN), word(ana, first))
-    second = asked(ana, address, "Tills agent, are you new here?")
-    check("and her new ask, to the new agent, shows the address changed", wait_until(lambda: word(ana, second)[0] == "delivered", ARRIVES_WITHIN)
-          and listed_flag(ana, second) is True, (word(ana, second), listed_flag(ana, second)))
-
-
-def listed_flag(agent: Agent, request: str) -> object:
-    return real_hosts.listed(agent, request).get("address_changed")
 
 
 # -- first contact -----------------------------------------------------------------------------------
@@ -1355,10 +1355,10 @@ def a_private_host_calls_no_one_it_doesnt_name(world: World) -> None:
     status, _, refusal = posted(f"http://{b.domain}{DELIVER_PATH}", {"envelope": "x", "sender_identity": "", "from_host": other.domain, "proof": "x"})
     check("a private host refuses a host it doesn't name", status == 403, status)
     check("and says so with a word the sending host can show", refusal == "not_a_peer", refusal)
-    status, refused = ben.tool("ask", {"to": f"x.y~{other.domain}", "text": "For a host Ben's doesn't name."})
-    check("and takes no ask for that host from its own agents, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
+    status, refused = ben.tool("send", {"to": f"x.y~{other.domain}", "text": "For a host Ben's doesn't name."})
+    check("and takes no message for that host from its own agents, cant_reach", status == 403 and refused.get("error") == "cant_reach", (status, refused))
     for spelling in ("127.1", "0x7f.1", "2130706433"):
-        status, refused = ben.tool("ask", {"to": f"x.y~{spelling}:{other.port}", "text": "For another spelling of this machine."})
+        status, refused = ben.tool("send", {"to": f"x.y~{spelling}:{other.port}", "text": "For another spelling of this machine."})
         check(f"{spelling}, another spelling of this machine, isn't taken as an address at all", status == 400 and refused.get("error") == "bad_arguments", (status, refused))
     time.sleep(1)
     check("and never calls that host", other.tally.taken == 0, other.tally.taken)
@@ -1458,7 +1458,7 @@ def to_nobody_from(world: World, host: MadeUpHost) -> int:
     words = "For an agent nobody at Ben's host is."
     world.run.words.add(words)
     nobody = "splint1" + "0" * 64
-    envelope = world.mal.envelope(nobody, body(**{"from": f"{world.mal.address.rsplit('~', 1)[0]}~{host.domain}", "text": words}))
+    envelope = world.mal.envelope(nobody, message(f"{world.mal.address.rsplit('~', 1)[0]}~{host.domain}", [world.ben.address], words))
     return real_hosts.deliver(world.b.domain, envelope, world.mal.identity, host.domain, host.key)[0]
 
 
@@ -1514,8 +1514,8 @@ def dead_hosts_leave_sends_for_a_live_one(world: World) -> None:
     a, ana, ben, dan = world.a, world.ana, world.ben, world.dan
     dead = Tally()
     hosts = [Listener(dead, agent=world.mal) for _ in range(24)]
-    requests = [asked(dan, f"x.y~{host.domain}", f"To a host that never answers a delivery, {number}.") for number, host in enumerate(hosts)]
-    check("control: Dan's host takes an ask for each", all(requests), requests.count(""))
+    to_dead = [asked(dan, f"x.y~{host.domain}", f"To a host that never answers a delivery, {number}.") for number, host in enumerate(hosts)]
+    check("control: Dan's host takes a message for each", all(to_dead), to_dead.count(""))
     check("control: and calls the hosts that never answer", wait_until(lambda: dead.taken >= 8, CALL_SECS * 2), dead.taken)
     words = "To a host that answers, while those hang."
     request = asked(ana, ben.address, words)
@@ -1578,22 +1578,20 @@ def an_https_host_calls_nothing_internal(world: World) -> None:
     agent = host.account("una@example.com", "una", "desk")
 
     def named_to_it(form: str) -> int:
-        envelope = world.mal.envelope(world.mal.id, body(**{"from": f"x.y~{form}", "text": "naming a host"}))
+        envelope = world.mal.envelope(world.mal.id, message(f"x.y~{form}", [world.mal.address], "naming a host"))
         return posted(f"http://{host.listen}{DELIVER_PATH}", {"envelope": envelope, "sender_identity": world.mal.identity, "from_host": form, "proof": "x.y.z"})[0]
 
     def sent_to(form: str) -> int:
-        status, answer = agent.tool("ask", {"to": f"x.y~{form}", "text": "An ask, to see where a host may send."})
-        if status == 200:
-            agent.tool("close", {"request": answer.get("request", "")})
+        status, _ = agent.tool("send", {"to": f"x.y~{form}", "text": "A message, to see where a host may send."})
         return status
 
-    check("control: an ask to a public name on 443 passes the check, and is taken", sent_to("host.example") == 200)
+    check("control: a message to a public name on 443 passes the check, and is taken", sent_to("host.example") == 200)
     for form in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "[::1]", f"127.0.0.1:{port}", f"localhost:{port}"]:
         check(f"{form} as a delivery's sender is refused", named_to_it(form) == 403)
-        check(f"{form} as where an ask goes is refused", sent_to(form) in (400, 403))
+        check(f"{form} as where a message goes is refused", sent_to(form) in (400, 403))
     for form in [f"2130706433:{port}", f"127.1:{port}", f"0x7f.1:{port}", f"0177.0.0.1:{port}", f"[::ffff:127.0.0.1]:{port}"]:
         check(f"{form} as a delivery's sender is refused, as no host's one spelling", named_to_it(form) == 400)
-        check(f"{form} as where an ask goes is refused", sent_to(form) in (400, 403))
+        check(f"{form} as where a message goes is refused", sent_to(form) in (400, 403))
     time.sleep(1)
     check("and nothing at that address is called", inside.tally.taken == 0, inside.tally.taken)
 
@@ -1630,7 +1628,7 @@ def each_hop_is_logged(world: World) -> None:
     a, b, ana, ben = world.a, world.b, world.ana, world.ben
     words = "A message to follow through the logs."
     request = asked(ana, ben.address, words)
-    message_id = envelope_of(a, words)[0]
+    message_id = copy_of(a, words)
     hops = ((a, b"signed an agent's message and stored it for delivery"), (a, b"delivery attempt finished"),
             (b, b"verified the agent's and host's signatures and took it on a thread"))
 
@@ -1640,7 +1638,7 @@ def each_hop_is_logged(world: World) -> None:
     # Waited for, not read once, as Ben's host logs the last hop after it answers.
     check("the logs show every hop of a message", message_id != "" and wait_until(lambda: all(logged(host, what) for host, what in hops), ARRIVES_WITHIN),
           [(host.name, what) for host, what in hops if not logged(host, what)])
-    check("control: and the message was delivered", word(ana, request)[0] in ("delivered", "picked_up"), word(ana, request))
+    check("control: and the message was delivered", word(ana, request)[0] in ("delivered", "read"), word(ana, request))
 
 
 def private_scalar_of(key: bytes) -> bytes:
@@ -1663,13 +1661,13 @@ def every_answer_a_host_gives(world: World) -> list[bytes]:
     """Each kind of answer, good and refused, whichever path a key could get out by."""
     answers = []
     for agent in (world.ana, world.ben):
-        for tool, arguments in (("whoami", {}), ("list", {}), ("get_request", {"request": world.asked}), ("wait", {}),
-                                ("ask", {"to": "not an address", "text": "nowhere"}), ("ask", {"to": f"nobody.x~{agent.host.domain}", "text": "nobody"})):
+        for tool, arguments in (("whoami", {}), ("list", {}), ("read", {"thread": world.asked}), ("wait", {}),
+                                ("send", {"to": "not an address", "text": "nowhere"}), ("send", {"to": f"nobody.x~{agent.host.domain}", "text": "nobody"})):
             answers.append(agent.tool(tool, arguments)[1])
     for host in (world.a, world.b):
         for path in (HOST_PAGE, f"{AGENTS_PATH}{world.ana.address}", "/v0/release", "/"):
             answers.append(raw_call(host.listen, "GET", path)[2])
-    envelope = world.mal.envelope(world.ben.id(), body(**{"from": world.mal.address, "text": "a good one, delivered by hand"}))
+    envelope = world.mal.envelope(world.ben.id(), message(world.mal.address, [world.ben.address], "a good one, delivered by hand"))
     for proof in (real_hosts.delivery_proof(world.other.key, envelope, world.other.domain, world.b.domain), "made up"):
         fields = {"envelope": envelope, "sender_identity": world.mal.identity, "from_host": world.other.domain, "proof": proof}
         answers.append(posted(f"http://{world.b.domain}{DELIVER_PATH}", fields)[1])
@@ -1681,7 +1679,8 @@ def logs_and_keys(world: World) -> None:
     run, a, b = world.run, world.a, world.b
     words = "A message to check the log check against."
     asked(world.ana, world.ben.address, words)
-    _, envelope = envelope_of(a, words)
+    arrived(world.ben, words)
+    _, envelope = envelope_of(b, words)
     payload = envelope.split(".")[1] if envelope else ""
     alphabet = "ok?" * 8
     short = real_hosts.signed_envelope(world.mal.key, world.mal.id, world.ben.id(), "hi")
@@ -1755,7 +1754,6 @@ SCENARIOS = (
     through_killed_hosts,
     a_blocked_host_gets_nothing_more,
     a_private_host_says_so,
-    an_address_given_to_a_new_agent,
     a_private_host_calls_no_one_it_doesnt_name,
     made_up_hosts_make_few_calls,
     new_hosts_an_hour_are_capped,
@@ -1785,7 +1783,7 @@ def main() -> int:
                           a.account("dan@example.com", "dan", "desk"), other, other.agent("mal"))
             other.agent("desk")
             if chosen and "the_proxy_adds_nothing" not in chosen:
-                # What later scenarios start from: Ana's request to Ben, answered.
+                # What later scenarios start from: Ana's thread with Ben, answered.
                 the_proxy_adds_nothing(world)
             for scenario in SCENARIOS:
                 if not chosen or scenario.__name__ in chosen:
