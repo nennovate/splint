@@ -61,19 +61,15 @@ A PR that changes how the system behaves updates `docs/how-it-works.md` in the s
 
 ### How much review
 
-Review scales with what a mistake would cost, and it runs alongside building: the next PR starts while the last one is being reviewed. Reviewers are `evaluator` agents, which didn't write the code.
+Keep review light. Heavy review on every PR cost hours and mostly found missing tests, while nearly every real bug came from one quick read that attacks the code. So review happens in two places, not on every PR.
 
-| Tier | What's in it | Review |
-|---|---|---|
-| Light | Docs, process, folder moves, test tooling | `make check` only |
-| Standard | Product behavior that crosses no trust boundary | One read. Each fix needs a test that fails without it, with no second read |
-| Critical | Keys, signatures, the five gates, grants, approvals, request state, wire formats, and anything that parses hostile input or calls out | Two reads, one attacking the code and one trying to break the tests. One recheck, of the fixes only |
+| When | Review |
+|---|---|
+| Every PR | The fast checks, a unit test only where logic can really fail, and one end-to-end path for what it adds. CI runs the sims, and the PR merges when they pass |
+| Once a milestone's code is all in | One read of each piece by an `evaluator` agent that didn't write it, attacking the code. Keys, signatures, the five gates, wire formats, and anything that parses hostile input or calls out go first |
+| Before any outside owner's real data | One read of the whole stack together, with the fooled-agent suite |
 
-A PR takes the tier of its riskiest change. Anything still open after its review becomes an issue and goes under the PR's trade-offs, and that PR doesn't get `agent: evaluated`.
-
-An issue a review leaves at `priority: p1` is the next work, ahead of new features on that stack. A PR waiting on one isn't finished, and finding problems doesn't count as progress until they're fixed.
-
-Before any outside owner's real data, the whole stack gets one read together, because lighter reviews can miss how PRs interact. That read runs with the fooled-agent suite.
+Don't add review stages, mutation passes, rechecks or repeated runs of the whole suite unless Nenye asks for them. A finding that isn't fixed right away becomes an issue with a `severity:` and a `priority:` label, and an issue left at `priority: p1` is the next work.
 
 Before v0, Splint had a security read attacking real hosts and Signets, a crypto read by a second model that didn't write the code, a second verifier in Go written from the protocol alone, and Wycheproof's ECDSA vectors run against Splint's own code.
 

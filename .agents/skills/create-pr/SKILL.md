@@ -230,7 +230,7 @@ The only label on open is `agent: created`. Everything else is earned.
 
 | When | Label |
 |---|---|
-| The `evaluator` agent passed it at its tier (Standard or Critical) | `agent: evaluated` |
+| An `evaluator` read of its piece passed, as `AGENTS.md`'s review table says | `agent: evaluated` |
 | Ready for Nenye's approval, which every PR needs | `agent: pending owner review` |
 | Only real hardware can show it | `agent: pending hardware test` |
 | Top of a stack | `agent: stack-top` |
