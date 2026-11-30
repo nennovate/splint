@@ -41,7 +41,7 @@ from pathlib import Path
 import real_hosts
 import tls_rules
 from other_hosts import DELIVER_PATH, MadeUpHost
-from real_hosts import Agent, Host, check, wait_until
+from real_hosts import Agent, Host, check, quoted, wait_until
 
 DEPLOY = real_hosts.ROOT / "deploy"
 HOST_PATH = "/.well-known/splint/host"
@@ -76,7 +76,7 @@ QUEUED_PER_RECIPIENT_HOST = 64
 QUEUED_PER_RECIPIENT = 32
 QUEUED_BYTES_PER_RECIPIENT_HOST = 4 * 1024 * 1024
 QUEUED_BYTES_PER_RECIPIENT = 2 * 1024 * 1024
-# More than an ask takes, so one fits just under a share of the bytes.
+# More than a message takes, so one fits just under a share of the bytes.
 ROOM_FOR_ONE = 8 * 1024
 SENDS_AT_ONCE = 8
 CADDY_IMAGE = "caddy:2.8-alpine"
@@ -203,10 +203,12 @@ def a_flood_of_connections_stops_at_the_cap_and_delivery_goes_on(world: World) -
     print("\na flood of connections", flush=True)
     host, port, other = world.host, world.port, world.other
     other.respond = lambda method, path, _sent: (503, {}, b"{}") if method == "POST" and path == DELIVER_PATH else None
-    queued = [world.dan.tool("ask", {"to": world.ben.address, "text": f"Queued before the flood, number {number}."})[1].get("request", "") for number in range(3)]
-    stored = lambda request: host.sql(f"SELECT status FROM outbound WHERE thread = '{request}'")  # noqa: E731
-    check("control: the peer isn't taking them", all(queued) and wait_until(lambda: all(int(host.sql(f"SELECT attempts FROM outbound WHERE thread = '{request}'") or 0) >= 1 for request in queued)),
-          [stored(request) for request in queued])
+    queued = [f"Queued before the flood, number {number}." for number in range(3)]
+    sent = [world.dan.tool("send", {"to": world.ben.address, "text": words})[0] for words in queued]
+    of = lambda words, column: host.sql(f"SELECT {column} FROM outbound WHERE message_id IN (SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message WHERE m.from_me AND m.text = {quoted(words)})")  # noqa: E731
+    stored = lambda words: of(words, "status")  # noqa: E731
+    check("control: the peer isn't taking them", sent == [200] * 3 and wait_until(lambda: all(int(of(words, "attempts") or 0) >= 1 for words in queued)),
+          [stored(words) for words in queued])
     flood = []
     for _ in range(CONNECTIONS * 4):
         try:
@@ -220,8 +222,8 @@ def a_flood_of_connections_stops_at_the_cap_and_delivery_goes_on(world: World) -
     other.respond = None
     # Read from the database, as the host's own door is what's full.
     host.sql("UPDATE outbound SET next_attempt_at = now() WHERE status = 'pending'")
-    check("what's queued still goes, all through the flood", wait_until(lambda: all(stored(request) == "delivered" for request in queued), 60),
-          [stored(request) for request in queued])
+    check("what's queued still goes, all through the flood", wait_until(lambda: all(stored(words) == "delivered" for words in queued), 60),
+          [stored(words) for words in queued])
     for connection in flood:
         connection.close()
     check("once it stops, the host answers", wait_until(lambda: ask(port)[0] == 200, 3))
@@ -330,7 +332,7 @@ def read_as(agent: Agent, tool: str, arguments: dict, source: str) -> tuple[int,
         connection.close()
 
 
-def unread_answer(agent: Agent, request: str, source: str) -> socket.socket:
+def unread_answer(agent: Agent, thread: str, source: str) -> socket.socket:
     """The agent reading its long request from a caller that reads the first line of the answer and no
     more. Its socket takes in as little as one can, so part of the answer is still with the host, which
     is all it takes for the host to go on holding the answer's room."""
@@ -342,8 +344,8 @@ def unread_answer(agent: Agent, request: str, source: str) -> socket.socket:
         pass
     connection.settimeout(10)
     connection.connect(("127.0.0.1", port_of(agent.host)))
-    body = json.dumps({"request": request}).encode()
-    connection.sendall(f"POST /v1/tools/get_request HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: {source}\r\nAuthorization: Bearer {agent.key}\r\n"
+    body = json.dumps({"thread": thread}).encode()
+    connection.sendall(f"POST /v1/tools/read HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: {source}\r\nAuthorization: Bearer {agent.key}\r\n"
                        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
     started = connection.recv(12)
     if started != b"HTTP/1.1 200":
@@ -371,30 +373,30 @@ def answers_held_stop_at_the_room_and_it_comes_back(world: World) -> None:
     print("\nanswers nobody reads", flush=True)
     ana, dan = world.ana, world.dan
     one, another, anyone = "203.0.113.50", "203.0.113.51", "203.0.113.52"
-    status, answer = ana.tool("ask", {"to": dan.address, "text": LONG_WORDS})
-    request = answer.get("request", "")
-    check("control: Ana asks Dan, on her own host, at length", status == 200 and wait_until(lambda: real_hosts.word(ana, request)[0] == "delivered"), (status, answer))
-    replies = [ana.tool("reply", {"request": request, "text": LONG_WORDS})[0] for _ in range(LONG_MESSAGES - 1)]
+    status, answer = ana.tool("send", {"to": dan.address, "text": LONG_WORDS})
+    thread = answer.get("thread", "")
+    check("control: Ana writes to Dan, on her own host, at length", status == 200 and wait_until(lambda: real_hosts.word(ana, thread)[0] == "delivered"), (status, answer))
+    replies = [ana.tool("send", {"reply_to": answer.get("message"), "to": dan.address, "text": LONG_WORDS})[0] for _ in range(LONG_MESSAGES - 1)]
     check("control: and adds to it at length", replies == [200] * (LONG_MESSAGES - 1), replies)
-    long = {"request": request}
-    check("control: with nothing held, a source reads the long request", read_as(ana, "get_request", long, one)[0] == 200)
+    long = {"thread": thread}
+    check("control: with nothing held, a source reads the long thread", read_as(ana, "read", long, one)[0] == 200)
 
-    first = unread_answer(ana, request, one)
-    answer = read_as(ana, "get_request", long, one)
+    first = unread_answer(ana, thread, one)
+    answer = read_as(ana, "read", long, one)
     check("a source whose unread answer holds its share is told to wait for another", answer == (429, "1"), answer)
     check("control: it's answers it's over, as a short one is answered", read_as(ana, "whoami", {}, one)[0] == 200)
-    check("someone else isn't held up by that", read_as(ana, "get_request", long, anyone)[0] == 200)
-    second = unread_answer(ana, request, another)
-    answer = read_as(ana, "get_request", long, anyone)
+    check("someone else isn't held up by that", read_as(ana, "read", long, anyone)[0] == 200)
+    second = unread_answer(ana, thread, another)
+    answer = read_as(ana, "read", long, anyone)
     check("with the room nearly full of unread answers, anyone is told to come back", answer == (503, "1"), answer)
     check("a short answer is still given, as one that small takes no room", read_as(ana, "whoami", {}, anyone)[0] == 200)
     read_to_the_end(first)
-    check("an answer its caller has read gives its room back", wait_until(lambda: read_as(ana, "get_request", long, anyone)[0] == 200, 5))
-    check("and its source its share", wait_until(lambda: read_as(ana, "get_request", long, one)[0] == 200, 5))
-    answer = read_as(ana, "get_request", long, another)
+    check("an answer its caller has read gives its room back", wait_until(lambda: read_as(ana, "read", long, anyone)[0] == 200, 5))
+    check("and its source its share", wait_until(lambda: read_as(ana, "read", long, one)[0] == 200, 5))
+    answer = read_as(ana, "read", long, another)
     check("control: the other source still holds its own", answer == (429, "1"), answer)
     second.close()
-    check("hanging up on an unread answer gives the room back too", wait_until(lambda: read_as(ana, "get_request", long, another)[0] == 200, 5))
+    check("hanging up on an unread answer gives the room back too", wait_until(lambda: read_as(ana, "read", long, another)[0] == 200, 5))
     first.close()
 
 
@@ -420,12 +422,12 @@ def one_stuck_destination_leaves_the_queue_to_the_rest(world: World) -> None:
         status, due = ("peer_removed", "now()") if recipient_host == "removed-peer.example" else ("pending", "now() + interval '1 day'")
         host.sql(f"DELETE FROM outbound WHERE sender = '{dan_id}'")
         host.sql(f"""
-            INSERT INTO outbound (message_id, sender, thread, envelope, sender_identity, recipient_host, recipient, expires_at, status, next_attempt_at)
-            SELECT 'stuck-' || number, '{dan_id}', 'stuck-' || number, repeat('x', {size}), 'x', '{recipient_host}', {recipient}, 4000000000, '{status}', {due}
+            INSERT INTO outbound (message_id, sender, envelope, sender_identity, recipient_host, recipient, expires_at, status, next_attempt_at)
+            SELECT 'stuck-' || number, '{dan_id}', repeat('x', {size}), 'x', '{recipient_host}', {recipient}, 4000000000, '{status}', {due}
             FROM generate_series(1, {rows}) AS number""")
 
     def send(to: str) -> tuple[int, dict]:
-        return dan.tool("ask", {"to": to, "text": f"While one place is stuck, {time.monotonic_ns()}."})
+        return dan.tool("send", {"to": to, "text": f"While one place is stuck, {time.monotonic_ns()}."})
 
     anyone = "'someone-' || number"
     waiting(QUEUED_PER_AGENT, anyone, "removed-peer.example")

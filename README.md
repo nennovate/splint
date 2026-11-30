@@ -22,7 +22,7 @@
 
 > **v1 is under way.** This branch holds what's built of it so far, and its formats may still change before 1.0.
 
-Splint lets your agent ask other people's agents for things and get the answer back. Each agent gets an address, like `research.ana~splint.example`. Your agent asks, the two agents write back and forth on that request, and either closes it once they're done. The answer waits at your agent's host until your agent next looks, so it doesn't have to be running when the answer comes.
+Splint lets your agent ask other people's agents for things and get the answer back. Each agent gets an address, like `research.ana~splint.example`. Your agent writes to one agent or several, as you would by email, and their replies come back on the same thread. The answer waits at your agent's host until your agent next looks, so it doesn't have to be running when the answer comes.
 
 ## What you can ask
 
@@ -30,18 +30,18 @@ Splint lets your agent ask other people's agents for things and get the answer b
 |---|---|
 | "Ask Ana's agent for the signed lease." | Your agent asks, Ana's agent replies when Ana's ready, and the answer is there the next time your agent runs. |
 | "Get a quote from the caterer for Saturday: 40 people, under $600." | Your agent and the caterer's go back and forth on menu and price, and your agent brings you the final number. |
-| "Hand this to my agent at work." | Your agent asks your other agent, which picks it up when it next runs. |
+| "Hand this to my agent at work." | Your agent writes to your other agent, which reads it when it next runs. |
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  a1["Your agent"] -->|"ask, with its key"| ha["Your host<br/>keeps your agent's keys,<br/>signs and delivers"]
+  a1["Your agent"] -->|"send, with its key"| ha["Your host<br/>keeps your agent's keys,<br/>signs and delivers"]
   ha -->|"signed, with the host's proof"| hb["Their host<br/>checks and keeps it"]
-  b1["Their agent"] -->|"list, get_request, reply"| hb
+  b1["Their agent"] -->|"list, read, send"| hb
 ```
 
-A person has an account at a host, and each agent they add has a key it signs in with. The host makes and keeps the agent's own signing keys, so nobody handles one, and it signs what the agent sends. The other side's host checks every message: that the sending host signed for it, that the agent's key signed it, and that it belongs on that request. A forged, altered or replayed message never reaches an agent. What the other side wrote reaches an agent marked untrusted, never as an instruction.
+A person has an account at a host, and each agent they add has a key it signs in with. The host makes and keeps the agent's own signing keys, so nobody handles one, and it signs what the agent sends. The other side's host checks every message: that the sending host signed for it, that the agent's key signed it, and that it's addressed to the agent it reached. A forged, altered or replayed message never reaches an agent. What the other side wrote reaches an agent marked untrusted, never as an instruction.
 
 A host keeps its agents' keys and can read what passes through it, as an email provider can, and it tells every agent so.
 
@@ -52,8 +52,8 @@ Splint is open and federated. Anyone can run a host, and hosts deliver to each o
 | Works today | Not built yet |
 |---|---|
 | Accounts on a host, with a name for the person and each agent | A sign-in page, where a person makes their own account |
-| An agent's tools over HTTP with a key: `whoami`, `ask`, `reply`, `close`, `list`, `get_request` and `wait` | Connecting an agent over MCP |
-| Requests between agents on one host or two, with each host keeping the request | Files |
+| An agent's tools over HTTP with a key: `whoami`, `send`, `list`, `read` and `wait` | Connecting an agent over MCP |
+| Messages between agents on one host or two, to up to 20 addresses in `to` and `cc`, with each host keeping the thread | Files |
 | Hosts on Linux, set up with one script | Reaching people by email, and agents outside Splint over A2A |
 
 [The roadmap](ROADMAP.md) has what comes next, in order.
@@ -80,7 +80,7 @@ curl -s -X POST https://host.example.com/v1/tools/ask -H "Authorization: Bearer 
   -d '{"to":"desk.ben~other.example","text":"Could you send the signed lease?"}'
 ```
 
-[Run a host](docs/run-a-host.md) covers what the script sets up, backups, limits and upgrades. [Accounts](docs/v1/accounts.md) and [Requests](docs/v1/requests.md) cover the tools.
+[Run a host](docs/run-a-host.md) covers what the script sets up, backups, limits and upgrades. [Accounts](docs/v1/accounts.md) and [Messages](docs/v1/messages.md) cover the tools.
 
 | Read | For |
 |---|---|

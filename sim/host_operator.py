@@ -38,7 +38,7 @@ from pathlib import Path
 
 import real_hosts
 from other_hosts import MadeUpHost
-from real_hosts import Host, body, check, wait_until
+from real_hosts import Host, check, message, wait_until
 
 DEPLOY = Path(__file__).resolve().parent.parent / "deploy"
 # The host looks at its limits file every 2 seconds.
@@ -142,7 +142,7 @@ def limits_change_while_it_runs(host: Host) -> None:
         sender = other.agent("desk")
         words = f"A first delivery from a new host, number {len(made)}."
         run.words.add(words)
-        return other.deliver(host, sender.envelope(ben.id(), body(**{"from": sender.address, "text": words})), sender)[0]
+        return other.deliver(host, sender.envelope(ben.id(), message(sender.address, [ben.address], words)), sender)[0]
 
     def took(logged: int) -> bool:
         """Whether the host says, past this much of its log, that it took a new limits file. Each
@@ -267,7 +267,7 @@ def a_lost_key_is_not_replaced_by_itself(host: Host) -> None:
 
 def a_v0_hosts_database_is_refused(run: real_hosts.Run) -> None:
     """Bug caught: a host moved from v0.x onto the database it had, rather than a new one, starting as
-    if that were its own, and every ask it took failing at the queue v0.x made, while `check`, which
+    if that were its own, and every message it took failing at the queue v0.x made, while `check`, which
     install.sh runs before it restarts the host, passed it."""
     print("\na database a v0.x host made", flush=True)
     old = run.host("from_v0")

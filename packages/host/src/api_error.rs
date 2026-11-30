@@ -4,9 +4,6 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use splint_core::DeliveryFailure;
-use splint_core::thread::{ClosedBy, Reason};
-
-use crate::threads;
 
 /// Set when a host says the envelope itself is at fault, or that it doesn't take deliveries from the
 /// sending host, and not on any other refusal. A status alone can't say this: a 400 can also mean a
@@ -44,10 +41,6 @@ pub enum ApiError {
     NotFound,
     /// A limit in `docs/protocol.md`, which time or an agent clearing a backlog will lift.
     TooMany(&'static str),
-    /// A later message or receipt on a thread this host doesn't hold yet. Either it overtook what came
-    /// before, which time fixes, or there's nothing before it. Its sending host keeps trying until it
-    /// expires, so the cost of a made-up one stays with the host that carried it.
-    TooEarly,
     /// A delivery for an ID no agent here holds, so a sending host can end it at once.
     NoSuchAddress,
     /// A tool's refusal of what an agent asked.
@@ -118,13 +111,6 @@ impl IntoResponse for ApiError {
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, message.to_owned()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.to_owned()),
-            Self::TooEarly => {
-                let refusal = [(REFUSAL_HEADER, DeliveryFailure::TooEarly.as_str())];
-                let body = Json(ErrorBody {
-                    error: "try again".to_owned(),
-                });
-                return (StatusCode::TOO_EARLY, refusal, body).into_response();
-            }
             Self::NoSuchAddress => {
                 let refusal = [(REFUSAL_HEADER, DeliveryFailure::NoSuchAddress.as_str())];
                 let body = Json(ErrorBody {
@@ -147,38 +133,31 @@ impl IntoResponse for ApiError {
 /// anything the agent or the other side wrote.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ToolRefusal {
-    /// No request of this agent's has that ID.
-    NoSuchRequest,
-    /// The request is closed here, so nothing more is signed on it.
-    Closed(ClosedBy),
-    /// The request's first message failed for good, so nothing can follow it.
-    Failed(Reason),
-    /// The ask is still waiting to be looked up and hasn't left, so nothing can follow it yet.
-    AskNotLeft,
+    /// No thread of this agent's has that ID.
+    NoSuchThread,
+    /// `reply_to` names no message this agent holds.
+    NoSuchMessage,
     /// The words hold a key an agent signs in with, which never goes out in a message.
     SecretInText,
-    /// No agent has that address.
-    NoSuchAddress,
-    /// This host doesn't send to that host.
-    CantReach,
+    /// No agent holds these addresses, so nothing was sent to anyone.
+    NoSuchAddress(Vec<String>),
+    /// This host doesn't send to these addresses' hosts, so nothing was sent to anyone.
+    CantReach(Vec<String>),
     /// This host can't open the agent's keys with the key file it has, so it signs and sends nothing.
     CantSign,
     /// No room to hold another wait now: for this sign-in, its network or the host.
     Busy { retry_after: u64 },
 }
 
-const ASK_NOT_LEFT: &str = "the ask hasn't left yet: it waits until the other host answers";
-const CANT_REACH: &str = "this host doesn't send to that host";
+const CANT_REACH: &str = "this host doesn't send to the host these addresses are at";
 const CANT_SIGN: &str = "this host can't open its agents' keys with the key file it has, so it sent \
      nothing: its operator has to put back the key file the keys were kept under";
 
 #[derive(Serialize)]
 struct ToolRefusalBody {
     error: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    closed_by: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<Reason>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    addresses: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,41 +168,31 @@ impl IntoResponse for ToolRefusal {
     fn into_response(self) -> Response {
         let mut body = ToolRefusalBody {
             error: "",
-            closed_by: None,
-            reason: None,
+            addresses: Vec::new(),
             retry_after: None,
             why: None,
         };
         let status = match self {
-            Self::NoSuchRequest => {
-                body.error = "no_such_request";
+            Self::NoSuchThread => {
+                body.error = "no_such_thread";
                 StatusCode::NOT_FOUND
             }
-            Self::Closed(closed_by) => {
-                body.error = "closed";
-                body.closed_by = Some(threads::said(closed_by));
-                StatusCode::CONFLICT
-            }
-            Self::Failed(reason) => {
-                body.error = "failed";
-                body.reason = Some(reason);
-                StatusCode::CONFLICT
-            }
-            Self::AskNotLeft => {
-                body.error = "ask_not_left";
-                body.why = Some(ASK_NOT_LEFT);
-                StatusCode::CONFLICT
+            Self::NoSuchMessage => {
+                body.error = "no_such_message";
+                StatusCode::NOT_FOUND
             }
             Self::SecretInText => {
                 body.error = "secret_in_text";
                 StatusCode::BAD_REQUEST
             }
-            Self::NoSuchAddress => {
+            Self::NoSuchAddress(addresses) => {
                 body.error = "no_such_address";
+                body.addresses = addresses;
                 StatusCode::NOT_FOUND
             }
-            Self::CantReach => {
+            Self::CantReach(addresses) => {
                 body.error = "cant_reach";
+                body.addresses = addresses;
                 body.why = Some(CANT_REACH);
                 StatusCode::FORBIDDEN
             }

@@ -7,7 +7,7 @@
 //! an agent its quick news and nothing else.
 //!
 //! Postgres says when something has changed: a trigger on the table a thread's messages are kept in
-//! notifies once the row is committed, and so does whatever else changes a request for its agent, so no
+//! notifies once the row is committed, and so does whatever else changes a thread for its agent, so no
 //! way of adding a row can forget to wake anyone. After a restart, or while this can't hear Postgres,
 //! every held wait is woken, and each looks once.
 

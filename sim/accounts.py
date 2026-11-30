@@ -34,7 +34,7 @@ would, and each refusal has a control that gets past the same check:
   days behind, as after 30 days down, holds the name from the time of the close.
 - No key reaches a host's log, a one-shot's or a host's database.
 
-Not shown: anything passing between agents, which accounts can't do yet. Every key is a software key,
+Not shown: what passes between agents, which sim/messages.py runs. Every key is a software key,
 sealed in Postgres under the key file beside the host's own. A year passing for a held name is shown
 by dating its release back in the database, and a host down for 30 days by dating back the time its
 clock last measured, which is what such a host leaves there.

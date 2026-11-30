@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::host_id::PublishedHost;
 use crate::recovery_code::RecoveryCode;
 use crate::{
-    DeliveryFailure, DeliveryProof, Error, Identity, MessageId, PublicKey, RecoveryRule,
+    CopyId, DeliveryFailure, DeliveryProof, Error, Identity, PublicKey, RecoveryRule,
     VerifiedEnvelope, claimed_sender, jws, parse_address,
 };
 
@@ -191,7 +191,7 @@ fn check_envelope(input: &Value) -> Result<Value, Error> {
 }
 
 fn check_delivery_proof(input: &Value) -> Result<Value, Error> {
-    let message: MessageId = serde_json::from_value(input["message"].clone()).unwrap();
+    let message: CopyId = serde_json::from_value(input["message"].clone()).unwrap();
     DeliveryProof::verify(
         text(input, "compact"),
         &PublicKey::from_encoded(text(input, "host_key"))?,

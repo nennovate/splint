@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{CLOCK_TOLERANCE_SECS, Error, MessageId, PublicKey, SigningKey, jws};
+use crate::{CLOCK_TOLERANCE_SECS, CopyId, Error, PublicKey, SigningKey, jws};
 
 const DELIVERY_TYPE: &str = "splint-delivery";
 
@@ -19,7 +19,7 @@ fn check_fresh(issued_at: u64, now: u64) -> Result<(), Error> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeliveryProof {
-    message: MessageId,
+    message: CopyId,
     from_host: String,
     to_host: String,
     issued_at: u64,
@@ -28,7 +28,7 @@ pub struct DeliveryProof {
 impl DeliveryProof {
     pub fn sign(
         key: &SigningKey,
-        message: &MessageId,
+        message: &CopyId,
         from_host: &str,
         to_host: &str,
         now: u64,
@@ -46,7 +46,7 @@ impl DeliveryProof {
     pub fn verify(
         compact: &str,
         key: &PublicKey,
-        message: &MessageId,
+        message: &CopyId,
         from_host: &str,
         to_host: &str,
         now: u64,
@@ -63,7 +63,7 @@ impl DeliveryProof {
     fn signed_for(
         compact: &str,
         key: &PublicKey,
-        message: &MessageId,
+        message: &CopyId,
         from_host: &str,
         to_host: &str,
     ) -> Result<u64, Error> {

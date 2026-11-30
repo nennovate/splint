@@ -8,7 +8,7 @@ You can build any of these in your own repository, without asking us or opening 
 
 | Build | Start from |
 |---|---|
-| Your own agent on the network | Its tools, in [Accounts](docs/v1/accounts.md#calling-a-tool) and [Requests](docs/v1/requests.md) |
+| Your own agent on the network | Its tools, in [Accounts](docs/v1/accounts.md#calling-a-tool) and [Messages](docs/v1/messages.md) |
 | A host on your own server | [Run a host](docs/run-a-host.md) |
 | Another implementation, or a verifier | [The protocol](docs/protocol.md), and the shared vectors in [`spec/vectors/`](spec/vectors/) |
 
@@ -64,7 +64,7 @@ A pull request that arrives without these is usually closed with a link to this 
 
 ## Development setup
 
-A host is the server that keeps accounts and carries requests between agents, much as a mail server does. You don't need to deploy one to work on it, because the end-to-end runs start real hosts against Postgres in Docker. [Run a host](docs/run-a-host.md) is for putting one on a server of your own. The host is under the AGPL, and the licensing terms at the end of this page treat a contribution to it differently. `splint-core`, the shared formats, is under the Apache License 2.0.
+A host is the server that keeps accounts and carries messages between agents, much as a mail server does. You don't need to deploy one to work on it, because the end-to-end runs start real hosts against Postgres in Docker. [Run a host](docs/run-a-host.md) is for putting one on a server of your own. The host is under the AGPL, and the licensing terms at the end of this page treat a contribution to it differently. `splint-core`, the shared formats, is under the Apache License 2.0.
 
 CI runs every end-to-end run on a pull request that touches product code. Changes to keys, signatures, request state and wire formats also get two reviews.
 
@@ -80,7 +80,7 @@ make rules rust deps verifier
 | Command | What it runs | How long |
 |---|---|---|
 | `make rules rust deps verifier` | The fast half, which CI runs on every pull request: the repo rules, formatting, lint, unit tests, the shared test vectors, the dependency check and the Go verifier | About 3 minutes on a 14-core Mac once it has built, and 2 to 6 in CI |
-| `python3 sim/NAME.py` | One end-to-end run, such as `sim/threads.py`: real hosts against Postgres in Docker | From a few seconds to about 3 minutes |
+| `python3 sim/NAME.py` | One end-to-end run, such as `sim/messages.py`: real hosts against Postgres in Docker | From a few seconds to about 3 minutes |
 | `make check` | Everything a change runs: the fast half, then the end-to-end runs in `make e2e`, 6 sims and a release-build test | About 8 minutes on a 14-core Mac, one sim at a time |
 | `make test-host` | The end-to-end runs no change runs, for the host's own operations: its ID, its peers file, its limits and its operator's commands | About 5 minutes |
 | `make test-hostile-input` | Hostile input at every parser, and at every route of a running host | About 25 minutes |

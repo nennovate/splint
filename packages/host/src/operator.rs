@@ -28,12 +28,12 @@ splint-host counts          Prints how many accounts, agents and other hosts use
                             number under a fixed label. It reads only this host's database, writes
                             nothing and calls out to nothing, and never prints an ID or a name.";
 
-/// How long a request is kept after anything was last stored on it, in seconds.
-pub const KEEP_REQUESTS_SETTING: &str = "SPLINT_KEEP_REQUESTS_SECS";
+/// How long a thread is kept after anything was last stored on it, in seconds.
+pub const KEEP_THREADS_SETTING: &str = "SPLINT_KEEP_THREADS_SECS";
 /// A year, unless the operator says otherwise.
-const KEEP_REQUESTS: Duration = Duration::from_secs(365 * 24 * 60 * 60);
-/// A message's envelope can stay valid for this long after it arrives, and a request deleted sooner
-/// could be opened again by a replay of its first message.
+const KEEP_THREADS: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+/// A message's envelope can stay valid for this long after it arrives, and a thread deleted sooner
+/// could be filled again by a replay of its messages.
 const LEAST_KEPT_SECS: u64 = MAX_MESSAGE_LIFETIME_SECS + CLOCK_TOLERANCE_SECS;
 
 /// Why the host or a one-shot stopped. A `main` that returns an error prints it in debug form, and
@@ -71,7 +71,7 @@ pub enum SettingError {
     NotYes(&'static str),
     #[error(
         "{0} has to be at least {1} seconds, as long as a message can stay valid after it arrives: a \
-         request deleted sooner could be opened again by a replay of its first message"
+         thread deleted sooner could be brought back by a replay of one of its messages"
     )]
     KeptTooShort(&'static str, u64),
     #[error("{0} names {1}, and that couldn't be listened on: {2}")]
@@ -98,18 +98,18 @@ pub fn yes_or_unset(setting: &'static str) -> Result<bool, SettingError> {
     }
 }
 
-/// How long requests are kept, from `SPLINT_KEEP_REQUESTS_SECS`: a year if it isn't set, and never less
+/// How long threads are kept, from `SPLINT_KEEP_THREADS_SECS`: a year if it isn't set, and never less
 /// than a replayed message could still be valid for.
-pub fn keep_requests_from(setting: Option<&str>) -> Result<Duration, SettingError> {
+pub fn keep_threads_from(setting: Option<&str>) -> Result<Duration, SettingError> {
     let Some(secs) = setting else {
-        return Ok(KEEP_REQUESTS);
+        return Ok(KEEP_THREADS);
     };
     let secs: u64 = secs
         .parse()
-        .map_err(|_| SettingError::NotSeconds(KEEP_REQUESTS_SETTING))?;
+        .map_err(|_| SettingError::NotSeconds(KEEP_THREADS_SETTING))?;
     if secs < LEAST_KEPT_SECS {
         return Err(SettingError::KeptTooShort(
-            KEEP_REQUESTS_SETTING,
+            KEEP_THREADS_SETTING,
             LEAST_KEPT_SECS,
         ));
     }
@@ -201,22 +201,22 @@ async fn started_database() -> Result<PgPool, Stopped> {
 mod tests {
     use super::*;
 
-    /// Bug caught: requests deleted while a replay of a first message could still verify, which would
-    /// open a deleted request again, or a setting that isn't seconds taken as some other number.
+    /// Bug caught: threads deleted while a replay of one of their messages could still verify, which
+    /// would bring a deleted thread back, or a setting that isn't seconds taken as some other number.
     #[test]
-    fn requests_are_kept_at_least_as_long_as_a_replay_could_open_one_again() {
+    fn threads_are_kept_at_least_as_long_as_a_replay_could_bring_one_back() {
         let replay_valid_for = MAX_MESSAGE_LIFETIME_SECS + CLOCK_TOLERANCE_SECS;
         assert!(matches!(
-            keep_requests_from(Some(&(replay_valid_for - 1).to_string())),
+            keep_threads_from(Some(&(replay_valid_for - 1).to_string())),
             Err(SettingError::KeptTooShort(..))
         ));
         assert_eq!(
-            keep_requests_from(Some(&replay_valid_for.to_string())).unwrap(),
+            keep_threads_from(Some(&replay_valid_for.to_string())).unwrap(),
             Duration::from_secs(replay_valid_for)
         );
         for wrong in ["", "-1", "a year", "2592120.5"] {
             assert!(matches!(
-                keep_requests_from(Some(wrong)),
+                keep_threads_from(Some(wrong)),
                 Err(SettingError::NotSeconds(_))
             ));
         }

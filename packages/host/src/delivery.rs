@@ -1,21 +1,22 @@
 //! Durable delivery between hosts.
 //!
-//! An agent's message is committed to Postgres in the transaction that stores it, before the agent
-//! hears back. A worker then retries until the other host accepts it. A crash can cause a resend, and
-//! the receiving host ignores anything it already stored, so each message lands once.
+//! Each copy of an agent's message, and each receipt, is committed to Postgres in the transaction that
+//! stores it, before the agent hears back. A worker then retries until the other host accepts it. A
+//! crash can cause a resend, and the receiving host ignores anything it already stored, so each copy
+//! lands once.
 //!
-//! A peer's answer ends a message only with a refusal word, under the status that word goes with:
+//! A peer's answer ends a copy only with a refusal word, under the status that word goes with:
 //! `no_such_address`, `not_accepted`, `too_many_waiting` or `malformed`. Every other refusal keeps it
 //! alive until it expires, because a peer list, a proxy, a restarting host or a bad deploy can refuse
 //! everything or some of it for a while, and none of that is the message's fault.
 //!
 //! Content stays here only while it may still be sent. Delivery, a final refusal or expiry clears it
-//! and keeps the row, whose ID refuses a repeat for as long as the message is valid. An expired
-//! message can't pass verification, so its row can then go, after its sender has had time to ask.
+//! and keeps the row, whose ID refuses a repeat for as long as the copy is valid. An expired copy can't
+//! pass verification, so its row can then go, after its sender has had time to ask.
 //!
-//! An ask that waited for its lookup is looked up and signed here, and each attempt first checks its
-//! agent is still here, so removing an agent, or a close taking back an ask, also stops what's queued.
-//! An attempt already out can still land.
+//! A copy whose address waited to be looked up is looked up and signed here, and each attempt first
+//! checks its agent is still here, so removing an agent also stops what's queued. An attempt already
+//! out can still land.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,8 +30,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use splint_core::thread::Reason;
 use splint_core::{
-    DeliveryFailure, DeliveryProof, Identity, MessageId, PublicKey, SplintId, VerifiedEnvelope,
-    canonical_domain, claimed_message_id, unix_now,
+    CopyId, DeliveryFailure, DeliveryProof, Identity, PublicKey, SplintId, VerifiedEnvelope,
+    canonical_domain, claimed_copy_id, unix_now,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
@@ -43,13 +44,13 @@ use crate::peering::PeerList;
 use crate::threads::send::{self as sending, Waited};
 use crate::{Host, accounts, host_identity, overload, release, threads};
 
-// Each row is an agent's message on its thread. `recipient` is the recipient's ID, or for an ask that
-// waits to be looked up, its address, and `envelope` is empty until it's signed.
+// Each row is one copy of an agent's message, or one receipt, under its copy ID. `recipient` is the
+// recipient's ID, or for a copy whose address waits to be looked up, its address, and `envelope` is
+// empty until it's signed.
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS outbound (
         message_id TEXT PRIMARY KEY,
         sender TEXT NOT NULL,
-        thread TEXT NOT NULL,
         envelope TEXT NOT NULL,
         sender_identity TEXT NOT NULL,
         recipient TEXT NOT NULL,
@@ -131,7 +132,7 @@ pub fn routes() -> Router<Arc<Host>> {
 
 #[derive(Serialize, Deserialize)]
 struct Accepted {
-    message_id: MessageId,
+    message_id: CopyId,
 }
 
 /// A message as the room for it in its sender's queue is counted.
@@ -191,16 +192,15 @@ pub fn may_send_to(host: &Host, domain: &str) -> bool {
     host.call(domain, DELIVER_PATH).is_ok()
 }
 
-/// A message one of this host's agents sends, as it's queued.
+/// A copy or a receipt one of this host's agents sends, as it's queued.
 pub struct Queued<'a> {
     pub sender: &'a SplintId,
-    /// The thread it's on.
-    pub thread: &'a str,
+    /// Its copy ID, or the stand-in for one a copy waits under.
     pub message_id: &'a str,
-    /// Empty for an ask that waits to be looked up, which the worker signs once it's found.
+    /// Empty for a copy whose address waits to be looked up, which the worker signs once it's found.
     pub envelope: &'a str,
     pub sender_identity: &'a str,
-    /// The recipient's ID, or for an ask that waits to be looked up, its address.
+    /// The recipient's ID, or for a copy whose address waits to be looked up, its address.
     pub recipient: &'a str,
     pub recipient_host: &'a str,
     pub expires_at: u64,
@@ -239,8 +239,8 @@ pub async fn queue_for_account(
     }
     sqlx::query(
         "INSERT INTO outbound (message_id, sender, envelope, sender_identity, recipient_host,
-             expires_at, recipient, thread)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             expires_at, recipient)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT DO NOTHING",
     )
     .bind(queued.message_id)
@@ -250,7 +250,6 @@ pub async fn queue_for_account(
     .bind(queued.recipient_host)
     .bind(i64::try_from(queued.expires_at).unwrap_or(i64::MAX))
     .bind(queued.recipient)
-    .bind(queued.thread)
     .execute(&mut **transaction)
     .await?;
     tracing::info!(
@@ -290,7 +289,7 @@ struct Delivery {
 /// and only that peer can make one, so a call from anyone else gets no further.
 fn checked(
     delivery: &Delivery,
-    message: &MessageId,
+    message: &CopyId,
     peer_key: &PublicKey,
     named: bool,
     to_host: &str,
@@ -352,12 +351,12 @@ async fn receive(
         return Err(ApiError::NotAPeer);
     }
     let now = unix_now();
-    let message = claimed_message_id(&delivery.envelope).map_err(ApiError::malformed)?;
+    let message = claimed_copy_id(&delivery.envelope).map_err(ApiError::malformed)?;
     let source = overload::source_of(&headers);
     let mut peer_key = host_identity::key_for_delivery(&host, from_host, &source).await?;
     let named = list.names(from_host);
     let check = |key: &PublicKey| checked(&delivery, &message, key, named, &host.domain, now);
-    let (_, envelope) = match check(peer_key.key()) {
+    let (identity, envelope) = match check(peer_key.key()) {
         // A proof that doesn't verify under a pinned key may be the peer's new key: what it
         // publishes now is followed if it's a valid successor, and this proof checked under that.
         Err(ApiError::Rejected(splint_core::Error::BadSignature)) => {
@@ -386,7 +385,7 @@ async fn receive(
     // Only for a delivery to someone here, so one to nobody spends none of the hour's new hosts.
     host_identity::pin(&host, from_host, &peer_key, &source).await?;
 
-    threads::arrive::take(&host, &envelope, from_host, &recipient.account).await?;
+    threads::arrive::take(&host, &envelope, &identity, from_host, &recipient.account).await?;
     Ok(Json(Accepted {
         message_id: envelope.id().clone(),
     })
@@ -459,7 +458,7 @@ pub async fn run_cleanup(host: Arc<Host>, every: Duration) {
 /// touch and which can never go out now.
 async fn clean_up(host: &Host) -> Result<(), sqlx::Error> {
     let now = host.clock.now_for_sql().await;
-    // A message that ends this way fails on its thread, as one the worker ends does.
+    // A copy that ends this way fails for its recipient, as one the worker ends does.
     let ended: Vec<(String, String, bool)> = sqlx::query_as(
         "WITH ended AS (
              UPDATE outbound SET status = 'expired', envelope = '', sender_identity = ''
@@ -494,10 +493,10 @@ struct Claimed {
     sender: String,
     envelope: String,
     sender_identity: String,
+    recipient: String,
     recipient_host: String,
     attempts: i32,
     last_failure: Option<String>,
-    thread: String,
 }
 
 impl Claimed {
@@ -507,10 +506,10 @@ impl Claimed {
             sender: row.try_get("sender")?,
             envelope: row.try_get("envelope")?,
             sender_identity: row.try_get("sender_identity")?,
+            recipient: row.try_get("recipient")?,
             recipient_host: row.try_get("recipient_host")?,
             attempts: row.try_get("attempts")?,
             last_failure: row.try_get("last_failure")?,
-            thread: row.try_get("thread")?,
         })
     }
 }
@@ -600,8 +599,8 @@ async fn claim_and_send(
                  LIMIT $2
                  FOR UPDATE SKIP LOCKED
              )
-             RETURNING message_id, sender, envelope, sender_identity, recipient_host, attempts,
-                 last_failure, thread",
+             RETURNING message_id, sender, envelope, sender_identity, recipient, recipient_host,
+                 attempts, last_failure",
         )
         .bind(LEASE_SECS)
         .bind(i64::try_from(free).unwrap_or(0))
@@ -672,8 +671,8 @@ enum Outcome {
     /// This host's own check refused what it signed, which no try will change.
     Rejected,
     Expired,
-    /// It's no longer to go: its agent or its thread is gone, or a close took it back.
-    Withdrawn,
+    /// It's no longer to go: its agent or its thread is gone.
+    NotToGo,
     /// The other host refused it with a word that ends a message.
     Refused(DeliveryFailure),
     TryAgain(DeliveryFailure),
@@ -685,7 +684,7 @@ impl Outcome {
             Self::Delivered => "delivered",
             Self::Rejected => "rejected",
             Self::Expired => "expired",
-            Self::Withdrawn => "withdrawn",
+            Self::NotToGo => "retired",
             Self::Refused(_) => "rejected",
             Self::TryAgain(_) => "pending",
         }
@@ -694,7 +693,7 @@ impl Outcome {
 
 /// What a peer's answer means for a message. It ends only on a refusal word, under the status that
 /// word goes with, as proxies, peer lists and a restarting host give 404, 403 and 400 too. Anything
-/// else is tried again until the message expires, a thread not held there yet among them.
+/// else is tried again until the copy expires.
 fn classify(status: StatusCode, refusal: Option<DeliveryFailure>) -> Outcome {
     let ends = |word: DeliveryFailure| refusal == Some(word);
     let failure = match status {
@@ -711,7 +710,6 @@ fn classify(status: StatusCode, refusal: Option<DeliveryFailure>) -> Outcome {
         StatusCode::BAD_REQUEST if ends(DeliveryFailure::Malformed) => {
             return Outcome::Refused(DeliveryFailure::Malformed);
         }
-        StatusCode::TOO_EARLY if ends(DeliveryFailure::TooEarly) => DeliveryFailure::TooEarly,
         // For how long to wait before the next try.
         StatusCode::NOT_FOUND => DeliveryFailure::RecipientNotFound,
         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS => {
@@ -723,7 +721,7 @@ fn classify(status: StatusCode, refusal: Option<DeliveryFailure>) -> Outcome {
     Outcome::TryAgain(failure)
 }
 
-/// Why a message failed for good, as its thread's word says it.
+/// Why a copy failed for good, as its delivery shows it.
 fn reason_for(failure: DeliveryFailure) -> Reason {
     match failure {
         DeliveryFailure::NoSuchAddress => Reason::NoSuchAddress,
@@ -747,15 +745,14 @@ fn backoff_secs(attempts: i32, failure: DeliveryFailure) -> f64 {
         | DeliveryFailure::PeerError
         | DeliveryFailure::PeerBusy
         | DeliveryFailure::LocalError
-        | DeliveryFailure::StoppedByRules
-        | DeliveryFailure::TooEarly => MAX_BACKOFF_SECS,
+        | DeliveryFailure::StoppedByRules => MAX_BACKOFF_SECS,
     };
     2_f64.powi(attempts.clamp(0, 16)).min(cap)
 }
 
 async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), sqlx::Error> {
     let failure = match outcome {
-        Outcome::Delivered | Outcome::Withdrawn => None,
+        Outcome::Delivered | Outcome::NotToGo => None,
         Outcome::Rejected => Some(DeliveryFailure::Malformed.as_str()),
         Outcome::Expired => claimed.last_failure.as_deref(),
         Outcome::Refused(failure) | Outcome::TryAgain(failure) => Some(failure.as_str()),
@@ -781,7 +778,7 @@ async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), 
         Outcome::Delivered
         | Outcome::Rejected
         | Outcome::Expired
-        | Outcome::Withdrawn
+        | Outcome::NotToGo
         | Outcome::Refused(_) => sqlx::query(
             "UPDATE outbound
              SET status = $3, last_failure = $2, last_attempt_at = now(),
@@ -797,14 +794,14 @@ async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), 
         note_sent_to(host, &claimed.sender, &claimed.recipient_host).await?;
     }
     if ended {
-        record_on_thread(host, claimed, outcome).await?;
+        record_on_copy(host, claimed, outcome).await?;
     }
     Ok(())
 }
 
-/// What a message came to, on its message: delivered, or failed for good with the reason its thread
-/// reads. A receipt has no message, so for one this changes nothing.
-async fn record_on_thread(
+/// What a copy came to, on its copy row: delivered, or failed for good with the reason its delivery
+/// shows. A receipt has no copy row, so for one this changes nothing.
+async fn record_on_copy(
     host: &Host,
     claimed: &Claimed,
     outcome: Outcome,
@@ -812,8 +809,10 @@ async fn record_on_thread(
     let reason = match outcome {
         Outcome::Delivered => {
             sqlx::query(
-                "UPDATE messages SET delivered_at = now()
-                 WHERE agent = $1 AND id = $2 AND delivered_at IS NULL",
+                "UPDATE copies SET delivered_at = now()
+                 FROM messages
+                 WHERE messages.seq = copies.message AND messages.agent = $1
+                     AND copies.copy_id = $2 AND copies.delivered_at IS NULL",
             )
             .bind(&claimed.sender)
             .bind(&claimed.message_id)
@@ -827,7 +826,7 @@ async fn record_on_thread(
         // One never signed couldn't be looked up in time. One signed was tried until it ran out.
         Outcome::Expired if claimed.envelope.is_empty() => Reason::CantReach,
         Outcome::Expired => Reason::RanOut,
-        Outcome::Withdrawn | Outcome::TryAgain(_) => return Ok(()),
+        Outcome::NotToGo | Outcome::TryAgain(_) => return Ok(()),
     };
     threads::failed(&host.db, &claimed.sender, &claimed.message_id, reason).await
 }
@@ -858,9 +857,9 @@ async fn note_sent_to(host: &Host, agent: &str, to: &str) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// One try at a message: its agent still has to be here, and an ask that waited for its lookup is
-/// looked up again and, once found, signed under its thread's row lock. Its queued row then goes by its
-/// `MessageId`.
+/// One try at a copy or a receipt: its agent still has to be here, and a copy whose address waited to
+/// be looked up is looked up again and, once found, signed under its thread's row lock. Its queued row
+/// then goes by its `CopyId`.
 async fn attempt(host: &Host, claimed: &mut Claimed) -> Outcome {
     let Ok(sender) =
         serde_json::from_value::<SplintId>(serde_json::Value::String(claimed.sender.clone()))
@@ -869,35 +868,24 @@ async fn attempt(host: &Host, claimed: &mut Claimed) -> Outcome {
     };
     match accounts::agent_here(&host.db, &sender).await {
         Ok(Some(_)) => {}
-        Ok(None) => return Outcome::Withdrawn,
+        Ok(None) => return Outcome::NotToGo,
         Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
     }
     if claimed.envelope.is_empty() {
-        let counterpart: Result<Option<String>, sqlx::Error> =
-            sqlx::query_scalar("SELECT counterpart FROM threads WHERE agent = $1 AND id = $2")
-                .bind(&claimed.sender)
-                .bind(&claimed.thread)
-                .fetch_optional(&host.db)
-                .await;
-        let address = match counterpart {
-            Ok(Some(address)) => address,
-            Ok(None) => return Outcome::Withdrawn,
-            Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
-        };
-        let found = match lookup::find(host, &address, PEER_LOOKUP_WITHIN).await {
+        // While a copy waits, its queued row holds its recipient's address.
+        let found = match lookup::find(host, &claimed.recipient, PEER_LOOKUP_WITHIN).await {
             Looked::Found(found) => found,
             Looked::NoSuchAddress => return Outcome::Refused(DeliveryFailure::NoSuchAddress),
             Looked::NoAnswer => return Outcome::TryAgain(DeliveryFailure::Unreachable),
         };
-        let signed =
-            sending::sign_waiting_ask(host, &sender, &claimed.thread, &claimed.message_id, &found);
+        let signed = sending::sign_waiting_copy(host, &sender, &claimed.message_id, &found);
         match signed.await {
             Ok(Waited::Signed { envelope, identity }) => {
                 claimed.message_id = envelope.id.to_string();
                 claimed.envelope = envelope.compact;
                 claimed.sender_identity = identity;
             }
-            Ok(Waited::NotToGo) => return Outcome::Withdrawn,
+            Ok(Waited::NotToGo) => return Outcome::NotToGo,
             Ok(Waited::TooLate) => return Outcome::Expired,
             Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
         }
@@ -950,7 +938,7 @@ async fn verified(host: &Host, claimed: &Claimed, now: u64) -> Result<VerifiedEn
     }
 }
 
-/// How long the worker gives another host to answer a lookup for an ask that waited.
+/// How long the worker gives another host to answer a lookup for a copy that waited.
 const PEER_LOOKUP_WITHIN: Duration = Duration::from_secs(3);
 
 /// Posts a delivery and reads what the peer said, by `classify`, within a time for its size.
@@ -1008,7 +996,7 @@ fn delivery_timeout(bytes: usize) -> Duration {
 /// Whether a success names this message. Marking a message delivered erases the only copy, so a parked
 /// domain or a misrouted proxy answering 200 mustn't count. A hostile peer can still say this, and only
 /// signed receipts can show more. Stops reading past the limit, as the peer decides how much it sends.
-async fn says_it_took(mut response: reqwest::Response, message_id: &MessageId) -> bool {
+async fn says_it_took(mut response: reqwest::Response, message_id: &CopyId) -> bool {
     let mut body = Vec::new();
     loop {
         match response.chunk().await {
@@ -1021,7 +1009,7 @@ async fn says_it_took(mut response: reqwest::Response, message_id: &MessageId) -
     }
 }
 
-fn names_message(answer: &[u8], message_id: &MessageId) -> bool {
+fn names_message(answer: &[u8], message_id: &CopyId) -> bool {
     serde_json::from_slice::<Accepted>(answer).is_ok_and(|named| named.message_id == *message_id)
 }
 
@@ -1063,7 +1051,7 @@ mod tests {
         from_host: &str,
         proof_key: &SigningKey,
         identity: Option<&str>,
-    ) -> (Delivery, MessageId) {
+    ) -> (Delivery, CopyId) {
         let key = SigningKey::generate().unwrap();
         let sender = Identity::create(
             &key,
@@ -1073,7 +1061,7 @@ mod tests {
         .unwrap();
         let now = unix_now();
         let signed = sign_envelope(&key, &sender, sender.id(), String::new(), now, 60).unwrap();
-        let message = claimed_message_id(&signed.compact).unwrap();
+        let message = claimed_copy_id(&signed.compact).unwrap();
         let proof =
             DeliveryProof::sign(proof_key, &message, from_host, "host.example", now).unwrap();
         let delivery = Delivery {
@@ -1092,7 +1080,7 @@ mod tests {
         let peer = SigningKey::generate().unwrap();
         let pinned = peer.public_key();
         // It logs a refusal, so it listens the way the test of that does.
-        let check = |delivery: &Delivery, message: &MessageId| {
+        let check = |delivery: &Delivery, message: &CopyId| {
             logged(|| checked(delivery, message, &pinned, true, "host.example", unix_now())).0
         };
         let anyone = SigningKey::generate().unwrap();
@@ -1152,7 +1140,7 @@ mod tests {
 
     #[test]
     fn only_an_answer_naming_this_message_counts_as_taking_it() {
-        let id = |text: &str| -> MessageId {
+        let id = |text: &str| -> CopyId {
             serde_json::from_value(serde_json::json!(format!("{text}{}", "0".repeat(31)))).unwrap()
         };
         let ours = id("a");
@@ -1181,7 +1169,7 @@ mod tests {
     /// for a month, or an agent told another reason than the one its message ended for.
     #[test]
     fn only_a_v1_word_under_its_own_status_ends_an_account_agents_message() {
-        use DeliveryFailure::{Malformed, NoSuchAddress, NotAccepted, TooEarly, TooManyWaiting};
+        use DeliveryFailure::{Malformed, NoSuchAddress, NotAccepted, TooManyWaiting};
         for (status, word, reason) in [
             (StatusCode::NOT_FOUND, NoSuchAddress, Reason::NoSuchAddress),
             (StatusCode::FORBIDDEN, NotAccepted, Reason::NotAccepted),
@@ -1211,8 +1199,8 @@ mod tests {
             Outcome::TryAgain(DeliveryFailure::RecipientNotFound)
         );
         assert_eq!(
-            classify(StatusCode::TOO_EARLY, Some(TooEarly)),
-            Outcome::TryAgain(TooEarly)
+            classify(StatusCode::TOO_EARLY, None),
+            Outcome::TryAgain(DeliveryFailure::PeerBusy)
         );
         assert_eq!(
             classify(StatusCode::FORBIDDEN, Some(DeliveryFailure::NotAPeer)),

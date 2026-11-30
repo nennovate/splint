@@ -149,7 +149,7 @@ pub struct Settings {
     pub key_file: PathBuf,
     pub new_host_key: bool,
     cleanup_every: Duration,
-    keep_requests: Duration,
+    keep_threads: Duration,
     kept_names: accounts::names::KeptNames,
 }
 
@@ -218,8 +218,8 @@ pub fn settings() -> Result<Settings, Stopped> {
         ),
         Err(_) => CLEANUP_EVERY,
     };
-    let keep_requests =
-        operator::keep_requests_from(env::var(operator::KEEP_REQUESTS_SETTING).ok().as_deref())?;
+    let keep_threads =
+        operator::keep_threads_from(env::var(operator::KEEP_THREADS_SETTING).ok().as_deref())?;
     Ok(Settings {
         domain,
         peers,
@@ -233,7 +233,7 @@ pub fn settings() -> Result<Settings, Stopped> {
         key_file: PathBuf::from(required(own_id::KEY_FILE_SETTING)?),
         new_host_key,
         cleanup_every,
-        keep_requests,
+        keep_threads,
         kept_names: accounts::names::KeptNames::at_start()?,
     })
 }
@@ -254,7 +254,7 @@ async fn serve() -> Result<(), Stopped> {
         key_file,
         new_host_key,
         cleanup_every,
-        keep_requests,
+        keep_threads,
         kept_names,
     } = settings()?;
     let connections = connections::within_file_limit(limits.connections);
@@ -315,7 +315,7 @@ async fn serve() -> Result<(), Stopped> {
     tokio::spawn(threads::run_cleanup(
         host.clone(),
         cleanup_every,
-        keep_requests,
+        keep_threads,
     ));
     tokio::spawn(clock::run_keeper(host.clone(), cleanup_every));
     tokio::spawn(waits::run_listener(host.clone()));

@@ -213,11 +213,11 @@ def an_authority_the_host_trusts(run: real_hosts.Run) -> None:
         return
     ana, bea = host.account("ana@example.com", "ana", "desk"), host.account("bea@example.com", "bea", "desk")
     words = "Through the proxy, once it's trusted."
-    status, answer = ana.tool("ask", {"to": bea.address, "text": words})
-    request = answer.get("request", "")
-    check("without the proxy's authority, the host's TLS refuses it, and Ana's ask waits", status == 200
-          and wait_until(lambda: proxy.refused_handshakes > 0, real_hosts.ARRIVES_WITHIN) and word(ana, request)[0] == "sent",
-          (status, answer, proxy.connects, word(ana, request)))
+    status, answer = ana.tool("send", {"to": bea.address, "text": words})
+    thread = answer.get("thread", "")
+    check("without the proxy's authority, the host's TLS refuses it, and Ana's message waits", status == 200
+          and wait_until(lambda: proxy.refused_handshakes > 0, real_hosts.ARRIVES_WITHIN) and word(ana, thread)[0] in ("sent", "waiting"),
+          (status, answer, proxy.connects, word(ana, thread)))
     host.stop()
     host.settings["SSL_CERT_FILE"] = str(authority)
     proxy.shows_other_name, before = True, proxy.refused_handshakes
@@ -227,8 +227,8 @@ def an_authority_the_host_trusts(run: real_hosts.Run) -> None:
           and arrived(bea, words, 1) == "", (proxy.refused_handshakes, before))
     proxy.shows_other_name = False
     due_now(host)
-    check("control: with it and a certificate for the host's name, the ask is delivered", arrived(bea, words, 40) != ""
-          and wait_until(lambda: word(ana, request)[0] == "delivered", real_hosts.ARRIVES_WITHIN), word(ana, request))
+    check("control: with it and a certificate for the host's name, the message is delivered", arrived(bea, words, 40) != ""
+          and wait_until(lambda: word(ana, thread)[0] == "delivered", real_hosts.ARRIVES_WITHIN), word(ana, thread))
     check("every way out went through the proxy, to the host's name alone", proxy.opened > 0 and set(proxy.connects) == {f"CONNECT {PROXIED}:443"}, sorted(set(proxy.connects)))
     host.stop()
     proxy.close()
@@ -295,9 +295,8 @@ def nothing_past_a_certificate_nobody_vouches_for(run: real_hosts.Run) -> None:
         return
     ana = host.account("ana@example.com", "ana", "desk")
     for listener in (forged, plain):
-        status, answer = ana.tool("ask", {"to": f"x.y~{listener.domain}", "text": "A first contact, over TLS or not at all."})
-        check("control: the ask is taken, to be looked up", status == 200 and answer.get("state") == "sent", (status, answer))
-        ana.tool("close", {"request": answer.get("request", "")})
+        status, answer = ana.tool("send", {"to": f"x.y~{listener.domain}", "text": "A first contact, over TLS or not at all."})
+        check("control: the message is taken, to be looked up", status == 200 and [each["word"] for each in answer.get("delivery", [])] == ["waiting"], (status, answer))
     check("control: the host tried the peer whose certificate nobody vouches for, in TLS",
           wait_until(lambda: TLS_HANDSHAKE_RECORD in forged.first_bytes, real_hosts.ARRIVES_WITHIN), forged.first_bytes)
     check("and nothing got past the handshake", wait_until(lambda: bool(forged.tls_errors), 5) and forged.requests_read == 0, (forged.requests_read, forged.tls_errors))
@@ -319,8 +318,8 @@ def plain_http_never_goes_to_a_proxy(run: real_hosts.Run) -> None:
         return
     ana, bea = host.account("ana@example.com", "ana", "desk"), host.account("bea@example.com", "bea", "desk")
     words = "Delivered by this host to itself, over plain HTTP."
-    status, answer = ana.tool("ask", {"to": bea.address, "text": words})
-    check("an ask between its agents, which the host delivers to itself, arrives", status == 200 and arrived(bea, words) != "", (status, answer))
+    status, answer = ana.tool("send", {"to": bea.address, "text": words})
+    check("a message between its agents, which the host delivers to itself, arrives", status == 200 and arrived(bea, words) != "", (status, answer))
     check("with nothing for this machine sent to the proxy", proxy.first_bytes == [], proxy.first_bytes)
     logs = host.logged() + "\n".join(host.one_shot_logs).encode()
     check("and the proxy's password in neither its log nor a one-shot's", password.encode() not in logs)

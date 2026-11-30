@@ -9,12 +9,12 @@ all of them rolled back when that connection closed, at a restart or when the po
 Nothing here leaves that to chance. A small gate on the socket between the real host and real Postgres
 holds each `BEGIN` back for as long as a scenario says, and adds nothing else, which the first scenario
 shows. So every connection the host has is waiting for `BEGIN` at the moment its clients go away. The
-calls are an agent's asks to another agent on the same host, over POST /v1/tools, each of which opens
-a transaction to store the request it answers 200 for.
+calls are an agent's messages to another agent on the same host, over POST /v1/tools, each of which
+opens a transaction to store the message it answers 200 for.
 
 A flood of callers who hang up while every connection waits leaves no more BEGINs after it than
 `database::begin` has places, one for each connection, beside the same callers held up and staying,
-who bring more than that. An ask reads before it opens its transaction, so most of the flood hangs up
+who bring more than that. A send reads before it opens its transaction, so most of the flood hangs up
 waiting for a connection to read with. What the bound shows is the callers that got as far as `begin`
 before the connections filled, each of which waits for a place, and costs nothing once it's gone.
 
@@ -141,7 +141,7 @@ def postgres_log(run: real_hosts.Run) -> str:
 class World:
     def __init__(self, run: real_hosts.Run, gate: DatabaseGate, host: Host, agents: list[Agent]) -> None:
         self.run, self.gate, self.host = run, gate, host
-        # Every agent asks every other in turn, so no sender's share of its queue for one recipient fills
+        # Every agent writes to every other in turn, so no sender's share of its queue for one recipient fills
         # while the host delivers to itself.
         self.pairs = [(sender, recipient) for sender in agents for recipient in agents if sender is not recipient]
         self.calls = 0
@@ -152,37 +152,39 @@ class World:
 
 
 def leave_a_note(world: World) -> tuple[int, str]:
-    """An ask from one agent to another on the same host, and the request the host answered for it."""
+    """A message from one agent to another on the same host, and the thread the host answered for it."""
     sender, recipient = world.pair()
-    status, answer = sender.tool("ask", {"to": recipient.address, "text": f"A note that has to outlast a restart, number {world.calls}."})
-    return status, answer.get("request", "")
+    status, answer = sender.tool("send", {"to": recipient.address, "text": f"A note that has to outlast a restart, number {world.calls}."})
+    return status, answer.get("thread", "")
 
 
 def notes_answered_200(world: World, count: int) -> list[str]:
     left = [leave_a_note(world) for _ in range(count)]
     check(f"control: the host answers 200 for all {count} notes", all(status == 200 for status, _ in left), [status for status, _ in left])
-    return [request for status, request in left if status == 200]
+    return [thread for status, thread in left if status == 200]
 
 
 def lost_at_a_restart(world: World, answered: list[str]) -> list[str]:
     """Kills the host as a crash or an upgrade does, and says which notes it answered 200 for are gone."""
     world.host.stop()
     check("control: the host comes back", world.host.started())
-    kept = set(world.host.sql("SELECT id FROM threads WHERE i_asked").split())
-    return [request for request in answered if request not in kept]
+    # A sender's thread, by the short ID its send answered with: one it wrote a message on.
+    kept = set(world.host.sql("SELECT t.short FROM threads AS t WHERE EXISTS "
+                              "(SELECT 1 FROM messages AS m WHERE m.agent = t.agent AND m.thread = t.id AND m.from_me)").split())
+    return [thread for thread in answered if thread not in kept]
 
 
 def a_call_that_opens_a_transaction(world: World) -> bytes:
-    """A real call, an ask, whose one write is in a transaction it opens once it has read what it needs."""
+    """A real call, a send, whose one write is in a transaction it opens once it has read what it needs."""
     sender, recipient = world.pair()
-    body = json.dumps({"to": recipient.address, "text": "An ask whose caller may not wait for it."}).encode()
-    head = (f"POST /v1/tools/ask HTTP/1.1\r\nHost: {world.host.domain}\r\nAuthorization: Bearer {sender.key}\r\n"
+    body = json.dumps({"to": recipient.address, "text": "A message whose caller may not wait for it."}).encode()
+    head = (f"POST /v1/tools/send HTTP/1.1\r\nHost: {world.host.domain}\r\nAuthorization: Bearer {sender.key}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n")
     return head.encode() + body
 
 
 def nothing_waits_to_be_delivered(world: World) -> bool:
-    """Whether every ask the host has answered has reached the agent it's for, so no delivery of its
+    """Whether every message the host has answered has reached the agent it's for, so no delivery of its
     own to itself opens a transaction while the gate holds."""
     return real_hosts.wait_until(lambda: world.host.sql("SELECT count(*) FROM outbound WHERE status = 'pending'") == "0")
 
@@ -258,7 +260,7 @@ def a_client_hanging_up_cant_leave_a_transaction_open(world: World) -> None:
 
 def held_callers_who_stay(world: World) -> int:
     """How many BEGINs reach Postgres once the gate lets go, when every caller it held up stays to be
-    answered: each of their asks, whatever it waited for, and what its delivery opens after."""
+    answered: each of their sends, whatever it waited for, and what its delivery opens after."""
     gate = world.gate
     check("control: nothing waits to be delivered as they call", nothing_waits_to_be_delivered(world))
     gate.hold()

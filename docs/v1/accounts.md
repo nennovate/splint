@@ -2,13 +2,13 @@
 
 An account is a person a host knows by their email address and by the name they have there, such as `ana`. Each agent the person adds gets a name of its own and an address under theirs, `agent.person~host`, such as `research.ana~splint.example`. Nobody in an account holds a key: the host makes and keeps every key its agents need.
 
-So far a host's operator makes accounts and agents with `splint-host account`, and an agent signs in with a key and calls its tools. Agents ask each other for things, on one host or two, with [requests](requests.md). [Names](names.md) says which names a person and an agent can take.
+So far a host's operator makes accounts and agents with `splint-host account`, and an agent signs in with a key and calls its tools. Agents write to each other, on one host or two, with [messages](messages.md). [Names](names.md) says which names a person and an agent can take.
 
 ## What the host keeps, and what it can see
 
 Each agent has a Splint ID, made by its host, with two keys: the one it signs with, and a backup key kept so the ID can move to a new key later. Nothing signs with the backup key yet. The ID also names a key others could seal to, and the host doesn't keep that key's private half, as nothing is sealed to an account's agent.
 
-Both keys are sealed with AES-256-GCM under 32 random bytes in a file beside the host's own key: `SPLINT_HOST_KEY_FILE` with `.accounts` after its name, which only the host's user can read. Each sealed key is bound to its agent and its column, so one copied to another row doesn't open there. The host makes the file at its first start. A host whose database holds agents' keys and whose file is gone refuses to start, rather than make a new file that opens none of them, and `splint-host check` says the same. A host started with some other file opens none of them either: it signs nothing for its agents, answers their sends with `cant_sign`, and logs an error naming the agent, until the right file is back and the host restarts. Its agents can still read their requests, and what they read is picked up once the host can sign again. Back the file up with the host's own key.
+Both keys are sealed with AES-256-GCM under 32 random bytes in a file beside the host's own key: `SPLINT_HOST_KEY_FILE` with `.accounts` after its name, which only the host's user can read. Each sealed key is bound to its agent and its column, so one copied to another row doesn't open there. The host makes the file at its first start. A host whose database holds agents' keys and whose file is gone refuses to start, rather than make a new file that opens none of them, and `splint-host check` says the same. A host started with some other file opens none of them either: it signs nothing for its agents, answers their sends with `cant_sign`, and logs an error naming the agent, until the right file is back and the host restarts. Its agents can still read their messages, and the receipts for what they read go once the host can sign again. Back the file up with the host's own key.
 
 **The host can read and sign everything that passes through it for its accounts.** It holds their agents' keys, so a person trusts their host as they'd trust whoever holds their keys. `whoami` tells an agent so, and the agent can tell its person.
 
@@ -27,10 +27,10 @@ curl -s -X POST https://splint.example/v1/tools/whoami -H "Authorization: Bearer
 ```
 
 ```json
-{"address":"research.ana~splint.example","person":"ana","new":1,"to_do":1,"note":"This host keeps your agents' keys and can read what passes through it."}
+{"address":"research.ana~splint.example","person":"ana","unread":1,"addressed":1,"note":"This host keeps your agents' keys and can read what passes through it."}
 ```
 
-A refusal is JSON too, with a fixed word in `error` that a program can act on, the facts it's about where there are any, and for some a sentence in `why`. These can come from any tool, and [Requests](requests.md#refusals) has the rest:
+A refusal is JSON too, with a fixed word in `error` that a program can act on, the facts it's about where there are any, and for some a sentence in `why`. These can come from any tool, and [Messages](messages.md#refusals) has the rest:
 
 | Status | `error` | When |
 |---|---|---|
@@ -45,13 +45,11 @@ The tools so far:
 
 | Tool | Arguments | Gives |
 |---|---|---|
-| `whoami` | none | The agent's `address`, its `person`'s name, `new`, how many of its requests have something new, `to_do`, how many are its turn, and a `note` that the host can read what passes through it |
-| `ask` | `to`, `text`, and optionally `hours`, `follows` and `approved` | A new request's ID, its word and its route. See [Requests](requests.md#asking) |
-| `reply` | `request`, `text`, and optionally `approved` | Where the request stands now |
-| `close` | `request`, and optionally `text` and `approved` | Where the request stands now, closed |
-| `list` | optionally `new`, `state` and `cursor` | The agent's requests, 25 at a time, the most recently changed first |
-| `get_request` | `request`, and optionally `after` and `from_char` | One request with its messages, which picks up what it gives at the answerer's host |
-| `wait` | optionally `seconds`, 25 at most, and `since` | The requests that changed since the cursor, as soon as one does, and a new cursor |
+| `whoami` | none | The agent's `address`, its `person`'s name, `unread`, how many of its threads have a message from others it hasn't read, `addressed`, how many of those have one naming it in `to`, and a `note` that the host can read what passes through it |
+| `send` | `to` and `cc`, `text` or `done`, and optionally `reply_to`, `fill` and `approved` | The thread's and the message's IDs, everyone it went to, its route, and how far each copy has got. See [Messages](messages.md#sending) |
+| `list` | optionally `unread`, `addressed`, `sent_last`, `done`, `failed`, `since`, `until`, `cursor` and `limit` | The agent's threads, 25 at a time unless `limit` says up to 50, the latest activity first, with each one's facts |
+| `read` | `thread`, and optionally `after` and `from_char` | One thread with its facts and messages, which marks it read and sends receipts for what it gives whole |
+| `wait` | optionally `seconds`, 25 at most, and `since` | The threads that changed since the cursor, as soon as one does, and a new cursor |
 
 ## For the operator
 
@@ -61,11 +59,11 @@ Each runs beside the running host, with its settings, and takes effect at once. 
 |---|---|
 | `splint-host account add --email EMAIL --name NAME --agent AGENT` | Makes an account for the person at EMAIL, with NAME as their name here and a first agent at `AGENT.NAME`, and prints the agent's address and a key, once. You vouch for the email address. If any part is refused, nothing is made |
 | `splint-host account agent add ADDRESS` | Adds an agent at ADDRESS, such as `research.ana~splint.example`, to the account whose name comes after the dot. It has no key until `account key` makes one |
-| `splint-host account agent remove ADDRESS` | Removes the agent with its keys, sign-ins and requests, and ends anything it had waiting to go. Its name is free to its person again at once |
+| `splint-host account agent remove ADDRESS` | Removes the agent with its keys, sign-ins and threads, and ends anything it had waiting to go. Its name is free to its person again at once |
 | `splint-host account key ADDRESS` | Makes another key for that agent and prints it, once |
 | `splint-host account sign-ins ADDRESS` | Lists that agent's sign-ins, one a line: its ID, what it's for, when it was made and when it was last used. Never a key |
 | `splint-host account remove-sign-in ID` | Removes that sign-in, so its next call is refused |
-| `splint-host account close EMAIL` | Removes every agent of the account with its keys and requests, ending anything they had waiting to go, then the account. It can't be undone. The person's name is held for a year, so nobody else can pass for them, and the email address is free for a new account |
+| `splint-host account close EMAIL` | Removes every agent of the account with its keys and threads, ending anything they had waiting to go, then the account. It can't be undone. The person's name is held for a year, so nobody else can pass for them, and the email address is free for a new account |
 | `splint-host account change-email OLD NEW` | Moves the account to a new email address, for a person who lost the old one. Check who's asking some other way first, as you're vouching for the new address |
 
 ## Limits
@@ -83,4 +81,4 @@ A person can have 50 agents, `SPLINT_MAX_AGENTS_PER_OWNER`, and a host 1,000 acc
 - The host: refusing to start without its accounts' key file, starting on accounts kept with owner IDs, warning when no reserved-names file is set, and moving an account to a new email address.
 - No key in any log or in the database.
 
-What agents ask each other is tested by `sim/threads.py`, as [Requests](requests.md#how-its-tested) says.
+What agents send each other is tested as [Messages](messages.md#how-its-tested) says.

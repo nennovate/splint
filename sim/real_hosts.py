@@ -6,7 +6,7 @@ host its own database, port and folder. A Host starts and stops the real program
 one-shots with its own settings or changes to them, makes an account with `account()`, and calls a
 tool over /v1/tools with `tool()`. A host can listen at an address of its own apart from the name its
 agents' addresses carry, for a sim that puts something in front of it. What an agent reads of its
-requests is here too (`listed`, `word`, `arrived`, `messages`), and what a host holds of them. Every
+threads is here too (`listed`, `word`, `arrived`, `messages`), and what a host holds of them. Every
 check prints one line, and the run fails if any did. Whatever the run started, it stops at the end, on
 a failure, or on SIGTERM or SIGHUP, and nothing it didn't start, a start that fails halfway included.
 
@@ -14,9 +14,10 @@ A host's peers file holds deliveries with nothing stopped: `block()` names anoth
 this host then neither calls nor takes deliveries from, and `unblock()` empties it again. Each returns
 once the running host says it goes by the new file.
 
-What a forger can make is here too: a key of its own (`new_key`, `new_identity`, padded if asked), an
-envelope signed with any key (`signed_envelope`, its header respelled if asked), and a host's delivery
-proof signed with any host's key file (`delivery_proof`), posted straight to a host with `deliver()`,
+What a forger can make is here too: a key of its own (`new_key`, `new_identity`, padded if asked), a
+body in its one encoding (`body`, or `message` for a new one), an envelope signed with any key
+(`signed_envelope`, its header respelled if asked), and a host's delivery proof signed with any host's
+key file (`delivery_proof`), posted straight to a host with `deliver()`,
 from any network a proxy could name. A sim that holds a host's key file forges as that host would, and
 one with a key of its own as anyone could. sim/other_hosts.py has a whole host of a forger's own.
 
@@ -55,8 +56,8 @@ POSTGRES_IMAGE = "postgres:16-alpine"
 # Everything here is on 127.0.0.1, and a real server refuses both of these.
 PLAIN_HTTP_FOR_TESTS = {"SPLINT_SCHEME": "http", "SPLINT_TEST_ONLY_PLAIN_HTTP": "yes"}
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
-# The tools whose `text` goes out in a message.
-WORDS_GO_OUT = ("ask", "reply", "close")
+# The tool whose `text` goes out in a message.
+WORDS_GO_OUT = ("send",)
 WAIT_SECONDS = 30
 # How long a message between two running hosts takes, at most, on a busy machine.
 ARRIVES_WITHIN = 10
@@ -269,13 +270,14 @@ def payload_of(envelope: str) -> dict:
     return json.loads(decode(envelope.split(".")[1]))
 
 
-def message_id_of(envelope: str) -> str:
+def copy_id_of(envelope: str) -> str:
+    """An envelope's copy ID: the SHA-256 of what was signed."""
     return hashlib.sha256(decode(envelope.split(".")[1])).hexdigest()
 
 
 def delivery_proof(host_key: Path, envelope: str, from_host: str, to_host: str) -> str:
     """A delivery proof, as the host whose key file this is signs one."""
-    proof = {"message": message_id_of(envelope), "from_host": from_host, "to_host": to_host, "issued_at": int(time.time())}
+    proof = {"message": copy_id_of(envelope), "from_host": from_host, "to_host": to_host, "issued_at": int(time.time())}
     return sign_jws(host_key, "splint-delivery", compact_json(proof))
 
 
@@ -299,73 +301,128 @@ def said(done: subprocess.CompletedProcess, label: str) -> str:
     return ""
 
 
-def listed(agent: "Agent", request: str) -> dict:
-    """The request as the agent's `list` gives it, or nothing."""
-    status, answer = agent.tool("list", {})
-    if status != 200:
-        return {}
-    return next((each for each in answer.get("requests", []) if each["request"] == request), {})
+def threads(agent: "Agent", **filters: object) -> list[dict]:
+    """The agent's threads as `list` gives them, every page of them, the latest activity first."""
+    found, cursor = [], None
+    while True:
+        status, answer = agent.tool("list", {**filters, "limit": 50, **({"cursor": cursor} if cursor else {})})
+        if status != 200:
+            return found
+        found += answer.get("threads", [])
+        cursor = answer.get("cursor")
+        if not answer.get("more") or not cursor:
+            return found
 
 
-def word(agent: "Agent", request: str) -> tuple:
-    """The request's word as its agent's `list` reads it: its state, who closed it, whether it's the
-    agent's to do, and why it failed."""
-    found = listed(agent, request)
-    return found.get("state"), found.get("closed_by"), found.get("to_do"), found.get("reason")
+def listed(agent: "Agent", thread: str) -> dict:
+    """The thread as the agent's `list` gives it, or nothing."""
+    return next((each for each in threads(agent) if each["thread"] == thread), {})
+
+
+def word(agent: "Agent", thread: str, address: str | None = None) -> tuple:
+    """How far the agent's latest message on the thread got with one recipient, as its `list` reads it:
+    the delivery word and why, for `address`, or for the first recipient when there's no `address`."""
+    delivery = listed(agent, thread).get("your_latest", {}).get("delivery", [])
+    each = next((each for each in delivery if address in (None, each["address"])), {})
+    return each.get("word"), each.get("reason")
+
+
+def words_of(agent: "Agent", thread: str) -> dict[str, str]:
+    """The delivery word of each copy of the agent's latest message on the thread, by recipient."""
+    return {each["address"]: each["word"] for each in listed(agent, thread).get("your_latest", {}).get("delivery", [])}
 
 
 def arrived(agent: "Agent", words: str, within: float = ARRIVES_WITHIN) -> str:
-    """The agent's request whose latest message is the other side's with these words, once it's there,
-    or nothing."""
+    """The agent's thread whose latest message is someone else's with these words, once it's there, or
+    nothing."""
     def find() -> str:
-        for each in agent.tool("list", {})[1].get("requests", []):
+        for each in agent.tool("list", {"limit": 50})[1].get("threads", []):
             if each.get("latest", {}).get("untrusted", {}).get("text") == words:
-                return each["request"]
+                return each["thread"]
         return ""
 
     wait_until(lambda: bool(find()), within)
     return find()
 
 
-def messages(agent: "Agent", request: str) -> list[dict]:
-    return agent.tool("get_request", {"request": request})[1].get("messages", [])
+def messages(agent: "Agent", thread: str) -> list[dict]:
+    """The thread's messages as `read` gives them, which marks them read and sends receipts, as any read
+    does."""
+    return agent.tool("read", {"thread": thread})[1].get("messages", [])
 
 
 def texts_here(agent: "Agent") -> list[str]:
-    """The latest words of each of the agent's requests, as its list shows them."""
+    """The latest words of each of the agent's threads, as its list shows them."""
     found = []
-    for each in agent.tool("list", {})[1].get("requests", []):
+    for each in threads(agent):
         latest = each.get("latest", {})
         found.append(latest.get("text") or latest.get("untrusted", {}).get("text"))
     return found
 
 
-def stored(host: "Host", message_id: str) -> int:
-    return int(host.sql(f"SELECT count(*) FROM messages WHERE id = '{message_id}'"))
+def quoted(text: str) -> str:
+    """Words as an SQL literal."""
+    return "'" + text.replace("'", "''") + "'"
+
+
+def stored(host: "Host", copy_id: str) -> int:
+    """How many messages this host stored from the envelope with this copy ID."""
+    return int(host.sql(f"SELECT count(*) FROM messages WHERE copy_id = '{copy_id}'"))
 
 
 def thread_messages(host: "Host", thread_id: str) -> int:
-    return int(host.sql(
-        f"SELECT count(*) FROM messages JOIN threads ON threads.agent = messages.agent AND threads.id = messages.thread "
-        f"WHERE threads.thread_id = '{thread_id}'"))
+    """How many messages this host holds on a thread, for all its agents, by the thread's own ID."""
+    return int(host.sql(f"SELECT count(*) FROM messages WHERE thread = '{thread_id}'"))
+
+
+def thread_id_of(host: "Host", thread: str) -> str:
+    """A thread's own ID, the ID of the message that started it, from its short ID at this host."""
+    return host.sql(f"SELECT id FROM threads WHERE short = '{thread}'")
 
 
 def envelope_of(host: "Host", text: str) -> tuple[str, str]:
-    """A real message one of this host's agents sent, by its words: its ID and its envelope, as anyone
-    who saw it pass could keep it."""
-    found = host.sql(f"SELECT id || ' ' || envelope FROM messages WHERE from_me AND text = '{text}'")
-    message_id, _, envelope = found.partition(" ")
-    return message_id, envelope
+    """A real message that reached one of this host's agents, by its words: its copy ID and its
+    envelope, as anyone who saw it pass could keep it."""
+    found = host.sql(f"SELECT copy_id || ' ' || envelope FROM messages WHERE NOT from_me AND text = {quoted(text)} ORDER BY seq LIMIT 1")
+    copy_id, _, envelope = found.partition(" ")
+    return copy_id, envelope
 
 
-def thread_id_of(host: "Host", request: str) -> str:
-    return host.sql(f"SELECT thread_id FROM threads WHERE id = '{request}'")
+def copy_ids(host: "Host", text: str) -> dict[str, str]:
+    """The copy ID of each copy of a message this host's agent sent with these words, by recipient."""
+    found = host.sql(
+        "SELECT c.recipient || ' ' || c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message "
+        f"WHERE m.from_me AND m.text = {quoted(text)}")
+    return dict(line.split(" ", 1) for line in found.splitlines() if line)
+
+
+def message_ids(host: "Host", text: str) -> tuple[str, str]:
+    """The message ID and the thread ID of a message this host holds with these words."""
+    found = host.sql(f"SELECT id || ' ' || thread FROM messages WHERE text = {quoted(text)} ORDER BY seq LIMIT 1")
+    message_id, _, thread_id = found.partition(" ")
+    return message_id, thread_id
+
+
+def new_id() -> str:
+    """A message's own ID, as its author's host makes one: 64 random lowercase hex characters."""
+    return os.urandom(32).hex()
 
 
 def body(**fields) -> str:
-    """A thread body in its one encoding: its keys in the order the protocol gives them."""
-    order = ("on", "from", "follows", "approved", "close", "picked_up", "text", "files")
+    """A body in its one encoding, a message's or a receipt's: its keys in the order the protocol gives
+    them, and only those given."""
+    order = ("id", "thread", "reply_to", "from", "to", "cc", "done", "approved", "text", "files", "read")
     return json.dumps({key: fields[key] for key in order if key in fields}, separators=(",", ":"), ensure_ascii=False)
+
+
+def message(author: str, to: list[str], text: str | None = None, cc: list[str] | None = None, **fields) -> str:
+    """A message from `author` in its one encoding, with an ID of its own, which starts a thread unless
+    `thread` names one. An empty `to` or `cc` is left out, as the protocol writes one."""
+    own = fields.pop("id", None) or new_id()
+    named = {"to": list(to)} if to else {}
+    named |= {"cc": list(cc)} if cc else {}
+    said = {"text": text} if text is not None else {}
+    return body(id=own, thread=fields.pop("thread", None) or own, **{"from": author}, **named, **said, **fields)
 
 
 class Postgres:
