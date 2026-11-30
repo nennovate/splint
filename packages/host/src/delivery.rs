@@ -29,8 +29,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use splint_core::thread::Reason;
 use splint_core::{
-    DeliveryFailure, DeliveryProof, Identity, MessageId, PublicKey, SplintId, VerifiedEnvelope,
-    canonical_domain, claimed_message_id, unix_now,
+    CopyId, DeliveryFailure, DeliveryProof, Identity, PublicKey, SplintId, VerifiedEnvelope,
+    canonical_domain, claimed_copy_id, unix_now,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
@@ -131,7 +131,7 @@ pub fn routes() -> Router<Arc<Host>> {
 
 #[derive(Serialize, Deserialize)]
 struct Accepted {
-    message_id: MessageId,
+    message_id: CopyId,
 }
 
 /// A message as the room for it in its sender's queue is counted.
@@ -290,7 +290,7 @@ struct Delivery {
 /// and only that peer can make one, so a call from anyone else gets no further.
 fn checked(
     delivery: &Delivery,
-    message: &MessageId,
+    message: &CopyId,
     peer_key: &PublicKey,
     named: bool,
     to_host: &str,
@@ -352,7 +352,7 @@ async fn receive(
         return Err(ApiError::NotAPeer);
     }
     let now = unix_now();
-    let message = claimed_message_id(&delivery.envelope).map_err(ApiError::malformed)?;
+    let message = claimed_copy_id(&delivery.envelope).map_err(ApiError::malformed)?;
     let source = overload::source_of(&headers);
     let mut peer_key = host_identity::key_for_delivery(&host, from_host, &source).await?;
     let named = list.names(from_host);
@@ -860,7 +860,7 @@ async fn note_sent_to(host: &Host, agent: &str, to: &str) -> Result<(), sqlx::Er
 
 /// One try at a message: its agent still has to be here, and an ask that waited for its lookup is
 /// looked up again and, once found, signed under its thread's row lock. Its queued row then goes by its
-/// `MessageId`.
+/// `CopyId`.
 async fn attempt(host: &Host, claimed: &mut Claimed) -> Outcome {
     let Ok(sender) =
         serde_json::from_value::<SplintId>(serde_json::Value::String(claimed.sender.clone()))
@@ -1008,7 +1008,7 @@ fn delivery_timeout(bytes: usize) -> Duration {
 /// Whether a success names this message. Marking a message delivered erases the only copy, so a parked
 /// domain or a misrouted proxy answering 200 mustn't count. A hostile peer can still say this, and only
 /// signed receipts can show more. Stops reading past the limit, as the peer decides how much it sends.
-async fn says_it_took(mut response: reqwest::Response, message_id: &MessageId) -> bool {
+async fn says_it_took(mut response: reqwest::Response, message_id: &CopyId) -> bool {
     let mut body = Vec::new();
     loop {
         match response.chunk().await {
@@ -1021,7 +1021,7 @@ async fn says_it_took(mut response: reqwest::Response, message_id: &MessageId) -
     }
 }
 
-fn names_message(answer: &[u8], message_id: &MessageId) -> bool {
+fn names_message(answer: &[u8], message_id: &CopyId) -> bool {
     serde_json::from_slice::<Accepted>(answer).is_ok_and(|named| named.message_id == *message_id)
 }
 
@@ -1063,7 +1063,7 @@ mod tests {
         from_host: &str,
         proof_key: &SigningKey,
         identity: Option<&str>,
-    ) -> (Delivery, MessageId) {
+    ) -> (Delivery, CopyId) {
         let key = SigningKey::generate().unwrap();
         let sender = Identity::create(
             &key,
@@ -1073,7 +1073,7 @@ mod tests {
         .unwrap();
         let now = unix_now();
         let signed = sign_envelope(&key, &sender, sender.id(), String::new(), now, 60).unwrap();
-        let message = claimed_message_id(&signed.compact).unwrap();
+        let message = claimed_copy_id(&signed.compact).unwrap();
         let proof =
             DeliveryProof::sign(proof_key, &message, from_host, "host.example", now).unwrap();
         let delivery = Delivery {
@@ -1092,7 +1092,7 @@ mod tests {
         let peer = SigningKey::generate().unwrap();
         let pinned = peer.public_key();
         // It logs a refusal, so it listens the way the test of that does.
-        let check = |delivery: &Delivery, message: &MessageId| {
+        let check = |delivery: &Delivery, message: &CopyId| {
             logged(|| checked(delivery, message, &pinned, true, "host.example", unix_now())).0
         };
         let anyone = SigningKey::generate().unwrap();
@@ -1152,7 +1152,7 @@ mod tests {
 
     #[test]
     fn only_an_answer_naming_this_message_counts_as_taking_it() {
-        let id = |text: &str| -> MessageId {
+        let id = |text: &str| -> CopyId {
             serde_json::from_value(serde_json::json!(format!("{text}{}", "0".repeat(31)))).unwrap()
         };
         let ours = id("a");

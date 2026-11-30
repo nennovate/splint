@@ -1,6 +1,6 @@
 //! What an agent reads of its requests: each one's word, reason and whether it's this agent's turn,
-//! worked out as it's read by splint-core's `thread::word`, from the thread's row and the two messages
-//! its pointers name; and each request's messages, in the order this host stored them.
+//! worked out as it's read by [`word::word`], from the thread's row and the two messages its pointers
+//! name; and each request's messages, in the order this host stored them.
 //!
 //! What the other side wrote is shown under `untrusted`, with hidden and bidi characters shown as their
 //! codes, apart from Splint's own facts about it, and an answer holding any ends with one reminder.
@@ -9,12 +9,13 @@
 //! asker's host.
 
 use serde::Serialize;
-use splint_core::thread::{self, Reason, Summary, Word, with_hidden_shown};
-use splint_core::{MessageId, SplintId, unix_now};
+use splint_core::thread::{Reason, with_hidden_shown};
+use splint_core::{CopyId, SplintId, unix_now};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use super::send;
+use super::word::{self, Summary, Word};
 use crate::api_error::{ApiError, ToolRefusal};
 use crate::{Host, answers, database};
 
@@ -146,7 +147,7 @@ impl Thread {
     }
 
     fn word(&self, now: u64) -> (Word, Option<Reason>, bool) {
-        thread::word(&self.summary, now)
+        word::word(&self.summary, now)
     }
 
     fn listed(self, now: u64) -> Listed {
@@ -539,7 +540,7 @@ pub async fn read(
     let mut messages = Vec::new();
     let mut room = answers::PAGE_BYTES;
     let mut read_through = None;
-    let mut picked_up: Vec<(i64, MessageId)> = Vec::new();
+    let mut picked_up: Vec<(i64, CopyId)> = Vec::new();
     let mut untrusted = false;
     // Where the next read starts: the first message not given whole, and in it the first character
     // not given.
@@ -597,7 +598,7 @@ pub async fn read(
     if !picked_up.is_empty() && locked.closed_by.is_none() {
         picked_up.sort_by(|left, right| right.0.cmp(&left.0));
         picked_up.truncate(MOST_PICKED_UP);
-        let ids: Vec<MessageId> = picked_up.into_iter().map(|(_, id)| id).collect();
+        let ids: Vec<CopyId> = picked_up.into_iter().map(|(_, id)| id).collect();
         let queued =
             match send::queue_receipt(host, &mut reading, agent, request, &locked, &ids).await {
                 // Reading needs no key. Its host logged why it can't sign.
@@ -605,7 +606,7 @@ pub async fn read(
                 queued => queued?,
             };
         if queued {
-            let named: Vec<&str> = ids.iter().map(MessageId::as_str).collect();
+            let named: Vec<&str> = ids.iter().map(CopyId::as_str).collect();
             sqlx::query(
                 "UPDATE messages SET picked_up_at = now()
                  WHERE agent = $1 AND thread = $2 AND id = ANY($3) AND picked_up_at IS NULL",
@@ -648,7 +649,7 @@ pub async fn read(
     })
 }
 
-fn read_id(row: &PgRow) -> Result<MessageId, ApiError> {
+fn read_id(row: &PgRow) -> Result<CopyId, ApiError> {
     serde_json::from_value(serde_json::Value::String(row.try_get("id")?))
         .map_err(|_| ApiError::Unavailable)
 }

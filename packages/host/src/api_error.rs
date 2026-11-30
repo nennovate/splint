@@ -4,9 +4,10 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use splint_core::DeliveryFailure;
-use splint_core::thread::{ClosedBy, Reason};
+use splint_core::thread::Reason;
 
 use crate::threads;
+use crate::threads::word::ClosedBy;
 
 /// Set when a host says the envelope itself is at fault, or that it doesn't take deliveries from the
 /// sending host, and not on any other refusal. A status alone can't say this: a 400 can also mean a

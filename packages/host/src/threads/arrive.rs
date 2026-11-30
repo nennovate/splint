@@ -9,8 +9,8 @@
 //! thread not held here yet is too early, and its host tries again. A repeat stores nothing, and is
 //! answered as delivered, so its host stops sending it.
 
-use splint_core::thread::{Body, Shape};
-use splint_core::{VerifiedEnvelope, parse_address};
+use splint_core::thread::{Body, Message, MessageId};
+use splint_core::{CopyId, VerifiedEnvelope, parse_address};
 use sqlx::{Postgres, Transaction};
 
 use super::{NewMessage, PROVEN_BY_HOST, SPLINT_ROUTE};
@@ -30,11 +30,12 @@ pub async fn take(
 ) -> Result<(), ApiError> {
     let body = Body::parse(envelope.body()).map_err(|_| malformed())?;
     let mut taking = database::begin(&host.db).await?;
-    match body.shape() {
-        Shape::First => first(&mut taking, envelope, &body, from_host, account).await?,
-        Shape::Later | Shape::Receipt => {
-            later(&mut taking, envelope, &body, from_host).await?;
+    match &body {
+        // A message that starts its thread names it by its own ID.
+        Body::Message(message) if message.thread == message.id => {
+            first(&mut taking, envelope, message, from_host, account).await?;
         }
+        _ => later(&mut taking, envelope, &body, from_host).await?,
     }
     taking.commit().await?;
     tracing::info!(
@@ -45,12 +46,12 @@ pub async fn take(
     Ok(())
 }
 
-/// The file references a body carries, as they're stored.
-fn files_of(body: &Body) -> Option<String> {
-    if body.files.is_empty() {
+/// The file references a message carries, as they're stored.
+fn files_of(message: &Message) -> Option<String> {
+    if message.files.is_empty() {
         return None;
     }
-    let files: Vec<serde_json::Value> = body
+    let files: Vec<serde_json::Value> = message
         .files
         .iter()
         .map(|file| {
@@ -68,11 +69,11 @@ fn files_of(body: &Body) -> Option<String> {
 async fn first(
     taking: &mut Transaction<'_, Postgres>,
     envelope: &VerifiedEnvelope,
-    body: &Body,
+    message: &Message,
     from_host: &str,
     account: &str,
 ) -> Result<(), ApiError> {
-    let from = body.from.as_deref().ok_or_else(malformed)?;
+    let from = message.from.as_str();
     let (_, domain) = parse_address(from).map_err(|_| malformed())?;
     if domain != from_host {
         return Err(malformed());
@@ -104,7 +105,7 @@ async fn first(
     .bind(agent)
     .bind(super::new_id()?)
     .bind(account)
-    .bind(envelope.id().as_str())
+    .bind(message.thread.as_str())
     .bind(from)
     .bind(sender)
     .bind(from_host)
@@ -112,19 +113,19 @@ async fn first(
     .bind(i64::try_from(envelope.expires_at()).unwrap_or(i64::MAX))
     .bind(from_new)
     .bind(address_changed)
-    .bind(body.follows.as_ref().map(|follows| follows.as_str()))
+    .bind(None::<&str>)
     .fetch_optional(&mut **taking)
     .await?;
     let Some(request) = request else {
         return Ok(());
     };
-    store(taking, envelope, body, from_host, &request).await
+    store(taking, envelope, message, from_host, &request).await
 }
 
 async fn store(
     taking: &mut Transaction<'_, Postgres>,
     envelope: &VerifiedEnvelope,
-    body: &Body,
+    message: &Message,
     from_host: &str,
     request: &str,
 ) -> Result<(), ApiError> {
@@ -135,10 +136,10 @@ async fn store(
         &NewMessage {
             id: envelope.id().as_str(),
             from_me: false,
-            closes: body.close,
-            text: &body.text,
-            files: files_of(body),
-            approved: body.approved,
+            closes: message.done,
+            text: &message.text,
+            files: files_of(message),
+            approved: message.approved,
             envelope: Some(envelope.compact()),
             sender_identity: None,
             proven: PROVEN_BY_HOST,
@@ -157,7 +158,10 @@ async fn later(
     from_host: &str,
 ) -> Result<(), ApiError> {
     let agent = envelope.recipient().as_str();
-    let on = body.on.as_ref().ok_or_else(malformed)?;
+    let on: &MessageId = match body {
+        Body::Message(message) => &message.thread,
+        Body::Receipt(receipt) => &receipt.thread,
+    };
     let thread: Option<(String, bool, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT id, i_asked, counterpart_id, counterpart_host FROM threads
          WHERE agent = $1 AND thread_id = $2 FOR UPDATE",
@@ -172,14 +176,17 @@ async fn later(
     {
         return Err(malformed());
     }
-    if body.shape() == Shape::Later {
-        return store(taking, envelope, body, from_host, &request).await;
-    }
+    let receipt = match body {
+        Body::Message(message) => {
+            return store(taking, envelope, message, from_host, &request).await;
+        }
+        Body::Receipt(receipt) => receipt,
+    };
     // A receipt says the answerer picked up messages of the asker's, which this agent is.
     if !i_asked {
         return Err(malformed());
     }
-    let named: Vec<&str> = body.picked_up.iter().map(|id| id.as_str()).collect();
+    let named: Vec<&str> = receipt.read.iter().map(CopyId::as_str).collect();
     let all_mine: bool = sqlx::query_scalar(
         "SELECT count(DISTINCT id) = cardinality(ARRAY(SELECT DISTINCT unnest($3::text[])))
          FROM messages WHERE agent = $1 AND thread = $2 AND from_me AND id = ANY($3)",

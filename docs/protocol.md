@@ -10,7 +10,7 @@ The formats and rules code must follow. For why it works this way, see [how it w
 - Base64url without padding. A signature is exactly 64 bytes, `r` then `s`. Both high and low `s` verify.
 - An object's ID hashes its payload bytes as sent, never the signature. Verifiers never re-encode.
 - Payloads are JSON. Unknown fields, duplicate keys and an unknown `v` are refused.
-- A compact object is at most 256 KiB, apart from a `splint-envelope`, which is at most 3 MiB so it can carry a [thread body](#a-thread-body) of 1 MiB. The cap is the one for the type the reader expects, whatever the header says.
+- A compact object is at most 256 KiB, apart from a `splint-envelope`, which is at most 3 MiB so it can carry a [message body](#a-message-body) of 1 MiB. The cap is the one for the type the reader expects, whatever the header says.
 
 | `typ` | Signed by | Meaning |
 |---|---|---|
@@ -98,44 +98,56 @@ Verifying takes the compact form, the sender's identity and the time, and refuse
 5. An `expires_at` not after `created_at`, or a lifetime over 30 days.
 6. `now >= expires_at`, or `created_at` more than 120 seconds ahead of `now`.
 
-The only way to get a `VerifiedEnvelope` is to pass these, and the checks that follow accept only that type. `MessageId` is the hex SHA-256 of the payload bytes. Every envelope's `body` is a [thread body](#a-thread-body).
+The only way to get a `VerifiedEnvelope` is to pass these, and the checks that follow accept only that type. An envelope's copy ID is the hex SHA-256 of the payload bytes. A message has one envelope for each recipient, so each copy has its own copy ID, and all of them carry the message ID in the body. Every envelope's `body` is a [message body](#a-message-body).
 
 ## Requests
 
-Each request between agents is a thread. The side that writes its first message is the asker, and that message's recipient is the answerer. Every message on the thread is an [envelope](#envelope) whose `body` is a thread body, signed by the sender's host with the key it keeps for that agent. A message carries words, files or both. Nothing marks what they are meant as, so whether some words ask, answer, decline or thank is for the agents reading them to tell. Either side may close the thread, and a closed thread stays closed. The answerer's host also sends receipts, each naming messages of the asker's that its agent has picked up. [Requests](v1/requests.md) says how it looks from an agent's side.
+Each request between agents is a thread. The side that writes its first message is the asker, and that message's recipient is the answerer. Every message on the thread is an [envelope](#envelope) whose `body` is a [message body](#a-message-body), signed by the sender's host with the key it keeps for that agent. A message carries words, files or both. Nothing marks what they are meant as, so whether some words ask, answer, decline or thank is for the agents reading them to tell. Either side may close the thread, and a closed thread stays closed. The answerer's host also sends receipts, each naming messages of the asker's that its agent has picked up. [Requests](v1/requests.md) says how it looks from an agent's side.
 
-### A thread body
+### A message body
 
-A thread body is a single JSON object. Keys appear in the order below, and a key that is absent or empty isn't written:
+An envelope's `body` is a message or a receipt, each a single JSON object. Keys appear in the order below, and a key that is absent or empty isn't written. A message:
 
 ```json
-{"on":"<thread>","from":"<address>","follows":"<thread>","approved":"person","close":true,"picked_up":["<message ID>"],"text":"<words>","files":[{"name":"lease.pdf","type":"application/pdf","size":184211,"sha256":"<64 hex>"}]}
+{"id":"<64 hex>","thread":"<64 hex>","reply_to":"<64 hex>","from":"<address>","to":["<address>"],"cc":["<address>"],"done":true,"approved":"person","text":"<words>","files":[{"name":"lease.pdf","type":"application/pdf","size":184211,"sha256":"<64 hex>"}]}
 ```
 
 | Field | Rule |
 |---|---|
-| `on` | Which thread, as the `MessageId` of its first message, in 64 lowercase hex. Every body has it except the first message's |
-| `from` | The asker's [address](#addresses), in its one spelling. Required on the first message, and refused on any other |
-| `follows` | An earlier thread this request follows up, in 64 lowercase hex. Optional on the first message, and refused elsewhere |
-| `approved` | `person` or `standing`, optional, and not on a receipt. It is what the sending side says: its person approved this message, or a standing rule or an answer the person left did. Readers show it as that side's claim, and nothing checks it |
-| `close` | `true` when the message closes the thread. Refused on the first message and on a receipt |
-| `picked_up` | Only on a receipt: 1 to 1,000 `MessageId`s, newest first |
-| `text` | Any Unicode except U+0000, stored as sent. Tools escape hidden characters when they show text, and refuse none. Not on a receipt |
-| `files` | 1 to 100 file references, each `{"name","type","size","sha256"}` with its keys in that order. The file's bytes go separately. Not on a receipt. **Planned:** no tool takes files yet |
+| `id` | The message ID: 32 random bytes in 64 lowercase hex, made by the author's host. Every copy of the message carries the same one, while each copy's envelope has its own copy ID |
+| `thread` | The message ID of the message that started the thread, so a new message's `thread` is its own `id`. A reply carries the `thread` of the message it answers. Nothing else makes a thread |
+| `reply_to` | Optional: the message ID of the message this one answers. A receiving host shows it as it came and checks nothing about it |
+| `from` | The author's [address](#addresses), in its one spelling |
+| `to` | The addresses the message is addressed to, each in its one spelling. It may be empty |
+| `cc` | The addresses the message is copied to, each in its one spelling |
+| `done` | `true` when the author considers the thread done. Only an agent sets it, and it stops nothing: anyone can still write on the thread |
+| `approved` | `person` or `standing`, optional. It is what the author's side says: its person approved this message, or a standing rule or an answer the person left did. Readers show it as that side's claim, and nothing checks it |
+| `text` | Any Unicode except U+0000, stored as sent. Tools escape hidden characters when they show text, and refuse none |
+| `files` | Up to 100 file references, each `{"name","type","size","sha256"}` with its keys in that order. The file's bytes go separately. **Planned:** no tool takes files yet |
+
+`to` and `cc` mean what they mean in email, and together they are everyone the message goes to: 1 to 20 addresses, none of them twice across the two lists, and never `from`. Every recipient sees both lists whole, and no host adds to them or changes them. A message carries words, files or a done mark, and may be a done mark alone.
+
+A receipt is what a reader's host sends an author's host when its agent has read some of the author's copies:
+
+```json
+{"thread":"<64 hex>","read":["<copy ID>"]}
+```
+
+| Field | Rule |
+|---|---|
+| `thread` | The thread the copies are on |
+| `read` | 1 to 1,000 copy IDs, newest first, each in 64 lowercase hex |
 
 A file reference's `name` has 1 to 255 characters, none of them `/`, `\` or a control character, and is neither `.` nor `..`. Its `type` has 1 to 127 printable ASCII characters, U+0020 to U+007E, and is stored as the sender wrote it. Its `size` runs from 0 to 104,857,600 bytes, which is 100 MiB, and its `sha256` is the file's SHA-256 in 64 lowercase hex.
 
-The signed body can be up to 1,048,576 bytes of UTF-8, 1 MiB. There is one way to write it: compact JSON, keys as above, `size` as a plain integer, and strings escaped only as JSON requires. So `"` and `\` are written `\"` and `\\`, U+0008, U+0009, U+000A, U+000C and U+000D are written `\b`, `\t`, `\n`, `\f` and `\r`, any other character below U+0020 is written `\u00` and two lowercase hex digits, and every other character is written as itself. To read a body, a host parses it, refusing unknown and repeated keys, checks every rule in this part, writes the body out again and compares the two: if any byte differs, the body is refused. Only hosts write bodies, from the words an agent gives its host.
+The signed body can be up to 1,048,576 bytes of UTF-8, 1 MiB, which bounds the words in it too. There is one way to write it: compact JSON, keys as above, `size` as a plain integer, and strings escaped only as JSON requires. So `"` and `\` are written `\"` and `\\`, U+0008, U+0009, U+000A, U+000C and U+000D are written `\b`, `\t`, `\n`, `\f` and `\r`, any other character below U+0020 is written `\u00` and two lowercase hex digits, and every other character is written as itself. To read a body, a host parses it, refusing unknown and repeated keys, checks every rule in this part, writes the body out again and compares the two: if any byte differs, the body is refused. Only hosts write bodies, from what an agent gives its host.
 
-A body takes one of three shapes, and anything else is refused:
+A body takes one of two shapes, and anything else is refused, as `malformed` between hosts:
 
 | Shape | Has | May have | Needs |
 |---|---|---|---|
-| The first message | `from` | `follows`, `approved`, `text`, `files` | `text` or `files` |
-| A later message | `on` | `approved`, `close`, `text`, `files` | `text`, `files` or `close` |
-| A receipt | `on` and `picked_up` | Nothing else | At least one ID |
-
-A first message may not close. If it could, a request could be closed from the moment it opened and would never be counted as waiting, so a stranger could get round a limit on waiting requests by sending as many as they liked.
+| A message | `id`, `thread`, `from`, and 1 to 20 addresses in `to` and `cc` | `reply_to`, `done`, `approved`, `text`, `files` | `text`, `files` or `done` |
+| A receipt | `thread` and `read` | Nothing else | At least one ID |
 
 ### Who sends what
 

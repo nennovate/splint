@@ -3,8 +3,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use splint_core::MessageId;
-use splint_core::thread::Approved;
+use splint_core::thread::{Approved, MessageId};
 
 use super::{Answer, Caller, Tool, ToolResult};
 use crate::Host;
@@ -29,7 +28,7 @@ struct Arguments {
     to: String,
     text: String,
     hours: Option<u64>,
-    follows: Option<MessageId>,
+    follows: Option<String>,
     approved: Option<Approved>,
 }
 
@@ -52,12 +51,11 @@ async fn ask(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResul
     if text.is_empty() {
         return Err(ApiError::BadRequest(NO_WORDS));
     }
-    if follows
-        .as_ref()
-        .is_some_and(|follows| !follows.is_well_formed())
-    {
-        return Err(ApiError::BadRequest(NOT_A_THREAD));
-    }
+    let follows = follows
+        .as_deref()
+        .map(MessageId::parse)
+        .transpose()
+        .map_err(|_| ApiError::BadRequest(NOT_A_THREAD))?;
     let asked = send::Ask {
         to: &to,
         text: &text,

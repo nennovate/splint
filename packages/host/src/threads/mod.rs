@@ -1,6 +1,6 @@
 //! Requests between accounts' agents. Each is a thread of signed messages that both sides' hosts keep,
 //! each its own copy: a host stores what its agent sends and what arrives for it, in the order it
-//! stored them, and works out the request's word from that alone, with splint-core's `thread::word`.
+//! stored them, and works out the request's word from that alone, with [`word::word`].
 //!
 //! Nothing on a thread is numbered, as no message refers to another, so storing one only needs the
 //! thread's row lock: whoever stores a message, sends one or signs an ask that waited takes it first.
@@ -16,6 +16,7 @@
 pub mod arrive;
 pub mod send;
 pub mod state;
+pub mod word;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,11 +24,12 @@ use std::time::Duration;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use splint_core::thread::{Approved, ClosedBy, Reason};
+use splint_core::thread::{Approved, Reason};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api_error::{ApiError, ToolRefusal};
 use crate::{Host, database};
+use word::ClosedBy;
 
 /// A thread and its messages hang from the agent, so removing the agent, or closing its account,
 /// takes them with it. Its count of changes has no foreign key, so counting one never waits on the
@@ -132,7 +134,7 @@ fn new_id() -> Result<String, ApiError> {
 }
 
 /// An ID for a message that has no envelope yet, as an ask waiting to be looked up: 64 hex, so it
-/// stands where its `MessageId` will, and random, so it names nothing else.
+/// stands where its `CopyId` will, and random, so it names nothing else.
 fn id_without_envelope() -> Result<String, ApiError> {
     let mut bytes = [0_u8; NO_ENVELOPE_ID_BYTES];
     SystemRandom::new()
@@ -191,7 +193,7 @@ async fn known<'e>(
 
 /// A message as it's stored on a thread.
 struct NewMessage<'a> {
-    /// Its `MessageId`, or for one with no envelope yet, an ID from [`id_without_envelope`].
+    /// Its `CopyId`, or for one with no envelope yet, an ID from [`id_without_envelope`].
     id: &'a str,
     from_me: bool,
     closes: bool,
@@ -370,11 +372,14 @@ pub async fn failed(
     if failed.rows_affected() == 0 {
         return Ok(());
     }
-    // A first message's ID is the thread's, or the thread has none, as for an ask that never left.
+    // The thread fails with the ask, its first message, which is this agent's earliest when it asked,
+    // and the only one while the ask hasn't left.
     let changed = next_change(&mut failing, agent).await?;
     sqlx::query(
         "UPDATE threads SET
-             failed = CASE WHEN thread_id IS NULL OR thread_id = $3 THEN $4 ELSE failed END,
+             failed = CASE WHEN thread_id IS NULL OR (i_asked AND $3 = (
+                     SELECT id FROM messages WHERE agent = $1 AND thread = $2 ORDER BY seq LIMIT 1))
+                 THEN $4 ELSE failed END,
              changed_seq = $5
          WHERE agent = $1 AND id = $2",
     )

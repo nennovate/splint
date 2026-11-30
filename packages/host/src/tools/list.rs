@@ -4,12 +4,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use splint_core::thread::Word;
 
 use super::{Answer, Caller, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
 use crate::threads::state;
+use crate::threads::word::Word;
 
 pub const TOOL: Tool = Tool {
     name: "list",

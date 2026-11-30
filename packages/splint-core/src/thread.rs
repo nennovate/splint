@@ -1,32 +1,40 @@
-//! A request between accounts: a thread of signed messages.
+//! What an envelope's body holds: a message, or a receipt.
 //!
-//! Every message is an unsealed envelope, and its body is a [`Body`]. What a message carries is words,
-//! files or both, with nothing to mark what they're meant as: the agents reading them tell. Either side
-//! may close the thread, and a closed thread stays closed. The answerer's host also sends receipts,
-//! each naming messages of the asker's that its agent has picked up.
+//! A message goes from its author to the addresses in its `to` and `cc`, which mean what they mean in
+//! email, and the author's host signs one envelope for each of them, all with the same body. The body's
+//! `id` is the message's own, made at random by that host, so every copy carries it, while each
+//! envelope's [`CopyId`] differs by recipient. A new message starts a thread, and its `thread` is its
+//! own `id`. A reply carries the `thread` of the message it answers, and nothing else defines a thread.
+//! The body has nothing that says what its words mean or who should answer: the agents reading it
+//! decide. A done mark is the author's word that it considers the thread done, and it stops nothing.
 //!
-//! Messages stand alone, none pointing to or relying on another, so nothing numbers them. Who has
-//! closed the thread is all the two hosts must agree on, and each gets it from the set of closes it
-//! holds. Anything else, such as whose turn it is, each host works out alone from its own copy, in
-//! [`word`]. See "Requests between accounts (v1)" in `docs/protocol.md`.
+//! A receipt is what a reader's host sends an author's host once its agent has read some of that
+//! author's copies on a thread. See "A message body" in `docs/protocol.md`.
 
+use std::fmt;
+
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::identity::is_sha256_hex;
+use crate::identity::{hex, is_sha256_hex};
 use crate::jws::MAX_ENVELOPE_LEN;
-use crate::{Error, MessageId, parse_address};
+use crate::{CopyId, Error, parse_address};
 
-/// The most a body can be, in bytes of UTF-8, measured on what is signed.
+/// The most a body can be, in bytes of UTF-8, measured on what is signed. Words are never shorter
+/// written out in JSON than they are, so this bounds them too.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// The most addresses one message goes to, in `to` and `cc` together.
+pub const MAX_RECIPIENTS: usize = 20;
 /// The most files one message can name.
 pub const MAX_FILES: usize = 100;
 /// The largest file a message can name, in bytes.
 pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
-/// The most messages one receipt can name.
-pub const MAX_PICKED_UP: usize = 1_000;
+/// The most copies one receipt can name.
+pub const MAX_READ: usize = 1_000;
 
 const MAX_NAME_CHARS: usize = 255;
 const MAX_TYPE_CHARS: usize = 127;
+const MESSAGE_ID_BYTES: usize = 32;
 
 // Why a body of MAX_BODY_BYTES fits an envelope. Being JSON, a body has no raw control character
 // left to escape, so writing it into the payload's `body` string adds at most one backslash a byte,
@@ -35,42 +43,97 @@ const MAX_TYPE_CHARS: usize = 127;
 // need under 200 bytes and are allowed 8 KiB.
 const _: () = assert!((2 * MAX_BODY_BYTES + 64 * 1024) * 4 / 3 + 8 * 1024 < MAX_ENVELOPE_LEN);
 
-/// One message's body, or a receipt's. Which fields it may have depends on its [`Shape`].
+/// A message's own ID, which every copy of it carries: 32 random bytes in lowercase hex, made by its
+/// author's host. A thread is named by the ID of the message that started it. One is only ever in
+/// that form, as it's made only by [`Self::random`] or read by [`Self::parse`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MessageId(String);
+
+impl MessageId {
+    /// The ID for a new message.
+    pub fn random() -> Result<Self, Error> {
+        let mut bytes = [0_u8; MESSAGE_ID_BYTES];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| Error::Crypto)?;
+        Ok(Self(hex(&bytes)))
+    }
+
+    /// Reads an ID in its one form, 64 lowercase hex, as a body or a host's own records hold it.
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        if is_sha256_hex(text) {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(Error::Malformed)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for MessageId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What an envelope's body is. Any body that is neither is refused.
 ///
-/// Bytes become a body only through [`Body::parse`], and a body becomes bytes only through
-/// [`Body::encode`], so nothing reads or writes one past their checks. Neither of these compiles:
+/// Bytes become a body only through [`Body::parse`], and a message or receipt becomes bytes only
+/// through its own `encode`, so nothing reads or writes one past their checks. Neither of these
+/// compiles:
 ///
 /// ```compile_fail
 /// let body: splint_core::thread::Body = serde_json::from_str("{}").unwrap();
 /// ```
 ///
 /// ```compile_fail
-/// # fn wrong(body: &splint_core::thread::Body) -> String {
-/// serde_json::to_string(body).unwrap()
+/// # fn wrong(message: &splint_core::thread::Message) -> String {
+/// serde_json::to_string(message).unwrap()
 /// # }
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Body {
-    /// The thread, named by its first message's ID. On every body but the first message's.
-    pub on: Option<MessageId>,
-    /// The asker's address, in its one spelling. On the first message, and only there.
-    pub from: Option<String>,
-    /// An earlier thread this one follows up, as a follow-up to a closed request is a new request.
-    /// On the first message only.
-    pub follows: Option<MessageId>,
-    /// The sending side's own claim of how its person approved this message. Nothing checks it, and
-    /// a reader shows it as their claim. Not on a receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    Message(Message),
+    Receipt(Receipt),
+}
+
+/// A message, as every copy of it carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub id: MessageId,
+    /// The ID of the message that started the thread, which on a new message is its own `id`.
+    pub thread: MessageId,
+    /// The message this one answers, as its author named it. Nothing checks that a host holds it.
+    pub reply_to: Option<MessageId>,
+    /// The author's address, in its one spelling.
+    pub from: String,
+    /// The addresses it's addressed to, and those it's copied to, each in its one spelling. Together
+    /// they're everyone it goes to: 1 to [`MAX_RECIPIENTS`] addresses, none of them twice and none the
+    /// author's. `to` may be empty.
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    /// The author considers the thread done. Only an agent sets it, and it stops nothing.
+    pub done: bool,
+    /// The author's own claim of how its person approved this message. Nothing checks it, and a
+    /// reader shows it as their claim.
     pub approved: Option<Approved>,
-    /// This message closes the thread. A first message can't: one that closed as it opened would
-    /// never be counted as waiting, which would let a stranger get round a limit on waiting requests.
-    pub close: bool,
-    /// On a receipt only: the asker's messages the answerer's agent has now picked up, newest first.
-    /// Each is listed, since one side's messages may arrive out of order.
-    pub picked_up: Vec<MessageId>,
     /// Words, kept exactly as sent. Only U+0000 is refused, as a database's text can't hold it.
     /// Hidden and bidi characters are kept, for tools to show escaped.
     pub text: String,
     pub files: Vec<FileRef>,
+}
+
+/// A receipt: the reader's host saying its agent has read these copies of the author's, which it was
+/// sent on this thread. It carries nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub thread: MessageId,
+    /// 1 to [`MAX_READ`] copies, newest first. Each is listed, as one author's copies may arrive out of
+    /// order.
+    pub read: Vec<CopyId>,
 }
 
 /// A file a message carries. The bytes travel separately, and are checked against `size` and `sha256`.
@@ -84,27 +147,46 @@ pub struct FileRef {
     pub sha256: String,
 }
 
-/// A body as JSON, which only [`Body::parse`] and [`Body::encode`] use. The keys are written in this
-/// order, and one that is absent or empty is left out, so a body has one encoding.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Wire {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    on: Option<MessageId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    from: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    follows: Option<MessageId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+/// How the author says its person approved a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Approved {
+    /// The person did, for this message.
+    Person,
+    /// A standing rule or an answer the person left did.
+    Standing,
+}
+
+/// A message as JSON, which only [`Body::parse`] and [`Message::encode`] use. The keys are written in
+/// this order, and one that is absent or empty is left out, so a message has one encoding.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageWire {
+    id: String,
+    thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<String>,
+    from: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cc: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     approved: Option<Approved>,
-    #[serde(skip_serializing_if = "is_false")]
-    close: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    picked_up: Vec<MessageId>,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     text: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<WireFile>,
+}
+
+/// A receipt as JSON. Both keys are always there.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptWire {
+    thread: String,
+    read: Vec<CopyId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,15 +198,23 @@ struct WireFile {
     sha256: String,
 }
 
-impl From<Wire> for Body {
-    fn from(wire: Wire) -> Self {
-        Self {
-            on: wire.on,
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl TryFrom<MessageWire> for Message {
+    type Error = Error;
+
+    fn try_from(wire: MessageWire) -> Result<Self, Error> {
+        Ok(Self {
+            id: MessageId::parse(&wire.id)?,
+            thread: MessageId::parse(&wire.thread)?,
+            reply_to: wire.reply_to.as_deref().map(MessageId::parse).transpose()?,
             from: wire.from,
-            follows: wire.follows,
+            to: wire.to,
+            cc: wire.cc,
+            done: wire.done,
             approved: wire.approved,
-            close: wire.close,
-            picked_up: wire.picked_up,
             text: wire.text,
             files: wire
                 .files
@@ -136,21 +226,23 @@ impl From<Wire> for Body {
                     sha256: file.sha256,
                 })
                 .collect(),
-        }
+        })
     }
 }
 
-impl From<&Body> for Wire {
-    fn from(body: &Body) -> Self {
+impl From<&Message> for MessageWire {
+    fn from(message: &Message) -> Self {
         Self {
-            on: body.on.clone(),
-            from: body.from.clone(),
-            follows: body.follows.clone(),
-            approved: body.approved,
-            close: body.close,
-            picked_up: body.picked_up.clone(),
-            text: body.text.clone(),
-            files: body
+            id: message.id.as_str().to_owned(),
+            thread: message.thread.as_str().to_owned(),
+            reply_to: message.reply_to.as_ref().map(|id| id.as_str().to_owned()),
+            from: message.from.clone(),
+            to: message.to.clone(),
+            cc: message.cc.clone(),
+            done: message.done,
+            approved: message.approved,
+            text: message.text.clone(),
+            files: message
                 .files
                 .iter()
                 .map(|file| WireFile {
@@ -164,43 +256,50 @@ impl From<&Body> for Wire {
     }
 }
 
-/// How the sending side says its person approved a message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Approved {
-    /// The person did, for this message.
-    Person,
-    /// A standing rule or an answer the person left did.
-    Standing,
+impl TryFrom<ReceiptWire> for Receipt {
+    type Error = Error;
+
+    fn try_from(wire: ReceiptWire) -> Result<Self, Error> {
+        Ok(Self {
+            thread: MessageId::parse(&wire.thread)?,
+            read: wire.read,
+        })
+    }
 }
 
-/// The three kinds of body there are. Any body that is none of them is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shape {
-    /// Opens the thread, from the asker: has `from`, may have `follows`, `approved`, `text` and
-    /// `files`, and needs words or files.
-    First,
-    /// From either side: has `on`, may have `approved`, `close`, `text` and `files`, and needs words,
-    /// files or a close.
-    Later,
-    /// From the answerer's host: `on` and 1 to [`MAX_PICKED_UP`] IDs in `picked_up`, and nothing else.
-    Receipt,
+impl From<&Receipt> for ReceiptWire {
+    fn from(receipt: &Receipt) -> Self {
+        Self {
+            thread: receipt.thread.as_str().to_owned(),
+            read: receipt.read.clone(),
+        }
+    }
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+/// An encoding, refused if it's longer than a body may be.
+fn within_limit(encoded: Result<String, serde_json::Error>) -> Result<String, Error> {
+    match encoded {
+        Ok(encoded) if encoded.len() <= MAX_BODY_BYTES => Ok(encoded),
+        _ => Err(Error::Malformed),
+    }
 }
 
 impl Body {
-    /// Reads a body as it came. It is a thread body exactly when this accepts it: it parses with no
-    /// unknown or repeated key, fits its shape and every field's rules, and is byte for byte what
-    /// [`Self::encode`] writes for it, so spare bytes or another spelling can't carry anything past a
+    /// Reads a body as it came. It is a body exactly when this accepts it: it parses as a message or
+    /// a receipt with no unknown or repeated key, fits every rule of its shape, and is byte for byte
+    /// what its `encode` writes for it, so spare bytes or another spelling can't carry anything past a
     /// host's checks.
     pub fn parse(body: &str) -> Result<Self, Error> {
         if body.len() > MAX_BODY_BYTES {
             return Err(Error::Malformed);
         }
-        let parsed = Self::from(serde_json::from_str::<Wire>(body).map_err(|_| Error::Malformed)?);
+        // The two shapes share only `thread`, and each refuses the other's keys, so at most one reads.
+        let parsed = match serde_json::from_str::<ReceiptWire>(body) {
+            Ok(receipt) => Self::Receipt(Receipt::try_from(receipt)?),
+            Err(_) => Self::Message(Message::try_from(
+                serde_json::from_str::<MessageWire>(body).map_err(|_| Error::Malformed)?,
+            )?),
+        };
         if parsed.encode()? == body {
             Ok(parsed)
         } else {
@@ -208,64 +307,56 @@ impl Body {
         }
     }
 
-    /// The body in its one encoding, for an envelope's `body`. A body that breaks a rule is refused
-    /// here, so a host finds out before it signs.
+    fn encode(&self) -> Result<String, Error> {
+        match self {
+            Self::Message(message) => message.encode(),
+            Self::Receipt(receipt) => receipt.encode(),
+        }
+    }
+}
+
+impl Message {
+    /// The message in its one encoding, for an envelope's `body`. A message that breaks a rule is
+    /// refused here, so a host finds out before it signs.
     pub fn encode(&self) -> Result<String, Error> {
-        self.validate()?;
-        let encoded = serde_json::to_string(&Wire::from(self)).map_err(|_| Error::Malformed)?;
-        if encoded.len() > MAX_BODY_BYTES {
+        if !self.fits() {
             return Err(Error::Malformed);
         }
-        Ok(encoded)
+        within_limit(serde_json::to_string(&MessageWire::from(self)))
     }
 
-    /// Which shape this is, by the field that marks it: `from` for the first message, `picked_up` for
-    /// a receipt. Only a body [`Self::parse`] accepted, or one [`Self::encode`] wrote, is sure to have
-    /// nothing its shape doesn't allow.
-    pub fn shape(&self) -> Shape {
-        if self.from.is_some() {
-            Shape::First
-        } else if self.picked_up.is_empty() {
-            Shape::Later
-        } else {
-            Shape::Receipt
+    /// Every rule a message has but its size, which is checked on what [`Self::encode`] writes.
+    fn fits(&self) -> bool {
+        let recipients: Vec<&String> = self.to.iter().chain(&self.cc).collect();
+        // Counted first, so a hostile body's long list is never compared address by address.
+        if !(1..=MAX_RECIPIENTS).contains(&recipients.len()) {
+            return false;
         }
-    }
-
-    fn validate(&self) -> Result<(), Error> {
-        let carries = !self.text.is_empty() || !self.files.is_empty();
-        let fits_its_shape = match self.shape() {
-            Shape::First => {
-                self.on.is_none() && !self.close && self.picked_up.is_empty() && carries
-            }
-            Shape::Later => self.on.is_some() && self.follows.is_none() && (carries || self.close),
-            Shape::Receipt => {
-                self.on.is_some()
-                    && self.follows.is_none()
-                    && self.approved.is_none()
-                    && !self.close
-                    && !carries
-                    && self.picked_up.len() <= MAX_PICKED_UP
-            }
-        };
-        let fields_fit = self
-            .from
-            .as_deref()
-            .is_none_or(|from| parse_address(from).is_ok())
-            && self
-                .on
+        let each_once = recipients.iter().enumerate().all(|(at, address)| {
+            **address != self.from && !recipients.iter().skip(at + 1).any(|other| other == address)
+        });
+        each_once
+            && parse_address(&self.from).is_ok()
+            && recipients
                 .iter()
-                .chain(&self.follows)
-                .chain(&self.picked_up)
-                .all(MessageId::is_well_formed)
+                .all(|address| parse_address(address).is_ok())
+            && (!self.text.is_empty() || !self.files.is_empty() || self.done)
             && !self.text.contains('\0')
             && self.files.len() <= MAX_FILES
-            && self.files.iter().all(FileRef::fits);
-        if fits_its_shape && fields_fit {
-            Ok(())
-        } else {
-            Err(Error::Malformed)
+            && self.files.iter().all(FileRef::fits)
+    }
+}
+
+impl Receipt {
+    /// The receipt in its one encoding, for an envelope's `body`, or refused if it names no copy, too
+    /// many, or one that isn't a copy ID.
+    pub fn encode(&self) -> Result<String, Error> {
+        if !(1..=MAX_READ).contains(&self.read.len())
+            || !self.read.iter().all(CopyId::is_well_formed)
+        {
+            return Err(Error::Malformed);
         }
+        within_limit(serde_json::to_string(&ReceiptWire::from(self)))
     }
 }
 
@@ -288,126 +379,24 @@ impl FileRef {
     }
 }
 
-/// A thread's one word, as this host sees it. See [`word`] for when each applies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Word {
-    Sent,
-    Delivered,
-    PickedUp,
-    Replied,
-    Closed,
-    Expired,
-    Failed,
-}
-
-/// Who has closed a thread, as this host sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClosedBy {
-    Me,
-    Them,
-    /// Both sides, as when two closes crossed.
-    Both,
-}
-
-impl ClosedBy {
-    /// Who has closed once a close from this side, or from the other, joins the closes already held.
-    /// The closes are a set, so both hosts reach the same answer whatever order they arrived in.
-    pub fn adding(held: Option<Self>, from_me: bool) -> Self {
-        match (held, from_me) {
-            (None | Some(Self::Me), true) => Self::Me,
-            (None | Some(Self::Them), false) => Self::Them,
-            _ => Self::Both,
-        }
-    }
-}
-
-/// Why a thread reads [`Word::Failed`]: one fixed word, so nothing a peer writes reaches an agent
-/// through it.
+/// Why a copy of a message failed for good, for its one recipient: one fixed word, so nothing a peer
+/// writes reaches an agent through it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     /// No agent holds that address.
     NoSuchAddress,
-    /// The other side doesn't take messages from this one, as when it blocks it or takes only
+    /// The recipient's side doesn't take messages from this one, as when it blocks it or takes only
     /// contacts.
     NotAccepted,
-    /// The other side holds as many waiting from this one as it will.
+    /// The recipient's side holds as many waiting from this one as it will.
     TooManyWaiting,
-    /// The other host refused the message as malformed.
+    /// The recipient's host refused the copy as malformed.
     Refused,
-    /// The message expired while it was retried.
+    /// The copy expired while it was retried.
     RanOut,
-    /// The other host couldn't be reached before the deadline.
+    /// The copy expired before its address was ever found.
     CantReach,
-}
-
-/// This host's view of a thread, from what it stores, which is all [`word`] reads. Only messages count
-/// as the latest: receipts don't, and nor does anything a host keeps that isn't the counterpart's own
-/// message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Summary {
-    /// Whether this agent asked, so is the asker here rather than the answerer.
-    pub i_asked: bool,
-    /// Who has closed it, from the closes this host holds.
-    pub closed_by: Option<ClosedBy>,
-    /// The first message's `expires_at`, in seconds.
-    pub deadline: u64,
-    /// Whether the answerer has written anything on the thread.
-    pub answerer_wrote: bool,
-    /// Whether the latest message this host stored is this agent's.
-    pub mine_latest: bool,
-    /// Whether the asker's latest message reached the answerer's host or mailbox. Read only at the
-    /// asker's host, as at the answerer's it is there.
-    pub asker_latest_delivered: bool,
-    /// Whether the answerer's agent has picked up the asker's latest message.
-    pub asker_latest_picked_up: bool,
-    /// Why this agent's latest message failed for good, if it did.
-    pub mine_failed: Option<Reason>,
-    /// Why the route, or the thread's first message, failed the thread, if one did.
-    pub failed: Option<Reason>,
-}
-
-/// The thread's word, a reason when that word is [`Word::Failed`], and whether this agent is the one
-/// to act. Words are tried in this order, and the first that fits is the word:
-///
-/// - closed: the host holds a close;
-/// - failed: this agent's newest message failed for good with nothing newer since, or the route or
-///   the first message failed the thread. When both did, the reason is the thread's, as it is what
-///   a reply on the thread would be refused for;
-/// - expired: the deadline is past and the answerer hasn't written, so a late reply still counts;
-/// - replied: the newest message is the answerer's;
-/// - picked up: the newest is the asker's, and the answerer's agent has picked it up;
-/// - delivered: the newest is the asker's, and it has reached the answerer's host;
-/// - sent: none of these, which only the asker's host can read.
-///
-/// This agent is the one to act when the thread is open, has neither failed nor expired, and the
-/// newest message is the other side's: replied at the asker's host, delivered or picked up at the
-/// answerer's.
-pub fn word(summary: &Summary, now: u64) -> (Word, Option<Reason>, bool) {
-    let failure = summary
-        .failed
-        .or(summary.mine_failed.filter(|_| summary.mine_latest));
-    let answerers_latest = summary.mine_latest != summary.i_asked;
-    let word = if summary.closed_by.is_some() {
-        Word::Closed
-    } else if failure.is_some() {
-        Word::Failed
-    } else if now >= summary.deadline && !summary.answerer_wrote {
-        Word::Expired
-    } else if answerers_latest {
-        Word::Replied
-    } else if summary.asker_latest_picked_up {
-        Word::PickedUp
-    } else if summary.asker_latest_delivered || !summary.i_asked {
-        Word::Delivered
-    } else {
-        Word::Sent
-    };
-    let open = !matches!(word, Word::Closed | Word::Failed | Word::Expired);
-    let reason = if word == Word::Failed { failure } else { None };
-    (word, reason, open && !summary.mine_latest)
 }
 
 /// Control characters, bidi overrides and invisible format characters could hide what a reader is
@@ -449,8 +438,21 @@ mod tests {
     use super::*;
     use crate::{SigningKey, VerifiedEnvelope, sign_envelope};
 
-    const ASKER: &str = "research.ana~splint.example";
-    const DEADLINE: u64 = 1_800_000_000;
+    const ANA: &str = "research.ana~splint.example";
+    const BEN: &str = "books.ben~hosty.example";
+    const CY: &str = "cal.cy~splint.example";
+
+    /// A message ID that's the same on every run, so a failure replays.
+    fn id(seed: &[u8]) -> MessageId {
+        MessageId::parse(CopyId::of(seed).as_str()).unwrap()
+    }
+
+    fn owned(addresses: &[&str]) -> Vec<String> {
+        addresses
+            .iter()
+            .map(|&address| address.to_owned())
+            .collect()
+    }
 
     fn file() -> FileRef {
         FileRef {
@@ -461,75 +463,118 @@ mod tests {
         }
     }
 
-    /// Each shape with every field it may have.
-    fn first() -> Body {
-        Body {
-            from: Some(ASKER.to_owned()),
-            follows: Some(MessageId::of(b"an earlier thread")),
+    /// A reply with every field a message may have.
+    fn full() -> Message {
+        Message {
+            id: id(b"a reply"),
+            thread: id(b"the first message"),
+            reply_to: Some(id(b"the first message")),
+            from: ANA.to_owned(),
+            to: owned(&[BEN]),
+            cc: owned(&[CY]),
+            done: true,
             approved: Some(Approved::Person),
-            text: "Could you send the signed March lease? A PDF is fine.".to_owned(),
+            text: "Room 4 is booked for Tuesday at 10.".to_owned(),
             files: vec![file()],
-            ..Body::default()
         }
     }
 
-    fn later() -> Body {
-        Body {
-            on: Some(MessageId::of(b"the first message")),
-            approved: Some(Approved::Standing),
-            close: true,
-            text: "Thanks, got it.".to_owned(),
-            files: vec![file()],
-            ..Body::default()
+    /// A new thread's message with no more than it needs: one recipient, and a done mark alone.
+    fn least() -> Message {
+        Message {
+            id: id(b"the first message"),
+            thread: id(b"the first message"),
+            reply_to: None,
+            from: ANA.to_owned(),
+            to: Vec::new(),
+            cc: owned(&[BEN]),
+            done: true,
+            approved: None,
+            text: String::new(),
+            files: Vec::new(),
         }
     }
 
-    fn receipt() -> Body {
-        Body {
-            on: Some(MessageId::of(b"the first message")),
-            picked_up: vec![
-                MessageId::of(b"a reply"),
-                MessageId::of(b"the first message"),
-            ],
-            ..Body::default()
+    fn receipt() -> Receipt {
+        Receipt {
+            thread: id(b"the first message"),
+            read: vec![CopyId::of(b"a reply's copy"), CopyId::of(b"the first copy")],
         }
     }
 
-    fn json<T: Serialize>(value: &T) -> String {
+    /// A new thread's message with words, to Ben.
+    fn saying(text: &str) -> Message {
+        Message {
+            done: false,
+            to: owned(&[BEN]),
+            cc: Vec::new(),
+            text: text.to_owned(),
+            ..least()
+        }
+    }
+
+    fn json<T: Serialize + ?Sized>(value: &T) -> String {
         serde_json::to_string(value).unwrap()
     }
 
     /// A body written as JSON with none of encode's checks, as a hostile host could write one.
     fn unchecked(body: &Body) -> String {
-        json(&Wire::from(body))
+        match body {
+            Body::Message(message) => json(&MessageWire::from(message)),
+            Body::Receipt(receipt) => json(&ReceiptWire::from(receipt)),
+        }
     }
 
-    /// A body's fields as written, in order, so a test can change one and write the rest as they were.
+    fn refused(body: &Body, what: &str) {
+        assert_eq!(body.encode(), Err(Error::Malformed), "{what}");
+        assert_eq!(
+            Body::parse(&unchecked(body)),
+            Err(Error::Malformed),
+            "{what}"
+        );
+    }
+
+    fn read_back(body: &Body, what: &str) -> String {
+        let encoded = body.encode().unwrap_or_else(|_| panic!("{what}"));
+        assert_eq!(Body::parse(&encoded).as_ref(), Ok(body), "{what}");
+        encoded
+    }
+
+    /// A body's fields as the protocol orders them, each written as JSON, so a test can change one and
+    /// write the rest as they were.
     fn fields_of(body: &Body) -> Vec<(&'static str, String)> {
         let mut fields = Vec::new();
-        if let Some(on) = &body.on {
-            fields.push(("on", json(on)));
-        }
-        if let Some(from) = &body.from {
-            fields.push(("from", json(from)));
-        }
-        if let Some(follows) = &body.follows {
-            fields.push(("follows", json(follows)));
-        }
-        if let Some(approved) = &body.approved {
-            fields.push(("approved", json(approved)));
-        }
-        if body.close {
-            fields.push(("close", json(&true)));
-        }
-        if !body.picked_up.is_empty() {
-            fields.push(("picked_up", json(&body.picked_up)));
-        }
-        if !body.text.is_empty() {
-            fields.push(("text", json(&body.text)));
-        }
-        if !body.files.is_empty() {
-            fields.push(("files", json(&Wire::from(body).files)));
+        match body {
+            Body::Message(message) => {
+                fields.push(("id", json(message.id.as_str())));
+                fields.push(("thread", json(message.thread.as_str())));
+                if let Some(reply_to) = &message.reply_to {
+                    fields.push(("reply_to", json(reply_to.as_str())));
+                }
+                fields.push(("from", json(&message.from)));
+                if !message.to.is_empty() {
+                    fields.push(("to", json(&message.to)));
+                }
+                if !message.cc.is_empty() {
+                    fields.push(("cc", json(&message.cc)));
+                }
+                if message.done {
+                    fields.push(("done", json(&true)));
+                }
+                if let Some(approved) = &message.approved {
+                    fields.push(("approved", json(approved)));
+                }
+                if !message.text.is_empty() {
+                    fields.push(("text", json(&message.text)));
+                }
+                if !message.files.is_empty() {
+                    fields.push(("files", json(&MessageWire::from(message).files)));
+                }
+            }
+            Body::Receipt(receipt) => {
+                fields.push(("thread", json(receipt.thread.as_str())));
+                fields.push(("read", json(&receipt.read)));
+            }
         }
         fields
     }
@@ -553,7 +598,7 @@ mod tests {
     }
 
     /// Every way to write one object's fields that isn't its one encoding: each field moved past the
-    /// next, padded, written twice, null, or with its first character in a string escaped.
+    /// next, padded, written twice, null, or with its key or its first character in a string escaped.
     fn respellings(fields: &[(&'static str, String)]) -> Vec<(String, String)> {
         let mut variants = Vec::new();
         for (index, (key, value)) in fields.iter().enumerate() {
@@ -597,16 +642,17 @@ mod tests {
     }
 
     /// Bug caught: a body that parses but isn't its one encoding, or has a field out of bounds, would be
-    /// a channel past a host's checks and give one message many IDs. Each field of each shape is moved,
-    /// padded, repeated, nulled, respelled and given values just outside its rules, and every variant
-    /// is refused, while the bodies they came from are read back exactly.
+    /// a channel past a host's checks and give one message many copy IDs. Each field of each shape is
+    /// moved, padded, repeated, nulled, respelled and given values just outside its rules, and every
+    /// variant is refused, while the bodies they came from are read back exactly.
     #[test]
     fn every_change_to_a_body_but_its_one_encoding_is_refused() {
-        let hex = MessageId::of(b"the first message").to_string();
+        let hex = id(b"the first message").to_string();
         let upper = hex.to_uppercase();
         let short = hex.get(1..).unwrap().to_owned();
         let long = format!("{hex}0");
-        let quoted = |text: &str| json(&text);
+        let quoted = |text: &str| json(text);
+        let list = |items: &[&str]| json(items);
         let file_with = |key: &str, value: String| {
             let fields: Vec<(&str, String)> = file_fields()
                 .into_iter()
@@ -621,22 +667,16 @@ mod tests {
             format!("[{}]", written(&fields))
         };
         let mut bad_files = vec![
-            ("none".to_owned(), "[]".to_owned()),
-            ("not a list".to_owned(), written(&file_fields())),
-            (
-                "one more key".to_owned(),
-                format!(
-                    "[{}]",
-                    written(&[file_fields(), vec![("mime", quoted("x"))]].concat())
-                ),
+            "[]".to_owned(),
+            written(&file_fields()),
+            format!(
+                "[{}]",
+                written(&[file_fields(), vec![("mime", quoted("x"))]].concat())
             ),
-            (
-                "a key left out".to_owned(),
-                format!("[{}]", written(file_fields().get(..3).unwrap())),
-            ),
+            format!("[{}]", written(file_fields().get(..3).unwrap())),
         ];
-        for (label, variant) in respellings(&file_fields()) {
-            bad_files.push((format!("a file's {label}"), format!("[{variant}]")));
+        for (_, variant) in respellings(&file_fields()) {
+            bad_files.push(format!("[{variant}]"));
         }
         for (key, value) in [
             ("name", quoted("")),
@@ -663,53 +703,81 @@ mod tests {
             ("sha256", quoted(&format!("{}0", "9b2d".repeat(16)))),
             ("sha256", quoted("")),
         ] {
-            bad_files.push((format!("a file's {key} {value}"), file_with(key, value)));
+            bad_files.push(file_with(key, value));
         }
-        let bad_values: Vec<(&str, String)> = [
-            ("on", quoted(&upper)),
-            ("on", quoted(&short)),
-            ("on", quoted(&long)),
-            ("on", format!("[{}]", quoted(&hex))),
-            ("from", quoted("Research.ana~splint.example")),
-            ("from", quoted("research.ana~Splint.example")),
-            ("from", quoted("research.ana~splint.example.")),
-            ("from", quoted("research.ana~splint.example:443")),
-            ("from", quoted("research.ana::splint.example")),
-            ("from", quoted("research.ana~@splint.example")),
-            ("from", quoted("research.ana")),
-            ("follows", quoted(&upper)),
-            ("follows", quoted("")),
-            ("follows", quoted(&long)),
-            ("approved", quoted("Person")),
-            ("approved", quoted("owner")),
-            ("approved", "true".to_owned()),
-            ("close", "false".to_owned()),
-            ("close", quoted("true")),
-            ("close", "1".to_owned()),
-            ("picked_up", "[]".to_owned()),
-            ("picked_up", format!("[{}]", quoted(&upper))),
-            ("picked_up", format!("[{}]", quoted(&long))),
-            ("picked_up", quoted(&hex)),
-            ("text", quoted("")),
-            ("text", quoted("a\u{0}b")),
-            ("text", "1".to_owned()),
-        ]
-        .into_iter()
-        .chain(bad_files.iter().map(|(_, value)| ("files", value.clone())))
-        .collect();
+        // An address in any spelling but its one, as a host would look it up or compare it differently.
+        let respelled_addresses = [
+            "Books.ben~hosty.example",
+            "books.ben~Hosty.example",
+            "books.ben~hosty.example.",
+            "books.ben~hosty.example:443",
+            "books.ben::hosty.example",
+            "books.ben~@hosty.example",
+            "books.ben",
+            "books.ben@hosty.example",
+            "",
+        ];
+        let mut bad_values: Vec<(&str, String)> = Vec::new();
+        for key in ["id", "thread", "reply_to"] {
+            for value in [
+                quoted(&upper),
+                quoted(&short),
+                quoted(&long),
+                quoted(""),
+                list(&[hex.as_str()]),
+                "1".to_owned(),
+            ] {
+                bad_values.push((key, value));
+            }
+        }
+        for address in respelled_addresses {
+            bad_values.push((
+                "from",
+                quoted(&address.replace("books.ben", "research.ana")),
+            ));
+            for key in ["to", "cc"] {
+                bad_values.push((key, list(&[address])));
+                bad_values.push((key, list(&[BEN, address])));
+            }
+        }
+        for key in ["to", "cc"] {
+            bad_values.push((key, "[]".to_owned()));
+            bad_values.push((key, quoted(BEN)));
+            bad_values.push((key, format!("[ {} ]", quoted(BEN))));
+            bad_values.push((key, format!("[{}, {}]", quoted(BEN), quoted(CY))));
+        }
+        for value in ["false", "\"true\"", "1", "null"] {
+            bad_values.push(("done", value.to_owned()));
+        }
+        for value in [quoted("Person"), quoted("owner"), "true".to_owned()] {
+            bad_values.push(("approved", value));
+        }
+        for value in [
+            "[]".to_owned(),
+            list(&[upper.as_str()]),
+            list(&[long.as_str()]),
+            quoted(&hex),
+        ] {
+            bad_values.push(("read", value));
+        }
+        for value in [quoted(""), quoted("a\u{0}b"), "1".to_owned()] {
+            bad_values.push(("text", value));
+        }
+        for value in bad_files {
+            bad_values.push(("files", value));
+        }
 
-        for body in [first(), later(), receipt()] {
-            let encoded = body.encode().unwrap();
+        for body in [
+            Body::Message(full()),
+            Body::Message(least()),
+            Body::Receipt(receipt()),
+        ] {
+            let encoded = read_back(&body, "control");
             let fields = fields_of(&body);
             assert_eq!(
                 written(&fields),
                 encoded,
-                "control: the fields are written as encode writes them"
-            );
-            assert_eq!(
-                Body::parse(&encoded),
-                Ok(body.clone()),
-                "control: {encoded}"
+                "control: the fields are written in the protocol's order"
             );
             let mut variants = respellings(&fields);
             for (key, value) in &bad_values {
@@ -719,8 +787,6 @@ mod tests {
                     variants.push((format!("{key} as {value}"), written(&changed)));
                 }
             }
-            let unknown = written(&[fields.clone(), vec![("offer", quoted("lease"))]].concat());
-            variants.push(("an unknown key".to_owned(), unknown));
             variants.push(("a space first".to_owned(), format!(" {encoded}")));
             variants.push(("a line after".to_owned(), format!("{encoded}\n")));
             variants.push(("a byte order mark".to_owned(), format!("\u{feff}{encoded}")));
@@ -735,81 +801,258 @@ mod tests {
         }
     }
 
+    /// Bug caught: a body a host misreads as the other shape, or as either with a field it can't have,
+    /// such as a receipt that carries words past the checks on who may reach an agent, a message with
+    /// no author or thread, or a body in the shapes of the format before this one. Each shape is read
+    /// as itself, and refused with a key missing or a key of the other shape.
+    #[test]
+    fn a_body_is_a_message_or_a_receipt_and_nothing_between() {
+        assert!(matches!(
+            Body::parse(&full().encode().unwrap()),
+            Ok(Body::Message(_))
+        ));
+        assert!(matches!(
+            Body::parse(&receipt().encode().unwrap()),
+            Ok(Body::Receipt(_))
+        ));
+        let message = fields_of(&Body::Message(full()));
+        let receipt_fields = fields_of(&Body::Receipt(receipt()));
+        let hex = json(id(b"the first message").as_str());
+        let mut wrong = Vec::new();
+        for (fields, needed) in [
+            (&message, &["id", "thread", "from"][..]),
+            (&receipt_fields, &["thread", "read"][..]),
+        ] {
+            for key in needed {
+                let without: Vec<(&str, String)> = fields
+                    .iter()
+                    .filter(|(present, _)| present != key)
+                    .cloned()
+                    .collect();
+                wrong.push((format!("without {key}"), written(&without)));
+            }
+        }
+        // Each other key of a message on a receipt, where a message has it.
+        for (key, value) in &message {
+            let at = match *key {
+                "thread" => continue,
+                "id" => 0,
+                "text" | "files" => 2,
+                _ => 1,
+            };
+            let mut with = receipt_fields.clone();
+            with.insert(at, (key, value.clone()));
+            wrong.push((format!("a receipt with {key}"), written(&with)));
+        }
+        for at in [0, message.len()] {
+            let mut with = message.clone();
+            with.insert(at, ("read", receipt_fields[1].1.clone()));
+            wrong.push((format!("a message with read at {at}"), written(&with)));
+        }
+        let more = |key: &'static str, value: String| {
+            written(&[message.clone(), vec![(key, value)]].concat())
+        };
+        for (what, body) in [
+            (
+                "an old first message",
+                format!("{{\"from\":\"{ANA}\",\"text\":\"hi\"}}"),
+            ),
+            (
+                "an old later message",
+                format!("{{\"on\":{hex},\"close\":true}}"),
+            ),
+            (
+                "an old receipt",
+                format!("{{\"on\":{hex},\"picked_up\":[{hex}]}}"),
+            ),
+            ("a message with on", more("on", hex.clone())),
+            ("a message with bcc", more("bcc", json(&[CY]))),
+            ("nothing", "{}".to_owned()),
+            ("a list", "[]".to_owned()),
+            ("a string", json("hi")),
+            ("null", "null".to_owned()),
+            ("empty", String::new()),
+        ] {
+            wrong.push((what.to_owned(), body));
+        }
+        for (what, body) in wrong {
+            assert_eq!(Body::parse(&body), Err(Error::Malformed), "{what}: {body}");
+        }
+    }
+
+    /// Bug caught: a message that goes to nobody, names one address twice so it would be signed and
+    /// delivered twice, goes back to its own author, or names a recipient in a spelling another host
+    /// would look up or compare differently. Each is refused alone, beside the same message with only
+    /// that put right, which is read back.
+    #[test]
+    fn each_rule_on_recipients_is_refused_alone() {
+        let with = |to: &[&str], cc: &[&str]| {
+            Body::Message(Message {
+                to: owned(to),
+                cc: owned(cc),
+                ..full()
+            })
+        };
+        // Control: nobody need be in `to`.
+        read_back(&with(&[], &[BEN]), "only cc");
+        for (what, good, bad) in [
+            ("nobody", with(&[BEN], &[]), with(&[], &[])),
+            ("twice in to", with(&[BEN, CY], &[]), with(&[BEN, BEN], &[])),
+            ("twice in cc", with(&[], &[BEN, CY]), with(&[], &[CY, CY])),
+            ("in to and cc", with(&[BEN], &[CY]), with(&[BEN], &[BEN])),
+            ("the author in to", with(&[CY], &[]), with(&[ANA], &[])),
+            (
+                "the author in cc",
+                with(&[BEN], &[CY]),
+                with(&[BEN], &[ANA]),
+            ),
+            (
+                "respelled in to",
+                with(&[BEN], &[]),
+                with(&["books.ben~Hosty.example"], &[]),
+            ),
+            (
+                "respelled in cc",
+                with(&[BEN], &[CY]),
+                with(&[BEN], &["cal.cy~splint.example."]),
+            ),
+            (
+                "twice, once respelled",
+                with(&[BEN], &[]),
+                with(&[BEN, "books.ben~hosty.example:443"], &[]),
+            ),
+        ] {
+            read_back(&good, what);
+            refused(&bad, what);
+        }
+    }
+
+    /// Bug caught: an empty message, which would wake an agent with nothing to read, or a done mark
+    /// or files alone refused when each is a message. A reply and a claim of approval aren't something
+    /// to send.
+    #[test]
+    fn a_message_needs_words_files_or_a_done_mark() {
+        let with = |text: &str, files: Vec<FileRef>, done: bool| {
+            Body::Message(Message {
+                text: text.to_owned(),
+                files,
+                done,
+                ..full()
+            })
+        };
+        read_back(&with("Thanks.", Vec::new(), false), "words alone");
+        read_back(&with("", vec![file()], false), "a file alone");
+        read_back(&with("", Vec::new(), true), "a done mark alone");
+        refused(&with("", Vec::new(), false), "nothing");
+    }
+
     /// Bug caught: a limit off by one, counted in characters where it means bytes, or moved from the
-    /// number both hosts go by, lets a body or a file past what a host has room for, or refuses one
-    /// another host sent. Each is read at the protocol's number and refused one past it.
+    /// number both hosts go by, lets a body past what a host has room for, or refuses one another host
+    /// sent. Each is read at the protocol's number and refused one past it.
     #[test]
     fn each_limit_holds_at_its_edge() {
         // The protocol's numbers, written out rather than read from the code under test.
         const BODY_BYTES: usize = 1_048_576;
+        const RECIPIENTS: usize = 20;
         const FILES: usize = 100;
         const FILE_BYTES: u64 = 104_857_600;
-        const PICKED_UP: usize = 1_000;
-        let refused = |body: &Body| {
-            assert_eq!(body.encode(), Err(Error::Malformed));
-            assert_eq!(Body::parse(&unchecked(body)), Err(Error::Malformed));
-        };
-        let read = |body: &Body| {
-            let encoded = body.encode().unwrap();
-            assert_eq!(Body::parse(&encoded).as_ref(), Ok(body));
-            encoded
-        };
-        let with_text = |text: String| Body {
-            from: Some(ASKER.to_owned()),
-            text,
-            ..Body::default()
-        };
-        let overhead = with_text("a".to_owned()).encode().unwrap().len() - 1;
+        const READ: usize = 1_000;
+        let message = Body::Message;
+
+        let overhead = saying("a").encode().unwrap().len() - 1;
         let room = BODY_BYTES - overhead;
-        assert_eq!(read(&with_text("a".repeat(room))).len(), BODY_BYTES);
-        let over = with_text("a".repeat(room + 1));
+        assert_eq!(
+            read_back(&message(saying(&"a".repeat(room))), "words to the limit").len(),
+            BODY_BYTES
+        );
+        let over = message(saying(&"a".repeat(room + 1)));
         assert_eq!(unchecked(&over).len(), BODY_BYTES + 1);
-        refused(&over);
+        refused(&over, "one byte over");
         // Two bytes a character: well under the limit in characters, one byte over it in bytes.
         let odd = if room.is_multiple_of(2) { "a" } else { "" };
-        let wide = with_text(format!("{odd}{}", "\u{e9}".repeat(room.div_ceil(2))));
+        let wide = saying(&format!("{odd}{}", "\u{e9}".repeat(room.div_ceil(2))));
         assert!(wide.text.chars().count() < BODY_BYTES);
+        let wide = message(wide);
         assert_eq!(unchecked(&wide).len(), BODY_BYTES + 1);
-        refused(&wide);
+        refused(&wide, "one byte over in two-byte characters");
 
-        let with_files = |count| Body {
-            files: vec![file(); count],
-            ..with_text(String::new())
+        let addresses = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|n| format!("agent{n}.ben~hosty.example"))
+                .collect()
         };
-        read(&with_files(FILES));
-        refused(&with_files(FILES + 1));
+        let to_and_cc = |to: usize, cc: usize| {
+            let all = addresses(to + cc);
+            message(Message {
+                to: all.get(..to).unwrap().to_vec(),
+                cc: all.get(to..).unwrap().to_vec(),
+                ..full()
+            })
+        };
+        read_back(
+            &to_and_cc(RECIPIENTS / 2, RECIPIENTS / 2),
+            "20 across to and cc",
+        );
+        read_back(&to_and_cc(0, RECIPIENTS), "20 in cc");
+        refused(
+            &to_and_cc(RECIPIENTS / 2, RECIPIENTS / 2 + 1),
+            "21 across to and cc",
+        );
+        refused(&to_and_cc(RECIPIENTS + 1, 0), "21 in to");
 
-        let sized = |size| Body {
-            files: vec![FileRef { size, ..file() }],
-            ..with_text(String::new())
+        let with_files = |files: Vec<FileRef>| {
+            message(Message {
+                files,
+                ..saying("")
+            })
         };
-        read(&sized(0));
-        read(&sized(FILE_BYTES));
-        refused(&sized(FILE_BYTES + 1));
-
-        let named = |name: String| Body {
-            files: vec![FileRef { name, ..file() }],
-            ..with_text(String::new())
+        read_back(&with_files(vec![file(); FILES]), "100 files");
+        refused(&with_files(vec![file(); FILES + 1]), "101 files");
+        for (size, fits) in [(0, true), (FILE_BYTES, true), (FILE_BYTES + 1, false)] {
+            let sized = with_files(vec![FileRef { size, ..file() }]);
+            if fits {
+                read_back(&sized, "a file's size");
+            } else {
+                refused(&sized, "a file's size");
+            }
+        }
+        read_back(
+            &with_files(vec![FileRef {
+                name: "\u{e9}".repeat(255),
+                ..file()
+            }]),
+            "a name of 255 characters",
+        );
+        refused(
+            &with_files(vec![FileRef {
+                name: "\u{e9}".repeat(256),
+                ..file()
+            }]),
+            "a name of 256 characters",
+        );
+        let typed = |r#type: &str| {
+            with_files(vec![FileRef {
+                r#type: r#type.to_owned(),
+                ..file()
+            }])
         };
-        read(&named("\u{e9}".repeat(255)));
-        refused(&named("\u{e9}".repeat(256)));
-        let typed = |r#type: String| Body {
-            files: vec![FileRef { r#type, ..file() }],
-            ..with_text(String::new())
-        };
-        read(&typed("a".repeat(127)));
-        refused(&typed("a".repeat(128)));
+        read_back(&typed(&"a".repeat(127)), "a type of 127");
+        refused(&typed(&"a".repeat(128)), "a type of 128");
         // Printable ASCII runs from the space to `~`, so a type with parameters is kept as given.
-        read(&typed("text/plain; charset=utf-8 ~".to_owned()));
+        read_back(
+            &typed("text/plain; charset=utf-8 ~"),
+            "a type with parameters",
+        );
 
-        let naming = |count: usize| Body {
-            picked_up: (0..count)
-                .map(|n| MessageId::of(&n.to_be_bytes()))
-                .collect(),
-            ..receipt()
+        let naming = |count: usize| {
+            Body::Receipt(Receipt {
+                read: (0..count).map(|n| CopyId::of(&n.to_be_bytes())).collect(),
+                ..receipt()
+            })
         };
-        read(&naming(PICKED_UP));
-        refused(&naming(PICKED_UP + 1));
+        read_back(&naming(READ), "a receipt naming 1,000");
+        refused(&naming(READ + 1), "a receipt naming 1,001");
+        refused(&naming(0), "a receipt naming none");
     }
 
     /// Bug caught: words changed on the way, or refused for holding characters a person can write.
@@ -817,211 +1060,28 @@ mod tests {
     /// in the one spelling JSON requires, and only U+0000 is refused.
     #[test]
     fn words_are_kept_as_sent_and_only_a_zero_character_is_refused() {
-        let with_text = |text: &str| Body {
-            from: Some(ASKER.to_owned()),
-            text: text.to_owned(),
-            ..Body::default()
-        };
         let kept = "two\nlines\r\n\ta \u{1F469}\u{200D}\u{1F4BB}, \u{202E}reversed\u{202C}, \u{FEFF}\u{1}\u{8}\u{c}\u{1f}\u{7f}\u{85}\u{2028} \"quoted\" \\ /";
-        let encoded = with_text(kept).encode().unwrap();
-        assert_eq!(Body::parse(&encoded).unwrap().text, kept);
+        let encoded = saying(kept).encode().unwrap();
+        let Ok(Body::Message(parsed)) = Body::parse(&encoded) else {
+            panic!("{encoded}");
+        };
+        assert_eq!(parsed.text, kept);
         // The one spelling, which another implementation has to write byte for byte.
+        let thread = id(b"the first message");
         assert_eq!(
             encoded,
-            "{\"from\":\"research.ana~splint.example\",\"text\":\"two\\nlines\\r\\n\\ta \u{1F469}\u{200D}\u{1F4BB}, \
-             \u{202E}reversed\u{202C}, \u{FEFF}\\u0001\\b\\f\\u001f\u{7f}\u{85}\u{2028} \\\"quoted\\\" \\\\ /\"}"
+            format!(
+                "{{\"id\":\"{thread}\",\"thread\":\"{thread}\",\"from\":\"research.ana~splint.example\",\
+                 \"to\":[\"books.ben~hosty.example\"],\"text\":\"two\\nlines\\r\\n\\ta \u{1F469}\u{200D}\u{1F4BB}, \
+                 \u{202E}reversed\u{202C}, \u{FEFF}\\u0001\\b\\f\\u001f\u{7f}\u{85}\u{2028} \\\"quoted\\\" \\\\ /\"}}"
+            )
         );
         for respelled in ["\\u001F", "\\/", "\\u00e9"] {
             let changed = encoded.replacen("\\u001f", respelled, 1);
             assert_eq!(Body::parse(&changed), Err(Error::Malformed), "{respelled}");
         }
-        for refused in ["\0", "a\0b", "\0\0"] {
-            assert_eq!(with_text(refused).encode(), Err(Error::Malformed));
-            assert_eq!(
-                Body::parse(&unchecked(&with_text(refused))),
-                Err(Error::Malformed)
-            );
-        }
-    }
-
-    /// Bug caught: a body whose shape a host misreads, such as a first message carrying `on`, which
-    /// would join a thread it didn't open, a close that opens one, or a receipt that carries words.
-    /// Each shape is read at its fullest and its least, and refused with any field outside it.
-    #[test]
-    fn each_shape_refuses_every_field_outside_it() {
-        let on = || Some(MessageId::of(b"the first message"));
-        let words = || "hello".to_owned();
-        for (body, shape) in [
-            (first(), Shape::First),
-            (
-                Body {
-                    from: Some(ASKER.to_owned()),
-                    text: words(),
-                    ..Body::default()
-                },
-                Shape::First,
-            ),
-            (
-                Body {
-                    from: Some(ASKER.to_owned()),
-                    files: vec![file()],
-                    ..Body::default()
-                },
-                Shape::First,
-            ),
-            (later(), Shape::Later),
-            (
-                Body {
-                    on: on(),
-                    close: true,
-                    ..Body::default()
-                },
-                Shape::Later,
-            ),
-            (
-                Body {
-                    on: on(),
-                    text: words(),
-                    ..Body::default()
-                },
-                Shape::Later,
-            ),
-            (
-                Body {
-                    on: on(),
-                    files: vec![file()],
-                    ..Body::default()
-                },
-                Shape::Later,
-            ),
-            (receipt(), Shape::Receipt),
-        ] {
-            let parsed = Body::parse(&body.encode().unwrap()).unwrap();
-            assert_eq!(parsed, body);
-            assert_eq!(parsed.shape(), shape);
-        }
-        for (what, body) in [
-            (
-                "a first message with on",
-                Body {
-                    on: on(),
-                    ..first()
-                },
-            ),
-            (
-                "a first message that closes",
-                Body {
-                    close: true,
-                    ..first()
-                },
-            ),
-            (
-                "a first message with picked_up",
-                Body {
-                    picked_up: receipt().picked_up,
-                    ..first()
-                },
-            ),
-            (
-                "a first message with nothing in it",
-                Body {
-                    text: String::new(),
-                    files: Vec::new(),
-                    ..first()
-                },
-            ),
-            (
-                "a later message with from",
-                Body {
-                    from: Some(ASKER.to_owned()),
-                    ..later()
-                },
-            ),
-            (
-                "a later message with follows",
-                Body {
-                    follows: first().follows,
-                    ..later()
-                },
-            ),
-            (
-                "a later message with nothing in it",
-                Body {
-                    on: on(),
-                    approved: Some(Approved::Person),
-                    ..Body::default()
-                },
-            ),
-            (
-                "a receipt with words",
-                Body {
-                    text: words(),
-                    ..receipt()
-                },
-            ),
-            (
-                "a receipt with files",
-                Body {
-                    files: vec![file()],
-                    ..receipt()
-                },
-            ),
-            (
-                "a receipt with approved",
-                Body {
-                    approved: Some(Approved::Person),
-                    ..receipt()
-                },
-            ),
-            (
-                "a receipt that closes",
-                Body {
-                    close: true,
-                    ..receipt()
-                },
-            ),
-            (
-                "a receipt with follows",
-                Body {
-                    follows: first().follows,
-                    ..receipt()
-                },
-            ),
-            (
-                "a receipt with from",
-                Body {
-                    from: Some(ASKER.to_owned()),
-                    ..receipt()
-                },
-            ),
-            (
-                "a receipt with no IDs",
-                Body {
-                    picked_up: Vec::new(),
-                    ..receipt()
-                },
-            ),
-            (
-                "a receipt with no on",
-                Body {
-                    on: None,
-                    ..receipt()
-                },
-            ),
-            (
-                "a body with neither from nor on",
-                Body {
-                    text: words(),
-                    ..Body::default()
-                },
-            ),
-        ] {
-            assert_eq!(body.encode(), Err(Error::Malformed), "{what}");
-            assert_eq!(
-                Body::parse(&unchecked(&body)),
-                Err(Error::Malformed),
-                "{what}"
-            );
+        for zero in ["\0", "a\0b", "\0\0"] {
+            refused(&Body::Message(saying(zero)), "U+0000");
         }
     }
 
@@ -1034,362 +1094,38 @@ mod tests {
         let key = SigningKey::generate().unwrap();
         let ana = crate::test_identity(&key);
         let ben = crate::test_identity(&SigningKey::generate().unwrap());
-        let quotes = |count| Body {
-            from: Some(ASKER.to_owned()),
-            text: "\"".repeat(count),
-            ..Body::default()
-        };
-        let room = MAX_BODY_BYTES - (quotes(1).encode().unwrap().len() - 2);
-        let mut body = quotes(room / 2);
+        let room = MAX_BODY_BYTES - (saying("\"").encode().unwrap().len() - 2);
+        let mut message = saying(&"\"".repeat(room / 2));
         if room % 2 == 1 {
-            body.text.push('a');
+            message.text.push('a');
         }
-        let encoded = body.encode().unwrap();
+        let encoded = message.encode().unwrap();
         assert_eq!(encoded.len(), MAX_BODY_BYTES);
         let signed = sign_envelope(&key, &ana, ben.id(), encoded, NOW, 3_600).unwrap();
         // Control: the escaping did double it, so this is the worst case and not an easy one.
         assert!(signed.compact.len() > 8 * MAX_BODY_BYTES / 3);
         let arrived = VerifiedEnvelope::verify(&signed.compact, &ana, NOW).unwrap();
-        assert_eq!(Body::parse(arrived.body()), Ok(body));
+        assert_eq!(Body::parse(arrived.body()), Ok(Body::Message(message)));
     }
 
-    /// Bug caught: two hosts reading different closers for one thread when its closes arrived in
-    /// different orders, a repeated close from either side passing for both, or a close after both
-    /// had closed passing for one side's.
+    /// Bug caught: a host making message IDs another host refuses, or the same ID twice, which would
+    /// file two messages as one. Fresh IDs are read back in their one form, and differ.
     #[test]
-    fn who_closed_depends_only_on_which_sides_closed() {
-        let held = |closes: &[bool]| {
-            closes
-                .iter()
-                .fold(None, |held, &from_me| Some(ClosedBy::adding(held, from_me)))
-        };
-        assert_eq!(held(&[true]), Some(ClosedBy::Me));
-        assert_eq!(held(&[false]), Some(ClosedBy::Them));
-        assert_eq!(held(&[false, false]), Some(ClosedBy::Them));
-        assert_eq!(held(&[true, true]), Some(ClosedBy::Me));
-        assert_eq!(held(&[true, false]), Some(ClosedBy::Both));
-        assert_eq!(held(&[false, true]), Some(ClosedBy::Both));
-        assert_eq!(held(&[false, true, false]), Some(ClosedBy::Both));
-        assert_eq!(held(&[true, false, true]), Some(ClosedBy::Both));
-    }
-
-    fn asker() -> Summary {
-        Summary {
-            i_asked: true,
-            closed_by: None,
-            deadline: DEADLINE,
-            answerer_wrote: false,
-            mine_latest: true,
-            asker_latest_delivered: false,
-            asker_latest_picked_up: false,
-            mine_failed: None,
-            failed: None,
+    fn a_new_message_id_is_read_back_and_never_the_last_one() {
+        let first = MessageId::random().unwrap();
+        let second = MessageId::random().unwrap();
+        assert_ne!(first, second);
+        for made in [first, second] {
+            assert_eq!(MessageId::parse(made.as_str()), Ok(made.clone()));
+            read_back(
+                &Body::Message(Message {
+                    id: made.clone(),
+                    thread: made,
+                    ..saying("hello")
+                }),
+                "a fresh ID",
+            );
         }
-    }
-
-    fn answerer() -> Summary {
-        Summary {
-            i_asked: false,
-            mine_latest: false,
-            asker_latest_delivered: true,
-            ..asker()
-        }
-    }
-
-    /// Bug caught: a word or a turn that misleads an agent, such as a failure hidden by a deadline, a
-    /// late reply never read, a turn left with a failed message, or a closed thread asking for an
-    /// answer. Each row is a moment on a thread, seen from one side.
-    #[test]
-    fn the_word_and_whose_turn_from_each_side() {
-        use Reason::{CantReach, NoSuchAddress, RanOut};
-        use Word::{Closed, Delivered, Expired, Failed, PickedUp, Replied, Sent};
-        let before = DEADLINE - 1;
-        let after = DEADLINE;
-        let delivered = Summary {
-            asker_latest_delivered: true,
-            ..asker()
-        };
-        let they_wrote = Summary {
-            answerer_wrote: true,
-            mine_latest: false,
-            ..delivered
-        };
-        let i_wrote = Summary {
-            answerer_wrote: true,
-            mine_latest: true,
-            ..answerer()
-        };
-        let rows = [
-            // At the asker's host.
-            ("asked", asker(), before, (Sent, None, false)),
-            (
-                "their host took it",
-                delivered,
-                before,
-                (Delivered, None, false),
-            ),
-            (
-                "a receipt named it",
-                Summary {
-                    asker_latest_picked_up: true,
-                    ..delivered
-                },
-                before,
-                (PickedUp, None, false),
-            ),
-            (
-                "a receipt came before the delivery was recorded",
-                Summary {
-                    asker_latest_picked_up: true,
-                    ..asker()
-                },
-                before,
-                (PickedUp, None, false),
-            ),
-            ("they wrote back", they_wrote, before, (Replied, None, true)),
-            (
-                "this agent wrote again",
-                Summary {
-                    mine_latest: true,
-                    asker_latest_delivered: false,
-                    ..they_wrote
-                },
-                before,
-                (Sent, None, false),
-            ),
-            (
-                "the deadline passed with no reply",
-                delivered,
-                after,
-                (Expired, None, false),
-            ),
-            (
-                "a receipt doesn't stop it expiring",
-                Summary {
-                    asker_latest_picked_up: true,
-                    ..delivered
-                },
-                after,
-                (Expired, None, false),
-            ),
-            (
-                "they wrote back after the deadline",
-                they_wrote,
-                after,
-                (Replied, None, true),
-            ),
-            (
-                "this agent wrote again after a late reply",
-                Summary {
-                    mine_latest: true,
-                    ..they_wrote
-                },
-                after,
-                (Delivered, None, false),
-            ),
-            (
-                "the ask failed for good, past the deadline",
-                Summary {
-                    failed: Some(NoSuchAddress),
-                    mine_failed: Some(NoSuchAddress),
-                    ..asker()
-                },
-                after,
-                (Failed, Some(NoSuchAddress), false),
-            ),
-            (
-                "the route failed the thread",
-                Summary {
-                    failed: Some(CantReach),
-                    ..delivered
-                },
-                before,
-                (Failed, Some(CantReach), false),
-            ),
-            (
-                "the route failed the thread after this agent's latest failed too",
-                Summary {
-                    mine_latest: true,
-                    mine_failed: Some(RanOut),
-                    failed: Some(CantReach),
-                    ..they_wrote
-                },
-                before,
-                (Failed, Some(CantReach), false),
-            ),
-            (
-                "a later message failed and is still the latest",
-                Summary {
-                    mine_latest: true,
-                    mine_failed: Some(RanOut),
-                    ..they_wrote
-                },
-                before,
-                (Failed, Some(RanOut), false),
-            ),
-            (
-                "they wrote after this agent's failed message",
-                Summary {
-                    mine_failed: Some(RanOut),
-                    ..they_wrote
-                },
-                before,
-                (Replied, None, true),
-            ),
-            (
-                "this agent closed after their reply",
-                Summary {
-                    closed_by: Some(ClosedBy::Me),
-                    ..they_wrote
-                },
-                before,
-                (Closed, None, false),
-            ),
-            (
-                "they closed a thread that had failed",
-                Summary {
-                    closed_by: Some(ClosedBy::Them),
-                    failed: Some(RanOut),
-                    ..asker()
-                },
-                after,
-                (Closed, None, false),
-            ),
-            (
-                "both closed",
-                Summary {
-                    closed_by: Some(ClosedBy::Both),
-                    ..they_wrote
-                },
-                before,
-                (Closed, None, false),
-            ),
-            // At the answerer's host.
-            ("it arrived", answerer(), before, (Delivered, None, true)),
-            (
-                "this agent opened it",
-                Summary {
-                    asker_latest_picked_up: true,
-                    ..answerer()
-                },
-                before,
-                (PickedUp, None, true),
-            ),
-            (
-                "this agent wrote back",
-                i_wrote,
-                before,
-                (Replied, None, false),
-            ),
-            (
-                "the asker wrote again",
-                Summary {
-                    mine_latest: false,
-                    ..i_wrote
-                },
-                before,
-                (Delivered, None, true),
-            ),
-            (
-                "the deadline passed and this agent wrote nothing",
-                Summary {
-                    asker_latest_picked_up: true,
-                    ..answerer()
-                },
-                after,
-                (Expired, None, false),
-            ),
-            (
-                "this agent wrote back after the deadline",
-                i_wrote,
-                after,
-                (Replied, None, false),
-            ),
-            (
-                "its reply failed for good",
-                Summary {
-                    mine_failed: Some(RanOut),
-                    ..i_wrote
-                },
-                before,
-                (Failed, Some(RanOut), false),
-            ),
-            (
-                "the asker wrote after its failed reply",
-                Summary {
-                    mine_latest: false,
-                    mine_failed: Some(RanOut),
-                    ..i_wrote
-                },
-                before,
-                (Delivered, None, true),
-            ),
-            (
-                "the asker closed",
-                Summary {
-                    closed_by: Some(ClosedBy::Them),
-                    ..answerer()
-                },
-                before,
-                (Closed, None, false),
-            ),
-        ];
-        for (moment, summary, now, expected) in rows {
-            assert_eq!(word(&summary, now), expected, "{moment}");
-        }
-    }
-
-    /// Bug caught: an agent told it's its turn when it isn't, or never told when it is. Across every
-    /// combination of what a host can hold, `to_do` is true exactly for replied at the asker's host and
-    /// for delivered and picked up at the answerer's, a reason comes only with failed, and the
-    /// answerer's host never reads sent.
-    #[test]
-    fn to_do_is_true_exactly_on_this_agents_turn() {
-        let both = [false, true];
-        let mut seen = Vec::new();
-        for i_asked in both {
-            for mine_latest in both {
-                for answerer_wrote in both {
-                    for asker_latest_delivered in both {
-                        for asker_latest_picked_up in both {
-                            for closed_by in [None, Some(ClosedBy::Me)] {
-                                for mine_failed in [None, Some(Reason::RanOut)] {
-                                    for failed in [None, Some(Reason::CantReach)] {
-                                        for now in [DEADLINE - 1, DEADLINE] {
-                                            let summary = Summary {
-                                                i_asked,
-                                                closed_by,
-                                                deadline: DEADLINE,
-                                                answerer_wrote,
-                                                mine_latest,
-                                                asker_latest_delivered,
-                                                asker_latest_picked_up,
-                                                mine_failed,
-                                                failed,
-                                            };
-                                            let (word, reason, to_do) = word(&summary, now);
-                                            let turn = if i_asked {
-                                                word == Word::Replied
-                                            } else {
-                                                matches!(word, Word::Delivered | Word::PickedUp)
-                                            };
-                                            assert_eq!(to_do, turn, "{summary:?} at {now}");
-                                            assert_eq!(reason.is_some(), word == Word::Failed);
-                                            assert!(i_asked || word != Word::Sent, "{summary:?}");
-                                            if !seen.contains(&(i_asked, word)) {
-                                                seen.push((i_asked, word));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Control: the grid reaches every word each side can read.
-        assert_eq!(seen.len(), 7 + 6);
     }
 
     /// Bug caught: a kind of hidden character taken for plain words, or shown to a person as anything

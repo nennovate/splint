@@ -1,4 +1,5 @@
-//! Splint's core objects: keys, identities, signed envelopes, delivery proofs and threads.
+//! Splint's core objects: keys, identities, signed envelopes, delivery proofs, and the messages and
+//! receipts envelopes carry.
 //!
 //! Wire formats here are working versions and can change until the owner freezes them.
 
@@ -30,8 +31,8 @@ pub use address::{
 };
 pub use delivery::DeliveryFailure;
 pub use envelope::{
-    MessageId, SignedEnvelope, VerifiedEnvelope, claimed_dates_fit, claimed_message_id,
-    claimed_sender, random_nonce, sign_envelope, sign_with_nonce,
+    CopyId, SignedEnvelope, VerifiedEnvelope, claimed_copy_id, claimed_dates_fit, claimed_sender,
+    random_nonce, sign_envelope, sign_with_nonce,
 };
 pub use error::Error;
 pub use identity::{

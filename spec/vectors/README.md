@@ -37,7 +37,7 @@ Bytes are base64url without padding. `now` is the verifier's clock, in unix seco
 | `keys.json` | Published test public keys | | |
 | `manifest.json` | Hashes of the tool and of every file | | |
 
-None of these cover [thread bodies](../../docs/protocol.md#a-thread-body) yet: splint-core's unit tests and `sim/threads.py` do. `envelope.verify` checks an envelope's signature and fields and not what its body says, so the bodies in `envelope.json` are plain words.
+None of these cover [message bodies](../../docs/protocol.md#a-message-body) yet: splint-core's unit tests and the sims do. `envelope.verify` checks an envelope's signature and fields and not what its body says, so the bodies in `envelope.json` are plain words.
 
 ## What runs them
 

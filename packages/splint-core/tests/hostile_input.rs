@@ -26,9 +26,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use splint_core::{
-    CLOCK_TOLERANCE_SECS, DeliveryFailure, DeliveryProof, Error, Identity,
-    MAX_MESSAGE_LIFETIME_SECS, MessageId, PublicKey, RecoveryRule, SealPublicKey, SigningKey,
-    SplintId, VerifiedEnvelope, canonical_address, claimed_sender, is_valid_handle, parse_address,
+    CLOCK_TOLERANCE_SECS, CopyId, DeliveryFailure, DeliveryProof, Error, Identity,
+    MAX_MESSAGE_LIFETIME_SECS, PublicKey, RecoveryRule, SealPublicKey, SigningKey, SplintId,
+    VerifiedEnvelope, canonical_address, claimed_sender, is_valid_handle, parse_address,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -243,7 +243,7 @@ fn quoted(text: &str) -> String {
 struct World {
     ana: Signer,
     mallory: Signer,
-    message_id: MessageId,
+    message_id: CopyId,
     raw_identity: Vec<u8>,
     fields: BTreeMap<Kind, Fields>,
     payloads: BTreeMap<Kind, String>,
@@ -916,7 +916,7 @@ fn hostile_wire_types(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result
     let seed = seeds.get(rng.below(seeds.len())).map_or("", String::as_str);
     let bytes = mutate(rng, seed.as_bytes());
     tally.input.clone_from(&bytes);
-    let _ = serde_json::from_slice::<MessageId>(&bytes);
+    let _ = serde_json::from_slice::<CopyId>(&bytes);
     let _ = serde_json::from_slice::<SplintId>(&bytes);
     let _ = serde_json::from_slice::<DeliveryProof>(&bytes);
     if let Ok(failure) = serde_json::from_slice::<DeliveryFailure>(&bytes) {

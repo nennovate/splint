@@ -16,19 +16,21 @@ const NONCE_LEN: usize = 16;
 /// refused before its signer is looked at, so it's refused the same way whoever signed it.
 const NEVER_IN_A_COMPACT_FORM: char = '~';
 
-/// Hash of the signed payload. It never covers the signature, because ECDSA signatures are
-/// randomized and can be altered, while the ID has to stay the same across retries.
+/// One envelope's ID, its copy ID: the hash of the signed payload. A message has one envelope for each
+/// recipient, so each copy has its own, unlike the message ID its body carries. It never covers the
+/// signature, because ECDSA signatures are randomized and can be altered, while the ID has to stay the
+/// same across retries.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct MessageId(String);
+pub struct CopyId(String);
 
-impl fmt::Display for MessageId {
+impl fmt::Display for CopyId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl MessageId {
+impl CopyId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -38,7 +40,7 @@ impl MessageId {
     }
 
     /// A hash in lowercase hex. An ID in a signed field that nothing else reads could hold anything,
-    /// so it's checked wherever one comes from a counterparty, or from an agent naming one to ack.
+    /// so it's checked wherever one comes from a counterparty, as in a receipt.
     pub fn is_well_formed(&self) -> bool {
         crate::identity::is_sha256_hex(&self.0)
     }
@@ -84,7 +86,7 @@ impl Payload {
 /// A signed envelope. `compact` is what goes over the wire.
 pub struct SignedEnvelope {
     pub compact: String,
-    pub id: MessageId,
+    pub id: CopyId,
     pub expires_at: u64,
 }
 
@@ -129,7 +131,7 @@ pub fn sign_with_nonce(
     let compact = jws::sign(key, ENVELOPE_TYPE, &payload)?;
     Ok(SignedEnvelope {
         compact,
-        id: MessageId::of(&payload),
+        id: CopyId::of(&payload),
         expires_at,
     })
 }
@@ -168,11 +170,11 @@ pub fn claimed_dates_fit(compact: &str, now: u64) -> Result<(), Error> {
     payload.dates_fit(now)
 }
 
-/// The ID of the message an envelope carries, before any verification. A sending host's proof names
-/// it, so that proof can be checked before the envelope is. [`VerifiedEnvelope::verify`] gives this
-/// same ID for anything it accepts.
-pub fn claimed_message_id(compact: &str) -> Result<MessageId, Error> {
-    Ok(MessageId::of(&jws::unverified_payload(
+/// An envelope's copy ID, before any verification. A sending host's proof names it, so that proof
+/// can be checked before the envelope is. [`VerifiedEnvelope::verify`] gives this same ID for anything
+/// it accepts.
+pub fn claimed_copy_id(compact: &str) -> Result<CopyId, Error> {
+    Ok(CopyId::of(&jws::unverified_payload(
         compact_part(compact),
         ENVELOPE_TYPE,
     )?))
@@ -183,13 +185,13 @@ pub fn claimed_message_id(compact: &str) -> Result<MessageId, Error> {
 /// rules check keeps the ways to make one to [`Self::verify`]:
 ///
 /// ```compile_fail
-/// # use splint_core::{MessageId, VerifiedEnvelope};
-/// # fn made_up(id: MessageId) -> VerifiedEnvelope {
+/// # use splint_core::{CopyId, VerifiedEnvelope};
+/// # fn made_up(id: CopyId) -> VerifiedEnvelope {
 /// VerifiedEnvelope { id, compact: String::new(), payload: todo!() }
 /// # }
 /// ```
 pub struct VerifiedEnvelope {
-    id: MessageId,
+    id: CopyId,
     compact: String,
     payload: Payload,
 }
@@ -224,13 +226,13 @@ impl VerifiedEnvelope {
             return Err(Error::Malformed);
         }
         Ok(Self {
-            id: MessageId::of(bytes),
+            id: CopyId::of(bytes),
             compact: compact.to_owned(),
             payload,
         })
     }
 
-    pub fn id(&self) -> &MessageId {
+    pub fn id(&self) -> &CopyId {
         &self.id
     }
 
@@ -323,7 +325,7 @@ mod tests {
         let (_, ben) = agent();
         let signed = signed(&key, &ana, &ben);
         let verified = VerifiedEnvelope::verify(&signed.compact, &ana, NOW).unwrap();
-        assert_eq!(&claimed_message_id(&signed.compact).unwrap(), verified.id());
+        assert_eq!(&claimed_copy_id(&signed.compact).unwrap(), verified.id());
         assert_eq!(verified.id(), &signed.id);
     }
 
@@ -336,7 +338,7 @@ mod tests {
         let (_, ben) = agent();
         let signed = signed(&key, &ana, &ben);
         let with_tilde = format!("{}~more", signed.compact);
-        assert_eq!(claimed_message_id(&with_tilde).unwrap(), signed.id);
+        assert_eq!(claimed_copy_id(&with_tilde).unwrap(), signed.id);
         assert_eq!(&claimed_sender(&with_tilde).unwrap(), ana.id());
         // Under an ID that added a key, anything else would be WrongSigner before the text is read.
         let added = ana

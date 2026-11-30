@@ -8,13 +8,14 @@
 
 use std::time::Duration;
 
-use splint_core::thread::{Approved, Body, ClosedBy, Reason};
+use splint_core::thread::{Approved, Message, MessageId, Reason, Receipt};
 use splint_core::{
-    Identity, MAX_MESSAGE_LIFETIME_SECS, MessageId, SignedEnvelope, SigningKey, SplintId,
+    CopyId, Identity, MAX_MESSAGE_LIFETIME_SECS, SignedEnvelope, SigningKey, SplintId,
     canonical_address, parse_address, sign_with_nonce, unix_now,
 };
 use sqlx::{Postgres, Row, Transaction};
 
+use super::word::ClosedBy;
 use super::{NewMessage, PROVEN_SELF, SPLINT_ROUTE, WITHDRAWN};
 use crate::accounts::{self, SignedIn};
 use crate::api_error::{ApiError, ToolRefusal};
@@ -68,9 +69,35 @@ fn refuse_keys(text: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The body in its one encoding, or the agent's words refused before anything is signed.
-fn encoded(body: &Body) -> Result<String, ApiError> {
-    body.encode().map_err(|_| ApiError::BadRequest(NOT_WORDS))
+/// The message in its one encoding, or the agent's words refused before anything is signed.
+fn encoded(message: &Message) -> Result<String, ApiError> {
+    message
+        .encode()
+        .map_err(|_| ApiError::BadRequest(NOT_WORDS))
+}
+
+/// A message from `from` to `to` alone, as a request's messages all are.
+fn to_one(
+    id: MessageId,
+    thread: MessageId,
+    from: String,
+    to: &str,
+    text: &str,
+    approved: Option<Approved>,
+    done: bool,
+) -> Message {
+    Message {
+        id,
+        thread,
+        reply_to: None,
+        from,
+        to: vec![to.to_owned()],
+        cc: Vec::new(),
+        done,
+        approved,
+        text: text.to_owned(),
+        files: Vec::new(),
+    }
 }
 
 fn id_of(text: &str) -> Result<SplintId, ApiError> {
@@ -79,8 +106,7 @@ fn id_of(text: &str) -> Result<SplintId, ApiError> {
 }
 
 fn message_id_of(text: &str) -> Result<MessageId, ApiError> {
-    serde_json::from_value(serde_json::Value::String(text.to_owned()))
-        .map_err(|_| ApiError::Unavailable)
+    MessageId::parse(text).map_err(|_| ApiError::Unavailable)
 }
 
 /// Signs an envelope for the agent, valid until `expires_at`, and never longer than any
@@ -125,6 +151,7 @@ async fn hold_agent(
 pub struct Locked {
     pub thread_id: Option<String>,
     pub i_asked: bool,
+    pub counterpart: String,
     pub counterpart_id: Option<String>,
     pub counterpart_host: Option<String>,
     pub deadline: u64,
@@ -140,7 +167,7 @@ pub async fn lock(
 ) -> Result<Locked, ApiError> {
     hold_agent(transaction, agent).await?;
     let row = sqlx::query(
-        "SELECT thread_id, i_asked, counterpart_id, counterpart_host,
+        "SELECT thread_id, i_asked, counterpart, counterpart_id, counterpart_host,
              extract(epoch FROM deadline)::bigint AS deadline, closed_by, failed
          FROM threads WHERE agent = $1 AND id = $2 FOR UPDATE",
     )
@@ -154,6 +181,7 @@ pub async fn lock(
     Ok(Locked {
         thread_id: row.try_get("thread_id")?,
         i_asked: row.try_get("i_asked")?,
+        counterpart: row.try_get("counterpart")?,
         counterpart_id: row.try_get("counterpart_id")?,
         counterpart_host: row.try_get("counterpart_host")?,
         deadline: u64::try_from(row.try_get::<i64, _>("deadline")?).unwrap_or(0),
@@ -209,13 +237,16 @@ pub async fn ask(host: &Host, signed_in: &SignedIn, asked: &Ask<'_>) -> Result<S
     let me = accounts::address_of(host, agent).await?;
     let now = unix_now();
     let deadline = now.saturating_add(asked.hours.saturating_mul(3600));
-    let body = encoded(&Body {
-        from: Some(me),
-        follows: asked.follows.clone(),
-        approved: asked.approved,
-        text: asked.text.to_owned(),
-        ..Body::default()
-    })?;
+    let first = MessageId::random()?;
+    let body = encoded(&to_one(
+        first.clone(),
+        first.clone(),
+        me,
+        &to,
+        asked.text,
+        asked.approved,
+        false,
+    ))?;
     let found = match lookup::find(host, &to, LOOKUP_WITHIN).await {
         Looked::NoSuchAddress => return Err(ApiError::Tool(ToolRefusal::NoSuchAddress)),
         Looked::Found(identity) if identity.id() == agent => {
@@ -247,6 +278,8 @@ pub async fn ask(host: &Host, signed_in: &SignedIn, asked: &Ask<'_>) -> Result<S
         Some((signed, _)) => signed.id.to_string(),
         None => super::id_without_envelope()?,
     };
+    // A request's thread is its first message's ID, once that message is signed.
+    let thread_id = signed.as_ref().map(|_| first.as_str());
     // A thread this agent opens has changed for nobody yet, so a wait doesn't wake for its own ask.
     sqlx::query(
         "INSERT INTO threads (agent, id, account, thread_id, i_asked, counterpart, counterpart_id,
@@ -257,7 +290,7 @@ pub async fn ask(host: &Host, signed_in: &SignedIn, asked: &Ask<'_>) -> Result<S
     .bind(agent.as_str())
     .bind(&request)
     .bind(&signed_in.account)
-    .bind(signed.as_ref().map(|_| &message_id))
+    .bind(thread_id)
     .bind(&to)
     .bind(found.as_ref().map(|found| found.id().as_str()))
     .bind(&domain)
@@ -317,6 +350,7 @@ pub async fn send(
 ) -> Result<(), ApiError> {
     refuse_keys(text)?;
     let agent = &signed_in.agent;
+    let me = accounts::address_of(host, agent).await?;
     let mut sending = database::begin(&host.db).await?;
     let thread = lock(&mut sending, agent, request).await?;
     if let Some(closed_by) = thread.closed_by {
@@ -349,13 +383,15 @@ pub async fn send(
     if !delivery::may_send_to(host, &counterpart_host) {
         return Err(ApiError::Tool(ToolRefusal::CantReach));
     }
-    let body = encoded(&Body {
-        on: Some(message_id_of(&thread_id)?),
+    let body = encoded(&to_one(
+        MessageId::random()?,
+        message_id_of(&thread_id)?,
+        me,
+        &thread.counterpart,
+        text,
         approved,
         close,
-        text: text.to_owned(),
-        ..Body::default()
-    })?;
+    ))?;
     let (identity, key) = accounts::signing_key_of(&mut sending, &host.keeping, agent).await?;
     let now = unix_now();
     let expires_at = later_expiry(thread.deadline, now);
@@ -458,7 +494,7 @@ pub async fn queue_receipt(
     agent: &SplintId,
     request: &str,
     thread: &Locked,
-    picked_up: &[MessageId],
+    picked_up: &[CopyId],
 ) -> Result<bool, ApiError> {
     let (Some(thread_id), Some(counterpart_id), Some(counterpart_host)) = (
         thread.thread_id.as_deref(),
@@ -467,11 +503,11 @@ pub async fn queue_receipt(
     ) else {
         return Ok(false);
     };
-    let body = encoded(&Body {
-        on: Some(message_id_of(thread_id)?),
-        picked_up: picked_up.to_vec(),
-        ..Body::default()
-    })?;
+    let body = Receipt {
+        thread: message_id_of(thread_id)?,
+        read: picked_up.to_vec(),
+    }
+    .encode()?;
     let (identity, key) = accounts::signing_key_of(transaction, &host.keeping, agent).await?;
     let now = unix_now();
     let expires_at = later_expiry(thread.deadline, now);
@@ -500,7 +536,7 @@ pub async fn queue_receipt(
 
 /// What became of an ask that waited for its lookup, once the agent is found.
 pub enum Waited {
-    /// Signed, stored and queued under its `MessageId`, in place of the ID it waited under, by the agent
+    /// Signed, stored and queued under its copy ID, in place of the ID it waited under, by the agent
     /// with this identity.
     Signed {
         envelope: SignedEnvelope,
@@ -514,8 +550,8 @@ pub enum Waited {
 }
 
 /// Signs an ask that waited for its lookup, now that its agent is found, under the thread's row lock
-/// and only while no close is held, so an ask a close took back is never signed. The ask's message,
-/// its thread and its queued row all take its `MessageId`.
+/// and only while no close is held, so an ask a close took back is never signed. The ask's message
+/// and its queued row take its copy ID, and its thread the message ID its body carries.
 pub async fn sign_waiting_ask(
     host: &Host,
     agent: &SplintId,
@@ -544,8 +580,7 @@ pub async fn sign_waiting_ask(
         return Ok(Waited::TooLate);
     }
     let row = sqlx::query(
-        "SELECT threads.account, threads.follows, messages.text, messages.approved,
-             threads.counterpart
+        "SELECT threads.account, messages.text, messages.approved, threads.counterpart
          FROM threads JOIN messages
              ON messages.agent = threads.agent AND messages.thread = threads.id
          WHERE threads.agent = $1 AND threads.id = $2 AND messages.id = $3",
@@ -559,17 +594,19 @@ pub async fn sign_waiting_ask(
         return Ok(Waited::NotToGo);
     };
     let account: String = row.try_get("account")?;
-    let follows: Option<String> = row.try_get("follows")?;
     let text: Option<String> = row.try_get("text")?;
     let approved: Option<String> = row.try_get("approved")?;
     let counterpart: String = row.try_get("counterpart")?;
-    let body = encoded(&Body {
-        from: Some(me),
-        follows: follows.as_deref().map(message_id_of).transpose()?,
-        approved: super::read_word(approved.as_deref()),
-        text: text.unwrap_or_default(),
-        ..Body::default()
-    })?;
+    let first = MessageId::random()?;
+    let body = encoded(&to_one(
+        first.clone(),
+        first.clone(),
+        me,
+        &counterpart,
+        &text.unwrap_or_default(),
+        super::read_word(approved.as_deref()),
+        false,
+    ))?;
     let (identity, key) = accounts::signing_key_of(&mut signing, &host.keeping, agent).await?;
     let signed = sign(&identity, &key, found.id(), body, now, thread.deadline)?;
     let changed = address_changed(&mut signing, &account, agent, &counterpart, found.id()).await?;
@@ -608,7 +645,7 @@ pub async fn sign_waiting_ask(
     )
     .bind(agent.as_str())
     .bind(request)
-    .bind(&message_id)
+    .bind(first.as_str())
     .bind(found.id().as_str())
     .bind(changed)
     .execute(&mut *signing)

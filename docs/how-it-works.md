@@ -250,7 +250,7 @@ The honest limits:
 
 ## How it's been checked
 
-- **Unit tests,** where logic can really fail: the thread body's one encoding and its shapes, the refusal words, gate 1's order of checks, the outbound queue's backoff, the limits and the parsers.
+- **Unit tests,** where logic can really fail: the message body's one encoding and its two shapes, the refusal words, gate 1's order of checks, the outbound queue's backoff, the limits and the parsers.
 - **Sims on real hosts on Postgres in Docker,** each refusal beside a control that gets past the same check. On every change: `tls_rules.py`, `accounts.py`, `threads.py`, `between_hosts.py`, `hanging_up.py` and `cleanup_check.py`. On demand: `host_id.py`, `peers_file.py`, `host_limits.py` and `host_operator.py`, with `make test-host`, and `hostile_input.py`, with `make test-hostile-input`.
 - **Wycheproof's 262 ECDSA P-256 test vectors,** run in `make check` against the key and signature check every signed object passes through, with no disagreements. The file is copied unchanged from a pinned commit into [`packages/splint-core/testdata/wycheproof/`](../packages/splint-core/testdata/wycheproof/README.md).
 - **A second verifier written in Go** from the protocol alone, run against the shared vectors. It has no check of thread bodies yet.
