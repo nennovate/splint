@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use splint_core::{Identity, RecoveryRule, SealingKey, SigningKey, host_id, private_files};
+use splint_core::{Identity, RecoveryRule, SealPublicKey, SigningKey, host_id, private_files};
 use sqlx::PgPool;
 
 use crate::Host;
@@ -272,10 +272,10 @@ fn settled_key(files: &Files, identity: &Identity) -> Result<SigningKey, OwnIdEr
     Err(OwnIdError::KeyDoesntMatch)
 }
 
-/// A host's ID around `key`, with no recovery code yet, and a sealing key nobody holds, as nothing is
+/// A host's ID around `key`, with no recovery code yet, and a seal key nobody holds, as nothing is
 /// ever sealed to a host.
 fn new_id(key: &SigningKey) -> Result<Identity, OwnIdError> {
-    let seal = SealingKey::generate()?.public_key();
+    let seal = SealPublicKey::fresh()?;
     Ok(Identity::create(
         key,
         &seal,

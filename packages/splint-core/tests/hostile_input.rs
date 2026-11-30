@@ -26,26 +26,18 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use splint_core::{
-    AccessProof, CLOCK_TOLERANCE_SECS, DeliveryFailure, DeliveryProof, Error, Identity,
-    MAX_MESSAGE_LIFETIME_SECS, MessageId, PublicKey, RecoveryRule, SealFor, Sealing, SealingKey,
-    SigningKey, SplintId, VerifiedEnvelope, canonical_address, claimed_agent, claimed_sender,
-    is_valid_handle, parse_address, sign_sealed_envelope,
+    CLOCK_TOLERANCE_SECS, DeliveryFailure, DeliveryProof, Error, Identity,
+    MAX_MESSAGE_LIFETIME_SECS, MessageId, PublicKey, RecoveryRule, SealPublicKey, SigningKey,
+    SplintId, VerifiedEnvelope, canonical_address, claimed_sender, is_valid_handle, parse_address,
 };
-
-#[path = "hostile_input/documents.rs"]
-mod documents;
 
 const NOW: u64 = 1_800_000_000;
 const LIFETIME: u64 = 3_600;
 const ALG: &str = "ES256";
 const ENVELOPE_TYPE: &str = "splint-envelope";
 const DELIVERY_TYPE: &str = "splint-delivery";
-const ACCESS_TYPE: &str = "splint-access";
 const HOST_A: &str = "a.example:7001";
 const HOST_B: &str = "b.example:7002";
-const ACCESS_METHOD: &str = "POST";
-const ACCESS_PATH: &str = "/v0/inbox/ack";
-const ACCESS_BODY: &[u8] = b"{\"seqs\":[1]}";
 const DEFAULT_SECS: u64 = 600;
 /// No call here should take more than a moment, even on a busy machine.
 const HANG_AFTER: Duration = Duration::from_secs(60);
@@ -124,17 +116,15 @@ const DEEP_NESTING: &[usize] = &[129, 1_000, 100_000];
 enum Kind {
     Envelope,
     Delivery,
-    Access,
 }
 
-const KINDS: [Kind; 3] = [Kind::Envelope, Kind::Delivery, Kind::Access];
+const KINDS: [Kind; 2] = [Kind::Envelope, Kind::Delivery];
 
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Envelope => "envelope",
             Self::Delivery => "delivery proof",
-            Self::Access => "access proof",
         })
     }
 }
@@ -144,7 +134,6 @@ impl Kind {
         match self {
             Self::Envelope => ENVELOPE_TYPE,
             Self::Delivery => DELIVERY_TYPE,
-            Self::Access => ACCESS_TYPE,
         }
     }
 }
@@ -178,7 +167,6 @@ struct Signer {
     pair: EcdsaKeyPair,
     pkcs8: Vec<u8>,
     public: PublicKey,
-    seal: SealingKey,
     identity: Identity,
 }
 
@@ -191,28 +179,19 @@ impl Signer {
         let pair = EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8)
             .map_err(|_| "the signing library refused a seeded key".to_owned())?;
         let key = SigningKey::from_pkcs8(&pkcs8).map_err(|error| error.to_string())?;
-        let seal = SealingKey::generate().map_err(|error| error.to_string())?;
-        let identity = Identity::create(
-            &key,
-            &seal.public_key(),
-            RecoveryRule::committed_to(&"ab".repeat(32)).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
+        let seal = SealPublicKey::fresh().map_err(|error| error.to_string())?;
+        // A backup nobody holds.
+        let recovery = RecoveryRule::BackupKey {
+            commitment: "ab".repeat(32),
+        };
+        let identity =
+            Identity::create(&key, &seal, recovery).map_err(|error| error.to_string())?;
         Ok(Self {
             pair,
             pkcs8,
             public: key.public_key(),
-            seal,
             identity,
         })
-    }
-
-    /// The same key with another way back, for a document that has to name a backup key it holds.
-    fn with_recovery(mut self, recovery: RecoveryRule) -> Result<Self, String> {
-        let key = SigningKey::from_pkcs8(&self.pkcs8).map_err(|error| error.to_string())?;
-        self.identity = Identity::create(&key, &self.seal.public_key(), recovery)
-            .map_err(|error| error.to_string())?;
-        Ok(self)
     }
 
     fn sign_parts(&self, header: &[u8], payload: &[u8]) -> Result<String, String> {
@@ -262,7 +241,6 @@ fn quoted(text: &str) -> String {
 
 /// The valid objects everything here starts from, and a clock they're all valid at.
 struct World {
-    documents: documents::Documents,
     ana: Signer,
     mallory: Signer,
     message_id: MessageId,
@@ -271,17 +249,11 @@ struct World {
     payloads: BTreeMap<Kind, String>,
     compacts: BTreeMap<Kind, String>,
     signature: Vec<u8>,
-    /// Ana's words to Mallory, sealed: as sent, and as Ana's Signet keeps them.
-    sealed: String,
-    sealed_kept: String,
 }
-
-const SEALED_WORDS: &str = "the sealed words";
 
 impl World {
     fn new(seed: u64) -> Result<Self, String> {
         let mut rng = Rng::for_iteration(seed, u64::MAX);
-        let documents = documents::Documents::new(&mut rng)?;
         let ana = Signer::from_seed(&mut rng)?;
         let mallory = Signer::from_seed(&mut rng)?;
         let raw_identity = URL_SAFE_NO_PAD
@@ -310,21 +282,10 @@ impl World {
         ]
         .map(|(name, value)| (name.to_owned(), value))
         .into();
-        let access_fields: Fields = [
-            ("signer", quoted(ana.identity.id().as_str())),
-            ("host", quoted(HOST_A)),
-            ("method", quoted(ACCESS_METHOD)),
-            ("path", quoted(ACCESS_PATH)),
-            ("body_sha256", quoted(&sha256_hex(ACCESS_BODY))),
-            ("issued_at", NOW.to_string()),
-        ]
-        .map(|(name, value)| (name.to_owned(), value))
-        .into();
 
         let mut fields = BTreeMap::new();
         fields.insert(Kind::Envelope, envelope_fields);
         fields.insert(Kind::Delivery, delivery_fields);
-        fields.insert(Kind::Access, access_fields);
         let mut payloads = BTreeMap::new();
         let mut compacts = BTreeMap::new();
         for (kind, these) in &fields {
@@ -340,24 +301,7 @@ impl World {
             .ok_or("no signature")?;
         let verified = VerifiedEnvelope::verify(envelope_compact, &ana.identity, NOW)
             .map_err(|error| format!("control envelope: {error}"))?;
-        let ana_key = SigningKey::from_pkcs8(&ana.pkcs8).map_err(|error| error.to_string())?;
-        let signed = sign_sealed_envelope(
-            &ana_key,
-            &ana.identity,
-            mallory.identity.id(),
-            SEALED_WORDS.to_owned(),
-            NOW,
-            LIFETIME,
-            &SealFor {
-                recipient: &mallory.seal.public_key(),
-                own: &ana.seal.public_key(),
-                sender_chose: Sealing::Sealed,
-            },
-        )
-        .map_err(|error| format!("control sealed: {error}"))?;
         let world = Self {
-            sealed: signed.compact,
-            sealed_kept: signed.kept,
             message_id: verified.id().clone(),
             ana,
             mallory,
@@ -366,7 +310,6 @@ impl World {
             payloads,
             compacts,
             signature,
-            documents,
         };
         for kind in KINDS {
             world
@@ -399,18 +342,6 @@ impl World {
                 HOST_B,
                 now,
             ),
-            Kind::Access => {
-                let _ = claimed_agent(compact);
-                AccessProof::verify(
-                    compact,
-                    &self.ana.identity,
-                    HOST_A,
-                    ACCESS_METHOD,
-                    ACCESS_PATH,
-                    ACCESS_BODY,
-                    now,
-                )
-            }
         }
     }
 }
@@ -682,31 +613,6 @@ fn check_verified_payload(
             expect_equal("to_host", field_str(&value, "to_host")?, HOST_B)?;
             check_issued_at(&value, NOW)?;
         }
-        Kind::Access => {
-            let names = [
-                "signer",
-                "host",
-                "method",
-                "path",
-                "body_sha256",
-                "issued_at",
-            ];
-            let value = independent_read(payload, &names)?;
-            expect_equal(
-                "signer",
-                field_str(&value, "signer")?,
-                world.ana.identity.id().as_str(),
-            )?;
-            expect_equal("host", field_str(&value, "host")?, HOST_A)?;
-            expect_equal("method", field_str(&value, "method")?, ACCESS_METHOD)?;
-            expect_equal("path", field_str(&value, "path")?, ACCESS_PATH)?;
-            expect_equal(
-                "body",
-                field_str(&value, "body_sha256")?,
-                &sha256_hex(ACCESS_BODY),
-            )?;
-            check_issued_at(&value, NOW)?;
-        }
     }
     if payload != world.payload(kind).as_bytes() {
         tally.note("accepted: a re-signed payload with different bytes");
@@ -920,8 +826,6 @@ fn hostile_identity(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(
     let encoded_text =
         String::from_utf8_lossy(&mutate(rng, world.ana.identity.encoded().as_bytes())).into_owned();
     let _ = Identity::from_encoded(&encoded_text);
-    let _ = Identity::guest_from_encoded(&encoded_text);
-    let _ = Identity::parse_guest(&raw);
 
     let Ok(identity) = Identity::parse(&raw) else {
         tally.outcome("identity", "parse", &Err(Error::Malformed));
@@ -943,19 +847,6 @@ fn hostile_identity(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(
     tally.outcome("under changed identity", "envelope", &result);
     if result.is_ok() {
         return Err("a message verified under a changed identity".to_owned());
-    }
-    let result = AccessProof::verify(
-        world.compact(Kind::Access),
-        &identity,
-        HOST_A,
-        ACCESS_METHOD,
-        ACCESS_PATH,
-        ACCESS_BODY,
-        NOW,
-    );
-    tally.outcome("under changed identity", "access proof", &result);
-    if result.is_ok() {
-        return Err("a proof verified under a changed identity".to_owned());
     }
     Ok(())
 }
@@ -1015,13 +906,12 @@ fn hostile_address(rng: &mut Rng, tally: &mut Tally) -> Result<(), String> {
     Ok(())
 }
 
-/// Every other type a host or Signet reads straight from the wire.
+/// Every other type a host reads straight from the wire.
 fn hostile_wire_types(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(), String> {
     let seeds = [
         r#""peer_refused""#.to_owned(),
         quoted(world.message_id.as_str()),
         world.payload(Kind::Delivery).to_owned(),
-        world.payload(Kind::Access).to_owned(),
     ];
     let seed = seeds.get(rng.below(seeds.len())).map_or("", String::as_str);
     let bytes = mutate(rng, seed.as_bytes());
@@ -1029,7 +919,6 @@ fn hostile_wire_types(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result
     let _ = serde_json::from_slice::<MessageId>(&bytes);
     let _ = serde_json::from_slice::<SplintId>(&bytes);
     let _ = serde_json::from_slice::<DeliveryProof>(&bytes);
-    let _ = serde_json::from_slice::<AccessProof>(&bytes);
     if let Ok(failure) = serde_json::from_slice::<DeliveryFailure>(&bytes) {
         let word: String = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         if word != failure.as_str() {
@@ -1065,66 +954,10 @@ fn clock_edges(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(), St
     tally.outcome("clock edge", &kind.to_string(), &result);
     let should_pass = match kind {
         Kind::Envelope => now < NOW + LIFETIME && NOW <= now.saturating_add(CLOCK_TOLERANCE_SECS),
-        Kind::Delivery | Kind::Access => NOW.abs_diff(now) <= CLOCK_TOLERANCE_SECS,
+        Kind::Delivery => NOW.abs_diff(now) <= CLOCK_TOLERANCE_SECS,
     };
     if result.is_ok() != should_pass {
         return Err(format!("{kind} at clock {now} gave {result:?}"));
-    }
-    Ok(())
-}
-
-/// What a stolen key does to a sealed body: changes any of it and signs it again, or what anyone does to
-/// the opening a Signet kept. Nothing opens to other words than the sender sealed, and a kept form never
-/// passes for one off the wire. A host can't sign, so what it changes is the tampering cases above.
-fn hostile_sealed(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(), String> {
-    let mallory = world.mallory.identity.id();
-    // A body the change left no longer sealed is a stolen key's own words in the open, which is
-    // nothing the sealing could have kept from it.
-    let opened = |envelope: VerifiedEnvelope| {
-        if !envelope.is_sealed() {
-            return Err(Error::Malformed);
-        }
-        envelope
-            .open(mallory, &world.mallory.seal)
-            .map(|open| open.body() == SEALED_WORDS)
-    };
-    if rng.below(2) == 0 {
-        let original = signed_content(&world.sealed);
-        let payload = URL_SAFE_NO_PAD
-            .decode(original.split('.').nth(1).unwrap_or_default())
-            .map_err(|_| "a sealed payload isn't base64".to_owned())?;
-        let changed = mutate(rng, &payload);
-        tally.input.clone_from(&changed);
-        let compact = world.ana.sign(ENVELOPE_TYPE, &changed)?;
-        // Re-signed, so this is a stolen key's doing. It can change the sender's own copy, which the
-        // recipient never opens, but whatever opens has to be the words the commitment names.
-        let words = VerifiedEnvelope::verify(&compact, &world.ana.identity, NOW).and_then(opened);
-        let outcome = match &words {
-            Ok(_) => Ok(()),
-            Err(error) => Err(error.clone()),
-        };
-        tally.outcome("re-signed sealed", "envelope", &outcome);
-        if words.is_ok_and(|same| !same) {
-            return Err("a sealed body opened to other words".to_owned());
-        }
-    } else {
-        let (compact, opening) = world.sealed_kept.split_once('~').ok_or("no opening kept")?;
-        let changed = mutate(rng, opening.as_bytes());
-        tally.input.clone_from(&changed);
-        let kept = format!("{compact}~{}", String::from_utf8_lossy(&changed));
-        let words = VerifiedEnvelope::verify_ignoring_clock(&kept, &world.ana.identity)
-            .map(|envelope| envelope.body() == SEALED_WORDS);
-        let outcome = match &words {
-            Ok(_) => Ok(()),
-            Err(error) => Err(error.clone()),
-        };
-        tally.outcome("changed opening", "kept envelope", &outcome);
-        if words.is_ok_and(|same| !same) {
-            return Err("a changed opening read as other words".to_owned());
-        }
-        if VerifiedEnvelope::verify(&kept, &world.ana.identity, NOW).is_ok() {
-            return Err("a kept form passed for one off the wire".to_owned());
-        }
     }
     Ok(())
 }
@@ -1134,9 +967,7 @@ fn one_iteration(world: &World, rng: &mut Rng, tally: &mut Tally) -> Result<(), 
         .get(rng.below(KINDS.len()))
         .copied()
         .unwrap_or(Kind::Envelope);
-    match rng.below(26) {
-        24..=25 => hostile_sealed(world, rng, tally),
-        14..=23 => documents::one_iteration(world, rng, tally),
+    match rng.below(14) {
         0..=1 => tamper_compact(world, rng, tally, kind),
         2..=3 => tamper_part(world, rng, tally, kind),
         4..=6 => resign_payload(world, rng, tally, kind),

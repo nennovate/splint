@@ -2,7 +2,7 @@
 //!
 //! A host's ID is the one kind every ID is, committed to a recovery rule, so its key can change and
 //! hosts that pinned it follow by themselves: a key that counts names the next one, or the backup a
-//! recovery code makes does. The ID's event needs a sealing key, and nothing is ever sealed to a host,
+//! recovery code makes does. The ID's event needs a seal key, and nothing is ever sealed to a host,
 //! so a host's is a fresh point nobody holds.
 //!
 //! An ID's event isn't signed, so anyone could make one naming a host's public key under a rule whose
@@ -25,18 +25,9 @@ struct HostIdPayload {
     id: SplintId,
 }
 
-/// The one key a host's ID counts now, as a host's is always a file key that signs ES256.
-fn sole_file_key(identity: &Identity) -> Result<&PublicKey, Error> {
-    let key = identity.sole_key()?;
-    if identity.passkey_rp().is_some() {
-        return Err(Error::WrongSigner);
-    }
-    Ok(key)
-}
-
 /// `identity` is this host's, at `domain`, signed by the key it counts now, which `key` has to be.
 pub fn sign(key: &SigningKey, domain: &str, identity: &Identity) -> Result<String, Error> {
-    if sole_file_key(identity)? != &key.public_key() {
+    if identity.sole_key()? != &key.public_key() {
         return Err(Error::WrongSigner);
     }
     let payload = serde_json::to_vec(&HostIdPayload {
@@ -66,7 +57,7 @@ impl PublishedHost {
         proof: &str,
     ) -> Result<Self, Error> {
         let identity = Identity::from_encoded(identity)?;
-        if sole_file_key(&identity)? != key {
+        if identity.sole_key()? != key {
             return Err(Error::ProofMismatch);
         }
         let payload = jws::verify(proof, key, HOST_ID_TYPE)?;

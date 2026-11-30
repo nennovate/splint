@@ -9,8 +9,7 @@
 //! asker's host.
 
 use serde::Serialize;
-use splint_core::requests::with_hidden_shown;
-use splint_core::thread::{self, Reason, Summary, Word};
+use splint_core::thread::{self, Reason, Summary, Word, with_hidden_shown};
 use splint_core::{MessageId, SplintId, unix_now};
 use sqlx::Row;
 use sqlx::postgres::PgRow;

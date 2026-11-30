@@ -24,8 +24,8 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use splint_core::{
-    ADDRESS_SEPARATOR, Identity, KeepingKey, OWNER_SEPARATOR, RecoveryRule, SealingKey, SigningKey,
-    SplintId, canonical_address, name_parts, parse_address,
+    ADDRESS_SEPARATOR, Identity, KeepingKey, OWNER_SEPARATOR, RecoveryRule, SealPublicKey,
+    SigningKey, SplintId, canonical_address, name_parts, parse_address,
 };
 use sqlx::postgres::PgConnection;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -272,9 +272,9 @@ impl NewKeys {
     fn make() -> Result<Self, splint_core::Error> {
         let signing = SigningKey::generate_for_agent()?;
         let backup = SigningKey::generate()?;
-        // An ID names a key to seal to. Nothing is sealed to an account's agent, so its private half
-        // is never kept.
-        let seal = SealingKey::generate()?.public_key();
+        // An ID names a key to seal to. Nothing is sealed to an account's agent, so it's the public
+        // half of a fresh key whose private half is never kept.
+        let seal = SealPublicKey::fresh()?;
         let identity = Identity::create(
             &signing,
             &seal,
