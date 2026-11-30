@@ -15,11 +15,10 @@ HOST_CRATE = "host"
 HOST_LICENCE = "AGPL-3.0-only"
 LICENCE = "Apache-2.0"
 
+# MCP isn't among them: it's the open protocol every agent app connects with, and the host serves it.
 RUNTIME_NAMES = re.compile(
     r"(?<![a-zA-Z])(?i:anthropic|chatgpt|claude|cloudflare|codex|gemini|gpt-?\d|langchain|langgraph"
     r"|llama|ollama|open[_-]?ai)"
-    # Case-sensitive and bounded, because these three letters turn up in encoded data.
-    r"|(?<![a-zA-Z0-9])(?:mcp|Mcp|MCP)(?![a-z0-9])"
 )
 CATCH_ALL_NAMES = {"common", "helpers", "misc", "models", "util", "utils"}
 # Places only the project's own people can open, which the public repo can't point at: the private

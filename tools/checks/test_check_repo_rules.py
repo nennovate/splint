@@ -89,6 +89,13 @@ class RepoRules(unittest.TestCase):
     def test_a_vendor_name_in_a_file_name_is_refused(self) -> None:
         self.assert_refused({"packages/host/src/anthropic.rs": ""}, "names runtime")
 
+    def test_the_protocol_agent_apps_connect_with_is_no_vendor(self) -> None:
+        # Bug this catches: the host can't name the protocol it serves, or a vendor's name passes beside it.
+        source = "//! The MCP server agent apps add, at /mcp.\npub const PATH: &str = \"/mcp\";\n"
+        result = run_check({"packages/host/src/connector/mod.rs": source})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_refused({"packages/host/src/connector/mod.rs": source + "// For Claude.\n"}, "names runtime")
+
     def test_a_link_to_a_private_place_is_refused(self) -> None:
         # Bug this catches: links to the private tracker, a private doc or someone's machine reaching the
         # public repo. Each is joined here so this file doesn't match the rule itself.

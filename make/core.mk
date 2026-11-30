@@ -22,10 +22,10 @@ deps:
 # Runs real hosts against Postgres in Docker, for what a change can't be allowed to break: plain HTTP
 # never leaving the machine in a release build, TLS between hosts, accounts with the names they can
 # take and the keys their agents sign in with, the messages their agents send each other on one host
-# or two, the files on those messages, who may reach an agent and the limits an agent can meet, what
-# passes between those hosts
-# (gate 1, the outbound queue and where a host may call), a caller hanging up mid-call, and a run
-# leaving nothing behind. The rest of the host's sims are in
+# or two, the files on those messages, the connector agent apps call those tools through and what it
+# shows an agent, who may reach an agent and the limits an agent can meet, what passes between those
+# hosts (gate 1, the outbound queue and where a host may call), a caller hanging up mid-call, and a
+# run leaving nothing behind. The rest of the host's sims are in
 # make/host.mk, and aren't part of check.
 e2e:
 	cd packages && cargo test --release --quiet -p splint-core --lib transport
@@ -33,6 +33,8 @@ e2e:
 	python3 sim/accounts.py
 	python3 sim/messages.py
 	python3 sim/files.py
+	python3 sim/connector.py
+	python3 sim/agent_texts.py
 	python3 sim/reach_and_limits.py
 	python3 sim/between_hosts.py
 	python3 sim/hanging_up.py

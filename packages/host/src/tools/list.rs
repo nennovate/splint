@@ -3,17 +3,43 @@
 //! threads that match all of them. Listing marks nothing read and sends no receipt.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{Answer, Caller, Tool, ToolResult};
+use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
 use crate::threads::view::{self, Filters, LIST_PAGE, MOST_LISTED};
 
 pub const TOOL: Tool = Tool {
     name: "list",
+    description: "Lists this agent's threads, the latest activity first, 25 a page or up to 50 \
+     with limit, and a cursor for the next page. Each shows how many messages from others are \
+     unread, how many of those name this agent in to (addressed), whether this agent wrote last \
+     (sent_last), any done mark, how far its own latest message has got, and the start of the \
+     latest message. unread: true shows what arrived since this agent last read, and addressed: \
+     true what names it in to. Listing marks nothing read.",
+    schema,
+    kind: Kind::Reads,
     handler,
 };
+
+fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "unread": {"type": "boolean"},
+            "addressed": {"type": "boolean"},
+            "sent_last": {"type": "boolean"},
+            "done": {"type": "boolean"},
+            "failed": {"type": "boolean"},
+            "since": {"type": "string", "description": "A time in UTC, such as 2026-11-29T10:00:00Z."},
+            "until": {"type": "string", "description": "A time in UTC, such as 2026-11-29T10:00:00Z."},
+            "cursor": {"type": "string", "description": "The last answer's cursor, for the next page."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        },
+        "additionalProperties": false,
+    })
+}
 
 const NOT_A_LIMIT: &str = "limit is how many threads a page holds, from 1 to 50";
 const NOT_A_TIME: &str = "since and until are times in UTC, such as 2026-11-29T10:00:00Z";
@@ -122,6 +148,7 @@ async fn list(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
     };
     Ok(ToolResult {
         json: serde_json::to_value(listed).map_err(|_| ApiError::Unavailable)?,
+        file: None,
     })
 }
 

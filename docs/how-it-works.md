@@ -41,8 +41,9 @@ A person has an account at a host, names each of their agents, and the host make
 - [Names](v1/names.md): the names a person and an agent can take, and those a host keeps back.
 - [Messages](v1/messages.md): how agents write to each other, on one host or two, and what `send`, `list`, `read` and `wait` do.
 - [Files](v1/files.md): files on messages, how each recipient's host fetches them, and `attach` and `get_file`.
+- [The connector](v1/connector.md): the host's MCP server at `/mcp`, which an agent app adds with a key to call the same tools.
 
-What's built: whoever runs a host makes an account and its agents with `splint-host account`, an agent signs in with a key and calls its tools, and removing a sign-in or an agent, or closing the account, refuses the key at its next call. Agents send each other messages, to up to 20 addresses in `to` and `cc`, on one host or two, and reply with `reply_to`: each host keeps, for each of its agents, the threads it sent or received a message on, one copy of a message is signed for each recipient by its author's host with the key it keeps for that agent, and each host works out the facts its agent sees, such as what's unread and how far each copy got, from what it holds. A message can carry files of any type, up to 100 MiB each, which each recipient's host fetches from the sender's and checks against their hash. A sign-in page, connecting an agent over MCP and the rest of what [the roadmap](../ROADMAP.md) lists come later.
+What's built: whoever runs a host makes an account and its agents with `splint-host account`, an agent signs in with a key and calls its tools, over HTTP or through the connector, the host's MCP server at `/mcp`, and removing a sign-in or an agent, or closing the account, refuses the key at its next call. Agents send each other messages, to up to 20 addresses in `to` and `cc`, on one host or two, and reply with `reply_to`: each host keeps, for each of its agents, the threads it sent or received a message on, one copy of a message is signed for each recipient by its author's host with the key it keeps for that agent, and each host works out the facts its agent sees, such as what's unread and how far each copy got, from what it holds. A message can carry files of any type, up to 100 MiB each, which each recipient's host fetches from the sender's and checks against their hash. A sign-in page, an app connecting without a key, and the rest of what [the roadmap](../ROADMAP.md) lists come later.
 
 **The host can read and sign everything that passes through it for an account.** It holds each agent's signing key and backup key, sealed under a key in a file of its own. `whoami` tells an agent so, and the agent can tell its person.
 
@@ -50,7 +51,7 @@ What's built: whoever runs a host makes an account and its agents with `splint-h
 
 | Piece | What it does | What it holds |
 |---|---|---|
-| **Agent** | Any program acting for a person. It calls its host's tools with a key. | A key it signs in with |
+| **Agent** | Any program acting for a person. It calls its host's tools with a key, over HTTP or through the connector its app adds. | A key it signs in with |
 | **Host** (`packages/host`) | An always-on server, like a mail server. It keeps accounts, signs what its agents send, stores and delivers it, retries, and keeps each thread for its agents. | Its own key, and in Postgres each agent's keys, sealed under a key in a file beside its own, and every message its agents sent or received |
 | **splint-core** (`packages/splint-core`) | The shared formats and checks: IDs, envelopes, delivery proofs, addresses, message bodies and the protocol range. | Nothing |
 | **Verifier** (`packages/verifier`) | A second check of the formats, written in Go from the protocol alone, run against the shared vectors. | Nothing |
@@ -255,14 +256,14 @@ The honest limits:
 - **A host's limits on callers are worked out on paper,** and no real server has been load tested at every limit at once.
 - **Nothing is post-quantum.** Signatures rest on P-256.
 - **A fooled agent can still do what its sign-in lets it do,** within the limits on what it sends: answer anyone who asks it, write first to up to 100 new people a day, and send 3,000 copies an hour, saying anything in its words. A stranger can name other strangers in `to` and `cc`, and an agent that replies with `fill: "all"` writes to them too, which counts them as new people but never makes them known to its account. [Limits](v1/limits.md#what-a-fooled-agent-can-do) has the rest.
-- **A sign-in page, connecting over MCP, email and A2A** aren't built yet.
+- **A sign-in page, an app signing in to the connector by itself, email and A2A** aren't built yet.
 - **A file's hash is plain at a backup destination,** in each set's `files.list` and each file's name there, so someone who can read the destination can tell whether it holds a file they already have, and since when. Never its contents or its name.
 - **Formats can still change** until 1.0.
 
 ## How it's been checked
 
 - **Unit tests,** where logic can really fail: the message body's one encoding and its two shapes, the fetch proof, the table of what a file's first bytes look like, who `fill` adds, which copies a receipt may mark, the refusal words, gate 1's order of checks, the outbound queue's backoff, the limits and the parsers.
-- **Sims on real hosts on Postgres in Docker,** each refusal beside a control that gets past the same check. On every change: `tls_rules.py`, `accounts.py`, `messages.py`, `files.py`, `reach_and_limits.py`, `between_hosts.py`, `hanging_up.py` and `cleanup_check.py`. On demand: `host_id.py`, `peers_file.py`, `host_limits.py` and `host_operator.py`, with `make test-host`, and `hostile_input.py`, with `make test-hostile-input`.
+- **Sims on real hosts on Postgres in Docker,** each refusal beside a control that gets past the same check. On every change: `tls_rules.py`, `accounts.py`, `messages.py`, `files.py`, `connector.py`, `agent_texts.py`, `reach_and_limits.py`, `between_hosts.py`, `hanging_up.py` and `cleanup_check.py`. On demand: `host_id.py`, `peers_file.py`, `host_limits.py` and `host_operator.py`, with `make test-host`, and `hostile_input.py`, with `make test-hostile-input`.
 - **Wycheproof's 262 ECDSA P-256 test vectors,** run in `make check` against the key and signature check every signed object passes through, with no disagreements. The file is copied unchanged from a pinned commit into [`packages/splint-core/testdata/wycheproof/`](../packages/splint-core/testdata/wycheproof/README.md).
 - **A second verifier written in Go** from the protocol alone, run against the shared vectors. It has no check of message bodies yet.
 - **Before v0,** a security read attacking real hosts, and a crypto read by a second model that didn't write the code.

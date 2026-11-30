@@ -2,14 +2,15 @@
 //! durably, and delivers it to other hosts.
 //!
 //! It makes and keeps its accounts' agents' keys, as `accounts` says, and an agent calls its tools with
-//! a key, as `tools` says. It checks every signature from another host itself and treats other hosts
-//! as hostile.
+//! a key, as `tools` says, or through the connector, as `connector` says. It checks every signature
+//! from another host itself and treats other hosts as hostile.
 
 mod accounts;
 mod answers;
 mod api_error;
 mod clock;
 mod connections;
+mod connector;
 mod counts;
 mod database;
 mod delivery;
@@ -364,6 +365,7 @@ async fn serve() -> Result<(), Stopped> {
         .merge(lookup::routes())
         .merge(release::routes(release))
         .merge(tools::routes())
+        .merge(connector::routes(&host))
         // `overload` has read each body under its own route's cap by here, so this is only the largest.
         .layer(DefaultBodyLimit::max(overload::MAX_TOOL_CALL_BYTES))
         .layer(middleware::map_response(api_error::fixed_words_only))

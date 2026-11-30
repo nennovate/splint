@@ -248,6 +248,7 @@ HTTP. A host listens only on its own machine, behind a proxy that holds its cert
 | `GET /.well-known/splint/agents/{address}` | Another host | None | | As [finding an agent by its address](#finding-an-agent-by-its-address) says |
 | `POST /v0/deliver` | Another host | The [delivery proof](#delivery-proof), then the envelope's signature | `{"envelope","sender_identity","from_host","proof"}`, up to 4 MiB | `{"message_id"}`, or a [refusal word](#refusal-words) |
 | `POST /v1/tools/{name}` | An agent here | Its key, as `Authorization: Bearer` | The tool's arguments | The tool's answer, as [Accounts](v1/accounts.md#calling-a-tool) and [Messages](v1/messages.md) say |
+| `POST /mcp` | An agent app here | Its key, as `Authorization: Bearer` | One JSON-RPC message, as MCP has it | One JSON answer, as [the connector](v1/connector.md) says |
 | `PUT /v1/uploads/{token}` | An agent here | The token `attach` gave, for 24 hours while its sign-in stays | The file's bytes, exactly the size `attach` was given | The file's facts, as [Files](v1/files.md) says |
 | `GET /v1/files/{token}` | Whoever has the link | The token `get_file` gave, for an hour while its sign-in stays | | The file, as an attachment that never renders |
 | `GET /v1/fetch/{sha256}?m={copy ID}` | Another host | Its [fetch proof](#fetch-proof), in `splint-fetch` | | The file's bytes, or `404`, as [files between hosts](#files-between-hosts) says |

@@ -154,6 +154,8 @@ impl IntoResponse for ApiError {
 /// anything the agent or the other side wrote.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ToolRefusal {
+    /// The sign-in works, and there's no tool of that name.
+    NoSuchTool,
     /// No thread of this agent's has that ID.
     NoSuchThread,
     /// `reply_to` names no message this agent holds.
@@ -215,6 +217,10 @@ impl IntoResponse for ToolRefusal {
             lifts_at: None,
         };
         let status = match self {
+            Self::NoSuchTool => {
+                body.error = "no_such_tool";
+                StatusCode::NOT_FOUND
+            }
             Self::NoSuchThread => {
                 body.error = "no_such_thread";
                 StatusCode::NOT_FOUND

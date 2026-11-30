@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use splint_core::thread::Approved;
 
-use super::{Answer, Caller, Tool, ToolResult};
+use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
 use crate::files::INLINE_IN_BYTES;
@@ -22,8 +22,78 @@ use crate::threads::send::{self, Fill, Outgoing, OutgoingFile};
 
 pub const TOOL: Tool = Tool {
     name: "send",
+    description: "Sends one message. Without reply_to it starts a thread, and with reply_to, a \
+     message's ID, it answers on that message's thread. to and cc each take one address or a list, \
+     20 in all at most, such as research.ana~splint.example. fill takes the recipients from the \
+     message reply_to names: sender for its author, all for everyone on it. done: true marks that \
+     this agent considers the thread done, and stops nothing. A file is {name, type, text}, {name, \
+     type, data_base64} of up to 4 MiB, or {file} for one staged with attach or received. It \
+     answers with the thread's and the message's IDs, everyone it went to, and how far each copy \
+     has got.",
+    schema,
+    kind: Kind::Sends,
     handler,
 };
+
+fn schema() -> Value {
+    let addresses = json!({
+        "anyOf": [
+            {"type": "string"},
+            {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+        ],
+    });
+    json!({
+        "type": "object",
+        "properties": {
+            "to": addresses,
+            "cc": addresses,
+            "text": {"type": "string", "description": "The words, up to 1 MiB."},
+            "reply_to": {"type": "string", "description": "The ID of the message this answers."},
+            "fill": {"type": "string", "enum": ["sender", "all"]},
+            "done": {"type": "boolean"},
+            "approved": {
+                "type": "string",
+                "enum": ["person", "standing"],
+                "description": "How this agent's person said yes to this message, which the \
+                    recipients see as this agent's claim.",
+            },
+            "files": {
+                "type": "array",
+                "items": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "type": {"type": "string"},
+                                "text": {"type": "string"},
+                            },
+                            "required": ["name", "type", "text"],
+                            "additionalProperties": false,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "type": {"type": "string"},
+                                "data_base64": {"type": "string"},
+                            },
+                            "required": ["name", "type", "data_base64"],
+                            "additionalProperties": false,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {"file": {"type": "string"}},
+                            "required": ["file"],
+                            "additionalProperties": false,
+                        },
+                    ],
+                },
+            },
+        },
+        "additionalProperties": false,
+    })
+}
 
 /// One address, or a list of them.
 #[derive(Deserialize)]
@@ -167,5 +237,6 @@ async fn send(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
             "route": SPLINT_ROUTE,
             "delivery": sent.delivery,
         }),
+        file: None,
     })
 }

@@ -14,9 +14,10 @@
 //! of its own, in `answers`.
 //!
 //! A delivery and a tool's call carry the most, a message of up to 1 MiB of words and a call's files
-//! too, so each has a cap of its own, and 30 seconds to send it. The routes that carry a file's bytes
-//! stream them, and sit outside this, in `files::routes`. Every other route takes what it always did. A tool's caller
-//! is refused here in the words its tools refuse with.
+//! too, so each has a cap of its own, and 30 seconds to send it. A call through the connector is a
+//! tool's call. The routes that carry a file's bytes stream them, and sit outside this, in
+//! `files::routes`. Every other route takes what it always did. A tool's caller is refused here in the
+//! words its tools refuse with.
 //!
 //! A call that only waits, once it's checked, gives its places back while it waits, through the
 //! `CallPlace` it's handed, so held calls can't take room from calls doing work. They have limits of
@@ -66,6 +67,8 @@ pub const MAX_TOOL_CALL_BYTES: usize = 8 * 1024 * 1024;
 const LARGE_BODY_DEADLINE: Duration = Duration::from_secs(30);
 const DELIVER_PATH: &str = "/v0/deliver";
 const TOOLS_PATH: &str = "/v1/tools/";
+/// The connector, where an app calls the same tools, so its calls take what a tool's call takes.
+const CONNECTOR_PATH: &str = crate::connector::PATH;
 /// Enough sources for a very busy host. Past this a new source waits for an old one to go quiet.
 const MAX_SOURCES: usize = 65_536;
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
@@ -267,7 +270,7 @@ impl CallGuard {
     fn cap_for(&self, path: &str) -> (usize, Duration) {
         if path == DELIVER_PATH {
             (MAX_DELIVERY_BYTES, LARGE_BODY_DEADLINE)
-        } else if path.starts_with(TOOLS_PATH) {
+        } else if is_tool_call(path) {
             (MAX_TOOL_CALL_BYTES, LARGE_BODY_DEADLINE)
         } else {
             (self.max_body_bytes, self.body_deadline)
@@ -327,6 +330,10 @@ impl CallPlace {
         let places = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
         drop(places);
     }
+}
+
+fn is_tool_call(path: &str) -> bool {
+    path.starts_with(TOOLS_PATH) || path == CONNECTOR_PATH
 }
 
 /// How a refusal here is worded: in the words tools refuse with, for a tool's caller, or as before.
@@ -481,7 +488,7 @@ pub async fn limit_calls(
     let signs_in = !network.is_empty() && bearer_of(request.headers()).is_some();
     let source = caller_of(request.headers());
     let (limit, deadline) = guard.cap_for(request.uri().path());
-    let wording = if request.uri().path().starts_with(TOOLS_PATH) {
+    let wording = if is_tool_call(request.uri().path()) {
         Wording::Tools
     } else {
         Wording::Plain

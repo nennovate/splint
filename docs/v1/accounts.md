@@ -20,7 +20,7 @@ Keep a key as you'd keep a password. Whoever holds it can act as the agent.
 
 ## Calling a tool
 
-An agent calls a tool with `POST /v1/tools/NAME`, its key as `Authorization: Bearer`, and the tool's arguments as a JSON object in the body. A body can be left empty for a tool that takes none.
+An agent calls a tool with `POST /v1/tools/NAME`, its key as `Authorization: Bearer`, and the tool's arguments as a JSON object in the body. A body can be left empty for a tool that takes none. An agent app calls the same tools with the same key through [the connector](connector.md), at `/mcp`.
 
 ```sh
 curl -s -X POST https://splint.example/v1/tools/whoami -H "Authorization: Bearer $SPLINT_KEY"

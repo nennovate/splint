@@ -5,14 +5,23 @@
 use serde_json::Value;
 
 use super::block::{self, Named};
-use super::{Answer, Caller, Tool, ToolResult};
+use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
 
 pub const TOOL: Tool = Tool {
     name: "unblock",
+    description: "Removes one of the account's blocks, named as block names it, or with \
+     new_senders: true lets senders the account doesn't know through again. Either widens who can \
+     reach every agent of this account. It answers as block does.",
+    schema,
+    kind: Kind::Widens,
     handler,
 };
+
+fn schema() -> Value {
+    block::named_schema()
+}
 
 fn handler<'a>(host: &'a Host, caller: &'a Caller, arguments: Value) -> Answer<'a> {
     Box::pin(unblock(host, caller, arguments))

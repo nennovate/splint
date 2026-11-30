@@ -9,6 +9,7 @@ http-body = "In the host: the frame type of a response body, so a file is stream
 hyper-util = "In the host: what axum serves connections with, used directly to cap what a connection reads ahead, which axum's own serve can't set. Already built as part of axum. Needs human review: every call to a host comes through it"
 reqwest = "HTTP client for host-to-host delivery and lookups"
 rlimit = "Reads and raises the file limit, so a host keeps room for its database under a flood of connections"
+rmcp = "In the host: the MCP server agent apps connect to, the protocol's own SDK, with only its server and its stateless HTTP transport. Needs human review: it parses every call an app makes, after the host has signed it in"
 serde = "Typed parsing and serialization of protocol objects"
 serde_json = "JSON encoding for protocol objects and APIs"
 sqlx = "Postgres access for durable storage and the delivery queue"

@@ -7,7 +7,7 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Answer, Caller, Tool, ToolResult};
+use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::accounts;
 use crate::api_error::ApiError;
@@ -17,8 +17,17 @@ use crate::threads::{send, view};
 
 pub const TOOL: Tool = Tool {
     name: "whoami",
+    description: "Who this agent is: its address, its person, how many of its threads have a \
+     message it hasn't read and how many of those name it in to, each limit it can meet, and the \
+     account's settings. It changes nothing, so it's a good first call in a new session.",
+    schema,
+    kind: Kind::Reads,
     handler,
 };
+
+fn schema() -> Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
+}
 
 const HOST_READS: &str = "This host keeps your agents' keys and can read what passes through it.";
 
@@ -83,5 +92,6 @@ async fn whoami(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolRe
             "settings": { "contacts_only": contacts_only },
             "note": HOST_READS,
         }),
+        file: None,
     })
 }

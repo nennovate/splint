@@ -10,15 +10,25 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use splint_core::{canonical_address, canonical_domain};
 
-use super::{Answer, Caller, Tool, ToolResult};
+use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::accounts;
 use crate::api_error::ApiError;
 
 pub const TOOL: Tool = Tool {
     name: "block",
+    description: "Refuses one sender for every agent of this account: an address, an email \
+     address, a domain, or a2a: true for every caller over A2A. new_senders: true lets only \
+     senders the account knows through. Give one of these. A refused sender reads not_accepted. It \
+     answers with the account's blocks and whether it takes only its contacts.",
+    schema,
+    kind: Kind::Organizes,
     handler,
 };
+
+fn schema() -> Value {
+    named_schema()
+}
 
 const BLOCKS_EMAIL: &str = "email";
 const BLOCKS_A2A: &str = "a2a";
@@ -44,6 +54,27 @@ struct Arguments {
     a2a: bool,
     #[serde(default)]
     new_senders: bool,
+}
+
+/// What `block` and `unblock` take, one of which is given.
+pub(super) fn named_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "address": {
+                "type": "string",
+                "description": "A Splint address, such as research.ana~splint.example.",
+            },
+            "email": {"type": "string"},
+            "domain": {
+                "type": "string",
+                "description": "Such as example.com, for every address there.",
+            },
+            "a2a": {"type": "boolean"},
+            "new_senders": {"type": "boolean"},
+        },
+        "additionalProperties": false,
+    })
 }
 
 /// One thing `block` and `unblock` act on.
@@ -121,6 +152,7 @@ pub(super) async fn settings(host: &Host, account: &str) -> Result<ToolResult, A
         .collect();
     Ok(ToolResult {
         json: json!({ "blocks": blocks, "contacts_only": contacts_only }),
+        file: None,
     })
 }
 

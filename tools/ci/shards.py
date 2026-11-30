@@ -7,8 +7,9 @@
     python3 tools/ci/shards.py run 3 --of 5            runs shard 3 of 5
 
 There are two suites. A change runs the sims for what it can't be allowed to break: TLS between hosts,
-accounts, the messages their agents send each other on one host or two and the files on them, who may
-reach an agent and the limits an agent can meet, gate 1, the outbound queue and where a host may call. The rest of the host's sims run only when someone starts them, with
+accounts, the messages their agents send each other on one host or two and the files on them, the
+connector apps call the tools through, who may reach an agent and the limits an agent can meet, gate 1,
+the outbound queue and where a host may call. The rest of the host's sims run only when someone starts them, with
 SPLINT_SUITE=on-demand in front of any command above, or from the workflow's "Run workflow" button.
 
 The commands come from `make -n`, so a sim added to a make target is picked up with no second list.
@@ -88,8 +89,10 @@ DEFAULT_SECONDS = 120
 # times, until CI times them. The balance needs them only roughly.
 SECONDS = {
     "accounts": 60,
+    "agent_texts": 25,
     "between_hosts": 370,
     "cleanup_check": 12,
+    "connector": 30,
     "files": 60,
     "hanging_up": 23,
     "host_id": 47,

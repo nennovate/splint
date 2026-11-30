@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Answer, Caller, Tool, ToolResult};
+use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::{ApiError, ToolRefusal};
 use crate::files::{self, KEEP_STAGED_SECS, UPLOAD, UPLOADING};
@@ -14,8 +14,26 @@ use crate::threads::{self, TIME_FORMAT};
 
 pub const TOOL: Tool = Tool {
     name: "attach",
+    description: "Stages a file to send that's too large to give in the call, by its name, its \
+     type and its size in bytes. It answers with the file's ID and an upload_url to PUT its bytes \
+     to within 24 hours. send then names it as {file}.",
+    schema,
+    kind: Kind::Organizes,
     handler,
 };
+
+fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "type": {"type": "string", "description": "Its type, such as application/pdf."},
+            "size": {"type": "integer", "minimum": 0},
+        },
+        "required": ["name", "type", "size"],
+        "additionalProperties": false,
+    })
+}
 
 const NOT_A_FILE: &str = "a file's name is 1 to 255 characters with no / or \\ or line break, and \
      its type 1 to 127 printable ASCII characters, such as application/pdf";
@@ -89,5 +107,6 @@ async fn attach(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolRe
             "upload_url": format!("{}://{}/v1/uploads/{token}", host.scheme.as_str(), host.domain),
             "expires_at": expires_at,
         }),
+        file: None,
     })
 }

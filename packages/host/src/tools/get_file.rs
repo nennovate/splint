@@ -1,21 +1,19 @@
 //! `get_file`: one file on a thread, by the thread's ID and the file's. A stored file of up to 1 MiB
-//! comes inside the answer as base64, beside its facts, and a larger one as a download link that lasts
-//! an hour, needs no sign-in header, and stops working when the sign-in that made it is removed.
+//! comes inside the answer, beside its facts, and a larger one as a download link that lasts an hour,
+//! needs no sign-in header, and stops working when the sign-in that made it is removed.
 //! Otherwise the answer says where the file stands: `fetching`, `lazy`, whose fetch this starts,
 //! `failed` with its reason, or `gone`.
 //!
 //! The bytes carry the type their sender stated only when it agrees with what they look like, and
 //! are plain bytes otherwise. The name and stated type are the sender's, under `untrusted`.
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use splint_core::thread::with_hidden_shown;
 use sqlx::Row;
 use tokio::io::AsyncReadExt;
 
-use super::{Answer, Caller, Tool, ToolResult};
+use super::{Answer, Caller, InlineFile, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::{ApiError, ToolRefusal};
 use crate::files::{self, DOWNLOAD, FETCHING, GONE, INLINE_OUT_BYTES, LAZY, LINK_SECS, STORED};
@@ -24,8 +22,26 @@ use crate::threads::view::REMINDER;
 
 pub const TOOL: Tool = Tool {
     name: "get_file",
+    description: "Gets one file from a message on a thread. A file of up to 1 MiB comes inside the \
+     answer, and a larger one as a download link that lasts an hour. Otherwise it says the file is \
+     fetching, lazy, failed or gone, and asking for a lazy one starts its fetch. The name and type \
+     its sender gave are under untrusted.",
+    schema,
+    kind: Kind::Reads,
     handler,
 };
+
+fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "thread": {"type": "string"},
+            "file": {"type": "string"},
+        },
+        "required": ["thread", "file"],
+        "additionalProperties": false,
+    })
+}
 
 const PLAIN_BYTES: &str = "application/octet-stream";
 
@@ -100,6 +116,7 @@ async fn get_file(host: &Host, caller: &Caller, arguments: Value) -> Result<Tool
         .await?;
         host.files.wake.notify_one();
     }
+    let mut inline = None;
     if state == STORED {
         let sha256 = sha256.unwrap_or_default();
         if size <= INLINE_OUT_BYTES {
@@ -108,15 +125,17 @@ async fn get_file(host: &Host, caller: &Caller, arguments: Value) -> Result<Tool
                     let agrees = looks_like
                         .as_deref()
                         .is_some_and(|looks| files::agrees(&declared, looks));
-                    facts.insert(
-                        "mime_type".into(),
-                        json!(if agrees {
-                            declared.as_str()
-                        } else {
-                            PLAIN_BYTES
-                        }),
-                    );
-                    facts.insert("data_base64".into(), json!(STANDARD.encode(bytes)));
+                    let mime_type = if agrees {
+                        declared.as_str()
+                    } else {
+                        PLAIN_BYTES
+                    };
+                    facts.insert("mime_type".into(), json!(mime_type));
+                    inline = Some(InlineFile {
+                        id: id.clone(),
+                        mime_type: mime_type.to_owned(),
+                        bytes,
+                    });
                 }
                 None => state = GONE.to_owned(),
             }
@@ -141,6 +160,7 @@ async fn get_file(host: &Host, caller: &Caller, arguments: Value) -> Result<Tool
     }
     Ok(ToolResult {
         json: Value::Object(facts),
+        file: inline,
     })
 }
 
