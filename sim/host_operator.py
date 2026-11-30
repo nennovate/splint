@@ -267,7 +267,7 @@ def a_lost_key_is_not_replaced_by_itself(host: Host) -> None:
 
 def a_v0_hosts_database_is_refused(run: real_hosts.Run) -> None:
     """Bug caught: a host moved from v0.x onto the database it had, rather than a new one, starting as
-    if that were its own, and every ask it took failing at the queue v0.x made, while `check`, which
+    if that were its own, and every message it took failing at the queue v0.x made, while `check`, which
     install.sh runs before it restarts the host, passed it."""
     print("\na database a v0.x host made", flush=True)
     old = run.host("from_v0")

@@ -293,8 +293,8 @@ class Tally:
 class Listener:
     """Takes connections and holds each until the caller hangs up, answering nothing, so a call to it
     lasts as long as the caller waits. With `agent`, it answers any lookup at once as that agent, as a
-    host does that takes asks and then never answers a delivery. With `answers_once`, it takes the first
-    delivery, which proves it to the sending host, before it starts hanging."""
+    host does that takes messages and then never answers a delivery. With `answers_once`, it takes the
+    first delivery, which proves it to the sending host, before it starts hanging."""
 
     def __init__(self, tally: Tally | None = None, address: tuple[str, int] = ("127.0.0.1", 0),
                  agent: Forged | None = None, answers_once: bool = False) -> None:

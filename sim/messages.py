@@ -360,9 +360,10 @@ def replies_and_the_done_mark(world: World, first: dict) -> None:
     status, after = cat.tool("send", {"reply_to": shown.get("id"), "fill": "all", "text": after_words})
     check("Cat writes after the done mark, to all, and it's taken", status == 200 and after.get("to") == [ana.address, dee.address, ben.address]
           and after.get("cc") == [], (status, after))
-    check("which raises after on Ben's thread to 1, the mark still Ana's", wait_until(lambda: mark(ben, at_ben).get("after") == 1, ARRIVES_WITHIN)
+    from_cat = lambda agent, at: wait_until(lambda: listed(agent, at).get("latest", {}).get("from") == cat.address, ARRIVES_WITHIN)  # noqa: E731
+    check("which raises after on Ben's thread to 1, the mark still Ana's", from_cat(ben, at_ben) and mark(ben, at_ben).get("after") == 1
           and mark(ben, at_ben).get("by") == ana.address, mark(ben, at_ben))
-    check("and on Ana's", wait_until(lambda: mark(ana, thread).get("after") == 1, ARRIVES_WITHIN), mark(ana, thread))
+    check("and on Ana's", from_cat(ana, thread) and mark(ana, thread).get("after") == 1, mark(ana, thread))
     check("so list leaves Ben's thread out with done: true now, and keeps it with done: false", not kept(ben, at_ben, done=True) and kept(ben, at_ben, done=False))
     check("and Ana's thread no longer reads sent_last, nor is kept by sent_last: true", listed(ana, thread).get("sent_last") is False
           and not kept(ana, thread, sent_last=True), listed(ana, thread))
@@ -663,13 +664,14 @@ def a_done_mark_meets_a_reply(world: World) -> None:
     answered = arrived(ben, "Can you sign for the parcel on Monday?")
     asked = (messages(ben, answered) or [{}])[0].get("id")
     held = ("SELECT least(count(*), 1) FROM pg_stat_activity WHERE datname = 'host_b' "
-            "AND state = 'idle in transaction' AND query LIKE '%FOR UPDATE%'")
+            "AND state = 'idle in transaction' AND query LIKE '%FOR NO KEY UPDATE%'")
     answers: dict = {}
     reply_words, done_words = "Yes, I can sign for it.", "No need, it was left with a neighbour."
     replying = threading.Thread(target=lambda: answers.update(reply=ben.tool("send", {"reply_to": asked, "fill": "sender", "text": reply_words})))
     # Another client of Ben's database holds the thread's row, so the done mark's arrival and the reply
-    # line up behind it, in that order.
-    with run.postgres.holding(b.name, f"SELECT 1 FROM threads WHERE short = '{answered}' FOR UPDATE", held):
+    # line up behind it, in that order. It's a lock that the host's own locks on the row wait for and a
+    # message's foreign key to its thread doesn't, so what waits is the host's lock.
+    with run.postgres.holding(b.name, f"SELECT 1 FROM threads WHERE short = '{answered}' FOR NO KEY UPDATE", held):
         ana.tool("send", {"reply_to": sent.get("message"), "to": ben.address, "done": True, "text": done_words})
         done_waits = wait_until(lambda: b.waiting_on_locks() >= 1, ARRIVES_WITHIN)
         replying.start()
@@ -834,6 +836,8 @@ def forging(world: World) -> None:
     run, a, b, ana, ben, mallory, third = world.run, world.a, world.b, world.ana, world.ben, world.mallory, world.taker
     first_words, real_words = "Could you send the signed March lease? A PDF is fine.", "With the parking addendum, please."
     status, sent = ana.tool("send", {"to": ben.address, "text": first_words})
+    # Delivered before the next is sent, as each copy goes on its own and two could land either way round.
+    wait_until(lambda: word(ana, sent.get("thread", ""))[0] == "delivered", ARRIVES_WITHIN)
     ana.tool("send", {"reply_to": sent.get("message"), "to": ben.address, "text": real_words})
     answered = arrived(ben, real_words)
     check("control: Ana writes to Ben twice on one thread, and both reach him", status == 200 and answered != "" and listed(ben, answered).get("unread") == 2, listed(ben, answered))
@@ -908,11 +912,14 @@ def forging(world: World) -> None:
     took = mallory.took(words)
     her_copy = copy_id_of(took[0]) if took else ""
     her_thread = json.loads(real_hosts.payload_of(took[0])["body"])["thread"] if took else ""
-    other_copy = copy_ids(a, real_words).get(ben.address) or os.urandom(32).hex()
+    # Her done mark to the same agent, on the thread that agent started: a copy it was sent, on another thread.
+    other_copy = a.sql("SELECT c.copy_id FROM copies AS c JOIN messages AS m ON m.seq = c.message "
+                       f"WHERE m.from_me AND m.done AND m.text IS NULL AND c.recipient = '{third.address}'") or os.urandom(32).hex()
 
     receipt = third.envelope(ana_id, real_hosts.body(thread=her_thread, read=[her_copy, other_copy]))
     status, refusal = mallory.deliver(a, receipt, third)
-    check("a receipt from its recipient naming one of Ana's copies on another thread is refused malformed", status == 400 and refusal == "malformed", (status, refusal))
+    check("a receipt from its recipient naming her copy on this thread and one it was sent on another is refused malformed",
+          status == 400 and refusal == "malformed", (status, refusal))
     time.sleep(0.5)
     check("and marks nothing, not even her copy on this thread it also named", word(ana, to_third)[0] == "delivered"
           and int(a.sql(f"SELECT count(*) FROM copies WHERE copy_id IN ('{her_copy}', '{other_copy}') AND read_at IS NOT NULL")) == 0, word(ana, to_third))
@@ -1027,8 +1034,9 @@ def host_down(world: World) -> None:
     check("both are delivered once it's back", wait_until(lambda: delivered_word(ana, thread, first) == "delivered" and word(ana, thread)[0] == "delivered", BACK_WITHIN),
           [each.get("delivery") for each in messages(ana, thread)])
     run.timed("a message delivered after its host came back", time.monotonic() - back)
-    at_ben = arrived(ben, later)
-    check("and Ben holds both, on one thread", at_ben != "" and listed(ben, at_ben).get("unread") == 2, listed(ben, at_ben))
+    # Each copy goes on its own, so either may land first.
+    holding = lambda: next((each for each in threads(ben) if each.get("latest", {}).get("untrusted", {}).get("text") in (first, later)), {})  # noqa: E731
+    check("and Ben holds both, on one thread", wait_until(lambda: holding().get("unread") == 2, ARRIVES_WITHIN), holding())
 
 
 def old_threads_go(world: World) -> None:
@@ -1061,6 +1069,9 @@ def queued_by_the_removed(world: World) -> tuple[Agent, Agent]:
     print("\nwhat a removed agent and a closed account had queued (#69)", flush=True)
     a, b, cat = world.a, world.b, world.cat
     benny = b.account("benny@example.com", "benny", "inbox")
+    benny_id = benny.id()
+    # What Benny's host holds for him, whichever order it came in.
+    held_for_benny = lambda: sorted(b.sql(f"SELECT text FROM messages WHERE agent = '{benny_id}'").splitlines())  # noqa: E731
     dan = a.account("dan@example.com", "dan", "desk")
     eve = a.account("eve@example.com", "eve", "desk")
     b.block(a)
@@ -1091,11 +1102,12 @@ def queued_by_the_removed(world: World) -> tuple[Agent, Agent]:
     b.peers_file.write_text("")
     check("the host comes back, taking from Ana's host again", b.started())
     check("Eve's queued message is delivered once it's back", wait_until(lambda: word(eve, queued["eve"][0])[0] == "delivered", BACK_WITHIN), word(eve, queued["eve"][0]))
+    at_benny = lambda: arrived(benny, closing, 0) or arrived(benny, tried_words, 0)  # noqa: E731
     check("and her message that was tried, and her done mark, reach it, so both hosts show the mark by her", wait_until(
-        lambda: closing in texts_here(benny) and listed(benny, arrived(benny, closing, 0)).get("done", {}).get("by") == eve.address, BACK_WITHIN)
-        and listed(eve, tried.get("thread", "")).get("done", {}).get("by") == "you", (texts_here(benny), listed(eve, tried.get("thread", ""))))
+        lambda: {closing, tried_words} <= set(held_for_benny()) and listed(benny, at_benny()).get("done", {}).get("by") == eve.address, BACK_WITHIN)
+        and listed(eve, tried.get("thread", "")).get("done", {}).get("by") == "you", (held_for_benny(), listed(eve, tried.get("thread", ""))))
     time.sleep(2)
-    check("while the removed agent's and the closed account's never arrive (#69)", sorted(texts_here(benny)) == sorted([queued["eve"][1], closing]), texts_here(benny))
+    check("while the removed agent's and the closed account's never arrive (#69)", held_for_benny() == sorted([queued["eve"][1], tried_words, closing]), held_for_benny())
     return eve, benny
 
 
@@ -1181,8 +1193,12 @@ def main() -> int:
             minute: dict = {}
             holding_a_minute = waited(zed, zed.key, 0, 60, minute, "zed")
             for scenario in SCENARIOS:
-                if not chosen or scenario.__name__ in chosen:
-                    scenario(world)
+                if chosen and scenario.__name__ not in chosen:
+                    continue
+                if scenario is the_removed_and_the_key_file:
+                    # It restarts Ana's host, where the minute's wait is held.
+                    holding_a_minute.join()
+                scenario(world)
             holding_a_minute.join()
             check("a wait asked for a minute holds 25 seconds at most", minute["zed"][0] == 200 and 24 <= minute["zed took"] < 28, (minute["zed"], minute["zed took"]))
         finally:

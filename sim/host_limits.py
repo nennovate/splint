@@ -76,7 +76,7 @@ QUEUED_PER_RECIPIENT_HOST = 64
 QUEUED_PER_RECIPIENT = 32
 QUEUED_BYTES_PER_RECIPIENT_HOST = 4 * 1024 * 1024
 QUEUED_BYTES_PER_RECIPIENT = 2 * 1024 * 1024
-# More than an ask takes, so one fits just under a share of the bytes.
+# More than a message takes, so one fits just under a share of the bytes.
 ROOM_FOR_ONE = 8 * 1024
 SENDS_AT_ONCE = 8
 CADDY_IMAGE = "caddy:2.8-alpine"
