@@ -16,11 +16,11 @@ type Envelope struct {
 
 // VerifyEnvelope checks an envelope against its sender's identity and the reader's clock.
 func VerifyEnvelope(compact string, sender Identity, now int64) (Envelope, error) {
-	// Only an owner's ID may add or remove keys, so one that did signs nothing as an agent.
+	// An agent's key changes only by a recovery, so an ID with any other statement signs no envelope.
 	if sender.hasKeyStatements() {
 		return Envelope{}, WrongSigner
 	}
-	e, err := readEnvelope(compact, []Signer{sender.Key()}, sender.ID)
+	e, err := readEnvelope(compact, sender.Key(), sender.ID)
 	if err != nil {
 		return Envelope{}, err
 	}
@@ -40,9 +40,9 @@ func (e Envelope) checkClock(now int64) error {
 	return nil
 }
 
-// readEnvelope checks everything but the clock, under any of keys.
-func readEnvelope(compact string, keys []Signer, senderID string) (Envelope, error) {
-	s, err := openUnder(compact, "splint-envelope", keys)
+// readEnvelope checks everything but the clock.
+func readEnvelope(compact string, key Point, senderID string) (Envelope, error) {
+	s, err := open(compact, "splint-envelope", key)
 	if err != nil {
 		return Envelope{}, err
 	}

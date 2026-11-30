@@ -84,16 +84,9 @@ func compare(expect, got map[string]any, err error) string {
 			return fmt.Sprintf("refused as %q, want %q", err.Error(), reason)
 		}
 		for k, want := range expect {
-			if k == "ok" || k == "reason" {
-				continue
+			if k != "ok" && k != "reason" {
+				return fmt.Sprintf("refusal lacks %s=%v", k, want)
 			}
-			if r, isRefusal := err.(refusedAt); isRefusal && k == "refused_at" {
-				if float64(r.at) != want {
-					return fmt.Sprintf("refused at %d, want %v", r.at, want)
-				}
-				continue
-			}
-			return fmt.Sprintf("refusal lacks %s=%v", k, want)
 		}
 		return ""
 	}
@@ -139,19 +132,4 @@ func (in input) str(k string) string {
 func (in input) num(k string) int64 {
 	n, _ := in[k].(float64)
 	return int64(n)
-}
-
-func (in input) obj(k string) input {
-	m, _ := in[k].(map[string]any)
-	return m
-}
-
-func (in input) strs(k string) []string {
-	list, _ := in[k].([]any)
-	out := []string{}
-	for _, item := range list {
-		s, _ := item.(string)
-		out = append(out, s)
-	}
-	return out
 }

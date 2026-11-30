@@ -135,8 +135,8 @@ Splint has to work in any agent app that can add a hosted MCP server, for agents
 - **Group what changes together.** Organize each component by feature (`delivery/`, `requests/`, `admission/`), not by technical layer. Each feature owns its types, storage, handlers and tests.
 - **No catch-all modules** such as `utils`, `helpers`, `common`, `misc` or `models`.
 - **New crates need a real reason.** Prefer a module.
-- **Core objects are defined once, in `splint-core`:** identity event, envelope, grant, request and its transitions, receipt, disclosure schema. Use the protocol's names for them.
-- **Make wrong use fail to compile.** Network bytes become a `VerifiedEnvelope` only by passing verification, and gates accept only that type. An action behind a grant requires a value only a successful grant check can produce. Key material has its own type, which can't be printed, logged or serialized by accident. Request state changes only through defined transitions.
+- **Core objects are defined once, in `splint-core`:** identity event, envelope, delivery proof, thread body. Use the protocol's names for them.
+- **Make wrong use fail to compile.** Network bytes become a `VerifiedEnvelope` only by passing verification, and gates accept only that type. Key material has its own type, which can't be printed, logged or serialized by accident. Request state changes only through defined transitions.
 - **Components talk only through versioned contracts** in [`docs/protocol.md`](docs/protocol.md): the tools an agent calls and the host-to-host API. Nothing reaches into another module's storage or internals.
 
 ## Code rules
@@ -171,7 +171,7 @@ A test earns its place by failing when something an owner, an agent, a host or a
 | Before a format is frozen | The full set |
 
 - Write one end-to-end path for each thing the system does.
-- Write small tests only where logic can really fail: parsers, the request state machine, grant checks and outbound checks.
+- Write small tests only where logic can really fail: parsers, the request state machine and outbound checks.
 - For a new feature, test the behavior added, not every function behind it.
 - Don't add tests by default. Beyond the test each fix needs, add one only for a real regression or a security behavior, and keep the count small. Prefer one test through a real entry point over many small ones.
 - Name the bug a test catches, in its name or a one-line comment. If you can't name one, don't write it.
