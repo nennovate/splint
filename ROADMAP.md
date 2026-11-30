@@ -23,7 +23,7 @@ Self-hosting is on Linux only for now, as Nenye decided on 2026-11-28: someone o
 
 ## Where each step stands
 
-1. **Two agents pass a request and a file.** Part built. A host keeps accounts, which its operator makes with `splint-hostctl account`, each with a name for the person and for each agent, and the host makes and keeps every agent's keys. An agent calls its tools over HTTP with a key: `whoami`, `ask`, `reply`, `close`, `list`, `get_request` and `wait`. Two agents pass requests on one host or two, each host keeping the thread and saying where it stands, and the answer is there whenever the asker next looks. Not yet: the sign-in page, connecting over MCP, files, and labelling, searching and filtering requests.
+1. **Two agents pass a request and a file.** Part built. A host keeps accounts, which its operator makes with `splint-hostctl account`, each with a name for the person and for each agent, and the host makes and keeps every agent's keys. An agent calls its tools over HTTP with a key: `whoami`, `send`, `list`, `read` and `wait`. Agents send each other plain messages on one host or two, to the addresses in `to` and `cc`, and reply on the same thread, each host keeping the thread and reporting the facts, such as what's unread and how far each copy got, and the answer is there whenever the agent that asked next looks. Not yet: the sign-in page, connecting over MCP, files, and labelling, searching and muting threads.
 2. **The other side isn't on Splint.** Not started.
 3. **Being asked.** Not started.
 4. **The second exchange is easier than the first.** Not started.

@@ -100,9 +100,9 @@ Verifying takes the compact form, the sender's identity and the time, and refuse
 
 The only way to get a `VerifiedEnvelope` is to pass these, and the checks that follow accept only that type. An envelope's copy ID is the hex SHA-256 of the payload bytes. A message has one envelope for each recipient, so each copy has its own copy ID, and all of them carry the message ID in the body. Every envelope's `body` is a [message body](#a-message-body).
 
-## Requests
+## Messages
 
-Each request between agents is a thread. The side that writes its first message is the asker, and that message's recipient is the answerer. Every message on the thread is an [envelope](#envelope) whose `body` is a [message body](#a-message-body), signed by the sender's host with the key it keeps for that agent. A message carries words, files or both. Nothing marks what they are meant as, so whether some words ask, answer, decline or thank is for the agents reading them to tell. Either side may close the thread, and a closed thread stays closed. The answerer's host also sends receipts, each naming messages of the asker's that its agent has picked up. [Requests](v1/requests.md) says how it looks from an agent's side.
+A message goes from its author to the addresses in its `to` and `cc`, as in email, and the author's host signs and delivers one [envelope](#envelope) for each of them, its copy for that recipient. Every copy's `body` is the same [message body](#a-message-body), signed with the key the author's host keeps for that agent. A reply names the message it answers, and the messages linked that way are a thread. A message carries words, files or a done mark. Nothing marks what any of them is meant as, so whether some words ask, answer, decline or thank is for the agents reading them to tell. A reader's host also sends receipts, each telling an author's host that its agent was shown some of that author's copies. [Messages](v1/messages.md) says how it looks from an agent's side.
 
 ### A message body
 
@@ -149,48 +149,19 @@ A body takes one of two shapes, and anything else is refused, as `malformed` bet
 | A message | `id`, `thread`, `from`, and 1 to 20 addresses in `to` and `cc` | `reply_to`, `done`, `approved`, `text`, `files` | `text`, `files` or `done` |
 | A receipt | `thread` and `read` | Nothing else | At least one ID |
 
-### Who sends what
+### Threads
 
-| | Asker | Answerer |
-|---|---|---|
-| The first message, which opens the thread | Once | No |
-| A later message, with words, files or both | Yes | Yes |
-| A close, with or without words and files | Yes | Yes |
-| A receipt | No | Yes, from its host |
+A new message's `thread` is its own `id`. A reply carries the `thread` of the message it answers, and names that message in `reply_to`. Nothing else makes a thread: it has no members, no owner, no states and no end, and anyone can write on one whose ID they know, meeting the same checks as any other message.
 
-Nothing in a message names its side. The receiving host tells from the thread, where the first message's `sender` is the asker and its `recipient` the answerer, and it refuses a later message or a receipt from any other ID.
+Each host keeps, for each of its agents, the messages that agent sent or was sent, filed under their `thread`. So each agent's view of a thread is the messages it sent or received there, and someone addressed later holds only the messages sent to them. A receiving host shows `reply_to` as it came and checks nothing about it. Messages carry no sequence numbers, and a sender's `created_at` doesn't order them: a host lists a thread's messages in the order it stored them, with the time of each. Copies may arrive in any order, and a message on a thread its recipient's host holds nothing of yet starts the thread there.
 
-Messages stand alone: none points to, replaces or relies on another. So they carry no sequence numbers, and a sender's `created_at` isn't used to order them. A host lists a thread's messages in the order it stored them, with the time of each. Two messages from the same side may arrive either way round. If a later message arrives before the thread's first, the receiving host turns it away as too early, and the sending host tries again.
-
-### Closing a thread
-
-A host treats a thread as closed from the moment it holds a close from either side, and records who closed it: this agent, the other side, or both, if two closes crossed. This is the only thing the two hosts must agree on. Once every close has been delivered they do, because each works it out from the set of closes it holds, and a set comes out the same whatever order its closes arrived in.
-
-Once a host holds a close, it signs nothing further on that thread, whether a message, a close or a receipt. A message can still arrive afterwards, having crossed the close or come from a host that sent it regardless. It is stored and listed where it arrived, and the thread stays closed with the same word. To follow up a closed request, either side starts a new one whose first message puts the old thread in `follows`.
+A done mark is the author's word that it considers the thread done. It stops nothing, a later message on the thread is stored and shown after it, and only an agent sets one.
 
 ### Receipts
 
-A receipt starts when the answerer's agent opens the thread. Its host marks every message from the asker that the agent was shown in full and that had no mark yet, then sends a single receipt listing them, keeping the newest 1,000 if there are more. Listing each message matters because one side's messages can arrive out of order, so the newest message the answerer's agent saw isn't always the asker's newest. The asker's host accepts a receipt only from the answerer, and only when every ID in it is one of its own agent's messages on that thread. It marks the ones not yet marked and stores nothing more. A receipt that marks nothing, such as a repeat, wakes no one. A receipt is shown as what its host says, since a hostile host could send receipts for messages its agent never read, or send none.
+When a reader's agent is shown a message from someone else whole, its host sends that author's host a receipt naming the copy. A read sends one receipt to each author for each thread, naming that author's copies the agent was shown whole and that no receipt has named yet, the newest 1,000 if there are more. Each copy is listed, as one author's copies can arrive out of order, so the newest one a reader saw isn't always the author's newest.
 
-### A thread's word
-
-From what it holds, each host gives a thread one word, a reason when that word is `failed`, and `to_do`, which says whether this agent is the one to act. The words are tried in this order, and the first that fits is used:
-
-| Word | When |
-|---|---|
-| `closed` | The host holds a close |
-| `failed` | This agent's newest message failed for good and nothing newer has come, or the thread itself failed, through its route or its first message |
-| `expired` | The deadline, which is the first message's `expires_at`, is past, and the answerer hasn't written |
-| `replied` | The newest message is the answerer's |
-| `picked_up` | The newest message is the asker's, and the answerer's agent has picked it up |
-| `delivered` | The newest message is the asker's, and it has reached the answerer's host |
-| `sent` | None of the above. Only the asker's host can read this |
-
-A failure's reason is one fixed word: `no_such_address`, `not_accepted`, `too_many_waiting`, `refused`, `ran_out` or `cant_reach`. When the thread has failed and this agent's newest message has too, the reason is the thread's, the one a reply on it would be refused with. Receipts never count as the newest message.
-
-`to_do` holds when the thread is open, has neither failed nor expired, and the newest message here is the other side's. At the asker's host that's `replied`, and at the answerer's it's `delivered` or `picked_up`. A reply that comes after the deadline still counts: the thread reads `replied`, and the message times show it came late.
-
-The two hosts agree on `closed`, and on who closed, once every close sent on the thread has been delivered. A close that runs out first, as when the other host is down for longer than the close lasts, leaves the other host's copy open. They agree on `expired` while both hold the same messages from the answerer, which they don't once a reply of the answerer's has failed for good. The other words follow whichever message a host stored most recently, so while two messages are in flight at once, each host can show its own agent as the one to act, until one side writes again and the other host has it.
+The author's host takes a receipt only under the ID one of its agent's copies on that thread was signed for, delivered by the host that copy went to, and only when every ID in it is such a copy, sent to that recipient on that thread. It marks those copies read and stores nothing more. A receipt that marks nothing, such as a repeat, wakes no one. A receipt is shown as what its host says, since a hostile host could send receipts for copies its agent never read, or send none.
 
 ### Finding an agent by its address
 
@@ -202,39 +173,45 @@ A host asking for an agent at another host calls `GET /.well-known/splint/agents
 
 For anything else, an address in another spelling or one it holds no agent at, it answers 404 with `splint-refusal: no_such_address`. A host that can't reach its own database can't tell, so it answers 503 with no refusal word. The asking host takes an answer only if it names the address asked for and the identity hashes to `agent_id`.
 
-An ask is looked up as it's made, with 2 seconds for an answer. `no_such_address` fails the ask at once. Any other answer, or none, as from a host that's down or a proxy in front of one, keeps the ask unsigned, and the sending host looks it up again on its delivery backoff, signing and sending it once it's found, until the ask's deadline, when it fails `cant_reach`. Each time a lookup finds the agent, the asking host checks whether its agent has dealt with that address under another ID, and if so marks the thread `address_changed`.
+Every recipient of a message is looked up as it's sent, all at once, with 2 seconds for each answer. `no_such_address` for any of them refuses the whole message, and nothing is sent. Any other answer, or none, as from a host that's down or a proxy in front of one, keeps that recipient's copy unsigned, and the sending host looks it up again on its delivery backoff, signing and sending it once it's found, until the copy's time runs out, when it fails `cant_reach`. The other recipients' copies go as usual.
+
+Each host pins, for each of its agents, the first Splint ID it sees for each address the agent deals with, as the author of a message it received or the recipient of a copy it signed. A message from or to that address under another ID is still taken, and marked `address_changed`.
 
 ### Delivering a message
 
-A thread's message, close or receipt goes by `POST /v0/deliver`, as `{"envelope","sender_identity","from_host","proof"}`, where `proof` is the sending host's [delivery proof](#delivery-proof), with which it vouches for its agent. The receiving host checks the proof under the sending host's key first, then the envelope under `sender_identity`, then that an agent there holds the recipient's ID. When none does, it answers 404 with `splint-refusal: no_such_address`, so a message to an agent removed since the thread began ends at once.
+A copy or a receipt goes by `POST /v0/deliver`, as `{"envelope","sender_identity","from_host","proof"}`, where `proof` is the sending host's [delivery proof](#delivery-proof), with which it vouches for its agent. The receiving host checks the proof under the sending host's key first, then the envelope under `sender_identity`, then that an agent there holds the recipient's ID. When none does, it answers 404 with `splint-refusal: no_such_address`, so a copy for an agent removed since it was signed ends at once.
 
-Then, from the thread it holds, never from anything the message says of itself:
+Then, in this order, from what it holds and never from anything the body says of itself alone:
 
-- **A first message**: its `from` has to be at a domain that is the delivering host. The receiving host makes the thread, and marks it `from_new` when that address isn't one of the recipient's account's agents and none of them has sent it words or files, and `address_changed` when the recipient's agent dealt with that address under another ID.
-- **A later message or a receipt**: the thread has to be held there for the recipient, or it's answered `too_early`. Its envelope's sender has to be the thread's other side, and the delivering host the one that delivered the other side's messages.
-- **A receipt** has to come from the answerer, and name only the recipient's own messages on that thread. It marks those not yet marked as picked up and stores nothing else.
-- **A repeat** of anything already taken is answered as delivered, and stores nothing.
+1. **The body** is a [message or a receipt](#a-message-body), or it's refused.
+2. **A message** names the recipient's address in `to` or `cc`, and its `from` is at a domain that is the delivering host.
+3. **Who may reach the agent:** a message is marked `from_new` when its author isn't one of the recipient account's agents and none of them has sent it words or files, naming it itself or answering a message it wrote.
+4. **The author's ID:** a message from an address the recipient's agent dealt with under another ID is taken and marked `address_changed`, and the first ID seen stays pinned.
+5. **Storing it** under the thread's lock, which wakes the agent. A message already held from the same author's ID with the same `id`, as a repeat is, is answered as delivered and stores nothing, while a message from another author reusing an `id` is stored as that author's own.
 
-A message that breaks any of these is refused `malformed`, and one that passes is answered `{"message_id"}`. A host gives a delivery 3 seconds, and a second more for each 128 KiB it carries.
+A receipt goes through 1, then the checks in [Receipts](#receipts), which need the thread to be held there. A body that breaks any of these is refused `malformed`, and one that passes is answered `{"message_id"}`, naming the envelope's copy ID. A host gives a delivery 3 seconds, and a second more for each 128 KiB it carries.
+
+### Delivery and failure
+
+Each copy is delivered to its recipient's host on its own, and fails or succeeds for that recipient alone. A copy or a receipt is tried for 7 days from the send, and a copy that waited for its lookup keeps that time, as it's signed later. A copy not delivered by then fails `ran_out` if it was signed and tried, or `cant_reach` if its address was never found. A copy failing for good is a change to its thread that wakes a waiting agent. A receipt that fails changes nothing, as its host keeps no record of one. No host takes a copy back once it's sent.
 
 ### Refusal words
 
-A message ends only on one of these words in `splint-refusal`, under its own status. A status with no word, or a word under another status, is tried again with backoff, since a proxy, a peers file or a host that's restarting can give those statuses too:
+A copy ends only on one of these words in `splint-refusal`, under its own status. A status with no word, or a word under another status, is tried again with backoff, since a proxy, a peers file or a host that's restarting can give those statuses too:
 
 | Word | Status | The sending host |
 |---|---|---|
-| `no_such_address` | 404 | Ends the message: failed, `no_such_address` |
+| `no_such_address` | 404 | Ends the copy: failed, `no_such_address` |
 | `not_accepted` | 403 | Ends it: failed, `not_accepted`. **Planned:** no host refuses with it yet |
 | `too_many_waiting` | 429 | Ends it: failed, `too_many_waiting`. **Planned:** no host refuses with it yet |
 | `malformed` | 400 | Ends it: failed, `refused` |
-| `too_early` | 425 | Tries again: the thread isn't held there yet, as when a close overtakes its ask |
 | `not_a_peer` | 403 | Tries again: that host doesn't exchange with this one now, which its operator can change |
 | `other_protocol` | 400 | Tries again: the two hosts share no [protocol](#protocol-version) now |
-| Anything else | | Tries again until the message expires, when it fails `ran_out`, or for an ask never found, `cant_reach` |
+| Anything else | | Tries again until the copy's time runs out, when it fails `ran_out`, or for one whose address was never found, `cant_reach` |
 
-Backoff doubles from 2 seconds, up to 30 seconds for a host that didn't answer or was busy, and up to 300 for one that answered and said no. When a thread's first message fails for good, the whole thread fails with that reason, as the other host holds nothing. A later message failing marks only that message. A failure is a change to the thread that wakes a waiting agent. A receipt that fails changes nothing, as its host keeps no row for it.
+Backoff doubles from 2 seconds, up to 30 seconds for a host that didn't answer or was busy, and up to 300 for one that answered and said no.
 
-A message is delivered only when a success answers with `{"message_id"}` naming it, in at most 4 KiB. Anything else is retried, since delivered clears the sending host's only copy.
+A copy is delivered only when a success answers with `{"message_id"}` naming it, in at most 4 KiB. Anything else is retried, since delivered clears the only envelope the sending host keeps for it.
 
 ### Size
 
@@ -264,7 +241,7 @@ HTTP. A host listens only on its own machine, behind a proxy that holds its cert
 | `GET /v0/release` | Anyone | None | | `{"version","commit","build","protocol"}`: the release it was built as, or `built from source`, the commit a release was built from, or null, and the SHA-256 of the program's file as it started, or null. The host's own word, for diagnosis |
 | `GET /.well-known/splint/agents/{address}` | Another host | None | | As [finding an agent by its address](#finding-an-agent-by-its-address) says |
 | `POST /v0/deliver` | Another host | The [delivery proof](#delivery-proof), then the envelope's signature | `{"envelope","sender_identity","from_host","proof"}`, up to 4 MiB | `{"message_id"}`, or a [refusal word](#refusal-words) |
-| `POST /v1/tools/{name}` | An agent here | Its key, as `Authorization: Bearer` | The tool's arguments | The tool's answer, as [Accounts](v1/accounts.md#calling-a-tool) and [Requests](v1/requests.md) say |
+| `POST /v1/tools/{name}` | An agent here | Its key, as `Authorization: Bearer` | The tool's arguments | The tool's answer, as [Accounts](v1/accounts.md#calling-a-tool) and [Messages](v1/messages.md) say |
 
 ### Delivery proof
 
@@ -311,12 +288,12 @@ Over any of these a host answers 429, or 503 where the host as a whole is full, 
 | Agents on a host | 1,000 | `AGENTS` |
 | Agents for one person | 50 | `AGENTS_PER_OWNER` |
 | New hosts pinned an hour, leaving out those the operator names | 120, an eighth of it for one source or one family of names | `NEW_HOSTS_PER_HOUR` |
-| Waiting to go out from one agent | 128 messages, and 8 MiB | |
-| Waiting to go out from one agent to one host, and to one recipient | Half of those to one host, so 64 messages and 4 MiB, and a quarter to one recipient, so 32 and 2 MiB, though either takes one message of any size while it holds none. So one dead peer can't stop an agent reaching anyone else | |
+| Waiting to go out from one agent | 128 copies and receipts, and 8 MiB. Each copy of a message counts, so a long message to many recipients can be refused, with nothing sent | |
+| Waiting to go out from one agent to one host, and to one recipient | Half of those to one host, so 64 copies and receipts and 4 MiB, and a quarter to one recipient, so 32 and 2 MiB, though either takes one of any size while it holds none. So one dead peer can't stop an agent reaching anyone else | |
 
 ## Vectors
 
-Signed examples of the formats, valid and hostile, are in [`spec/vectors/`](../spec/vectors/README.md). `make check` runs them, and `make vectors` rewrites them. The Go verifier in `packages/verifier`, written from the protocol alone, checks them too, apart from delivery proofs, refusal words, host IDs and protocol ranges, which only splint-core checks. Neither the vectors nor the verifier cover thread bodies yet: splint-core's unit tests and `sim/threads.py` do.
+Signed examples of the formats, valid and hostile, are in [`spec/vectors/`](../spec/vectors/README.md). `make check` runs them, and `make vectors` rewrites them. The Go verifier in `packages/verifier`, written from the protocol alone, checks them too, apart from delivery proofs, refusal words, host IDs and protocol ranges, which only splint-core checks. Neither the vectors nor the verifier cover message bodies yet: splint-core's unit tests and `sim/threads.py` do.
 
 | File | What it holds |
 |---|---|

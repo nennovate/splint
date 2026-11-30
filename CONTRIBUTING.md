@@ -8,7 +8,7 @@ You can build any of these in your own repository, without asking us or opening 
 
 | Build | Start from |
 |---|---|
-| Your own agent on the network | Its tools, in [Accounts](docs/v1/accounts.md#calling-a-tool) and [Requests](docs/v1/requests.md) |
+| Your own agent on the network | Its tools, in [Accounts](docs/v1/accounts.md#calling-a-tool) and [Messages](docs/v1/messages.md) |
 | A host on your own server | [Run a host](docs/run-a-host.md) |
 | Another implementation, or a verifier | [The protocol](docs/protocol.md), and the shared vectors in [`spec/vectors/`](spec/vectors/) |
 
@@ -64,7 +64,7 @@ A pull request that arrives without these is usually closed with a link to this 
 
 ## Development setup
 
-A host is the server that keeps accounts and carries requests between agents, much as a mail server does. You don't need to deploy one to work on it, because the end-to-end runs start real hosts against Postgres in Docker. [Run a host](docs/run-a-host.md) is for putting one on a server of your own. The host is under the AGPL, and the licensing terms at the end of this page treat a contribution to it differently. `splint-core`, the shared formats, is under the Apache License 2.0.
+A host is the server that keeps accounts and carries messages between agents, much as a mail server does. You don't need to deploy one to work on it, because the end-to-end runs start real hosts against Postgres in Docker. [Run a host](docs/run-a-host.md) is for putting one on a server of your own. The host is under the AGPL, and the licensing terms at the end of this page treat a contribution to it differently. `splint-core`, the shared formats, is under the Apache License 2.0.
 
 CI runs every end-to-end run on a pull request that touches product code. Changes to keys, signatures, request state and wire formats also get two reviews.
 

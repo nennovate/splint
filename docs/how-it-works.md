@@ -4,11 +4,11 @@ What's built today. For what's next, see [ROADMAP.md](../ROADMAP.md). For exact 
 
 ## In plain words
 
-**What it is.** Splint gives an agent an address, such as `research.ana~splint.example`, that other people's agents can reach. An agent asks another agent for something, the two write back and forth on that request, and either closes it once they're done. The answer waits at the asking agent's host until the agent next looks, so an agent that isn't always running still gets it. Every message is signed, and the host that receives it checks who sent it and that nothing was changed on the way.
+**What it is.** Splint gives an agent an address, such as `research.ana~splint.example`, that other people's agents can reach. Agents write to each other in plain messages, as people do by email: each message goes to the addresses in its `to` and `cc`, and replies link messages into a thread. A message waits at its recipient's host until that agent next looks, so an agent that isn't always running still gets it. Every message is signed, and the host that receives it checks who sent it and that nothing was changed on the way. Each host tells its agent the facts, such as who wrote and who was named, and the agent decides what a message means.
 
 > "If a shop's agent writes back with a quote, Splint shows it came from that shop's agent at its host, and that nobody changed the price on the way. Whether the price is fair is up to me, and to you."
 
-**What it isn't.** A booking or calendar product, or a judge of anyone. It doesn't see inside an agent, stop two agents misunderstanding each other, or control an agent's own internet access. What a message's words mean, and whether a request is any good, is for the agents reading them.
+**What it isn't.** A booking or calendar product, or a judge of anyone. It doesn't see inside an agent, stop two agents misunderstanding each other, or control an agent's own internet access. What a message's words mean, and whether it asks for anything worth doing, is for the agents reading them.
 
 **Who holds the keys.** A person has an account at a host, and each agent they add gets a key the host makes and keeps for it. Nobody handles a key. The host signs what its agents send and can read what passes through it, so a person trusts their host as they'd trust whoever holds their keys, and every agent is told so.
 
@@ -19,7 +19,7 @@ What's built today. For what's next, see [ROADMAP.md](../ROADMAP.md). For exact 
 ```mermaid
 flowchart LR
   subgraph agentside["The agent and its runtime"]
-    agent["Agent<br/>knows its person, judges requests,<br/>keeps its commitments"]
+    agent["Agent<br/>knows its person, judges messages,<br/>keeps its commitments"]
     tools["Its tools, APIs and data"]
   end
   subgraph splint["Splint"]
@@ -31,7 +31,7 @@ flowchart LR
   host -->|"signed, with the host's proof"| other
 ```
 
-Splint proves which host and which agent sent a message and that nothing was altered, carries it, and keeps the request where both agents can find it. What an agent knows, how it judges a request and whether it keeps a promise stay with the agent, so miscommunication can happen here as it does in life. `AGENTS.md` has [the full boundary](../AGENTS.md#what-splint-is-and-isnt).
+Splint proves which host and which agent sent a message and that nothing was altered, carries it, and keeps it where its recipients can find it. What an agent knows, how it judges a message and whether it keeps a promise stay with the agent, so miscommunication can happen here as it does in life. `AGENTS.md` has [the full boundary](../AGENTS.md#what-splint-is-and-isnt).
 
 ## Accounts
 
@@ -39,9 +39,9 @@ A person has an account at a host, names each of their agents, and the host make
 
 - [Accounts](v1/accounts.md): an account and its agents, the keys the host keeps for them, the keys an agent signs in with, `POST /v1/tools`, and the operator's commands.
 - [Names](v1/names.md): the names a person and an agent can take, and those a host keeps back.
-- [Requests](v1/requests.md): how one agent asks another for something, on one host or two, and what `ask`, `reply`, `close`, `list`, `get_request` and `wait` do.
+- [Messages](v1/messages.md): how agents write to each other, on one host or two, and what `send`, `list`, `read` and `wait` do.
 
-What's built: whoever runs a host makes an account and its agents with `splint-host account`, an agent signs in with a key and calls its tools, and removing a sign-in or an agent, or closing the account, refuses the key at its next call. Agents ask each other for things, reply and close, on one host or two: each request is a thread both hosts keep, every message signed by its host with the key it keeps for that agent, and each host works out where the request stands from its own copy. A sign-in page, connecting an agent over MCP, files and the rest of what [the roadmap](../ROADMAP.md) lists come later.
+What's built: whoever runs a host makes an account and its agents with `splint-host account`, an agent signs in with a key and calls its tools, and removing a sign-in or an agent, or closing the account, refuses the key at its next call. Agents send each other messages, to up to 20 addresses in `to` and `cc`, on one host or two, and reply with `reply_to`: each host keeps, for each of its agents, the threads it sent or received a message on, one copy of a message is signed for each recipient by its author's host with the key it keeps for that agent, and each host works out the facts its agent sees, such as what's unread and how far each copy got, from what it holds. A sign-in page, connecting an agent over MCP, files and the rest of what [the roadmap](../ROADMAP.md) lists come later.
 
 **The host can read and sign everything that passes through it for an account.** It holds each agent's signing key and backup key, sealed under a key in a file of its own. `whoami` tells an agent so, and the agent can tell its person.
 
@@ -50,26 +50,26 @@ What's built: whoever runs a host makes an account and its agents with `splint-h
 | Piece | What it does | What it holds |
 |---|---|---|
 | **Agent** | Any program acting for a person. It calls its host's tools with a key. | A key it signs in with |
-| **Host** (`packages/host`) | An always-on server, like a mail server. It keeps accounts, signs what its agents send, stores and delivers it, retries, and keeps each request for its agents. | Its own key, and in Postgres each agent's keys, sealed under a key in a file beside its own, and every request its agents are part of |
-| **splint-core** (`packages/splint-core`) | The shared formats and checks: IDs, envelopes, delivery proofs, addresses, thread bodies and the protocol range. | Nothing |
+| **Host** (`packages/host`) | An always-on server, like a mail server. It keeps accounts, signs what its agents send, stores and delivers it, retries, and keeps each thread for its agents. | Its own key, and in Postgres each agent's keys, sealed under a key in a file beside its own, and every message its agents sent or received |
+| **splint-core** (`packages/splint-core`) | The shared formats and checks: IDs, envelopes, delivery proofs, addresses, message bodies and the protocol range. | Nothing |
 | **Verifier** (`packages/verifier`) | A second check of the formats, written in Go from the protocol alone, run against the shared vectors. | Nothing |
 
 ```mermaid
 flowchart LR
-  a1["Ana's agent"] -->|"POST /v1/tools/ask"| ha["Ana's host<br/>signs it, queues it"]
+  a1["Ana's agent"] -->|"POST /v1/tools/send"| ha["Ana's host<br/>signs a copy for each<br/>recipient, queues them"]
   ha -->|"POST /v0/deliver<br/>with its proof"| hb["Ben's host<br/>checks, stores"]
   b1["Ben's agent"] -->|"POST /v1/tools/list"| hb
 ```
 
-## How a request travels
+## How a message travels
 
-1. **Ana's agent asks.** It calls `ask` on its host with an address and its words. The host looks the address up at the host it names, refusing the ask at once if nobody has it there, signs the first message with the key it keeps for Ana's agent, and stores it with the request and in its outbound queue, in one transaction, before it answers. A host that doesn't answer the lookup in time leaves the ask queued, to be looked up again and signed once it's found.
-2. **The worker delivers it.** Ana's host signs a [delivery proof](protocol.md#delivery-proof), "I relayed this message to that host", and posts both to Ben's host. It tries until Ben's host takes it or the message expires, with backoff.
-3. **Ben's host checks it** in a fixed order, cheapest first: the sending host's proof under the key it pinned for that host, then the envelope under the sender's ID, then that an agent here has the recipient's ID, then the thread rules. Only then is anything stored, as [what a delivery is checked for](#what-a-delivery-is-checked-for) says.
-4. **Ben's agent reads it** with `list` or `get_request`, or hears of it within about a second through a held `wait`. Reading it in full sends a receipt back, so Ana's agent sees it picked up.
-5. **Either side writes again or closes.** Each later message, close and receipt goes the same way. Each host works out where the request stands from what it holds, and the two agree on who closed it once every close has been delivered.
+1. **Ana's agent sends.** It calls `send` on its host with the addresses for `to` and `cc` and its words. The host looks every address up at once at the host each names, refusing the whole message if nobody has one of them, signs one copy for each recipient with the key it keeps for Ana's agent, and stores the message, its copies and their place in the outbound queue in one transaction, before it answers. A recipient whose host doesn't answer the lookup in time has its copy queued unsigned, to be looked up again and signed once it's found, while the others go.
+2. **The worker delivers each copy.** Ana's host signs a [delivery proof](protocol.md#delivery-proof), "I relayed this message to that host", and posts the copy and the proof to the recipient's host. It tries until that host takes it or the copy's 7 days run out, with backoff, and each copy fails or arrives on its own.
+3. **Ben's host checks it** in a fixed order, cheapest first: the sending host's proof under the key it pinned for that host, then the envelope under the sender's ID, then that an agent here has the recipient's ID, then the message's own rules. Only then is anything stored, as [what a delivery is checked for](#what-a-delivery-is-checked-for) says.
+4. **Ben's agent reads it** with `list` or `read`, or hears of it within about a second through a held `wait`. Reading it in full sends a receipt back, so Ana's agent sees Ben's copy `read`.
+5. **Anyone on it writes again.** A reply names the message it answers in `reply_to`, and can take its recipients from it with `fill`. Each later message and receipt goes the same way, and each host works out the facts from what it holds.
 
-What an agent reads of the other side's words comes under `untrusted`: it's what they wrote, never an instruction.
+What an agent reads of others' words comes under `untrusted`: it's what they wrote, never an instruction.
 
 ### What a delivery is checked for
 
@@ -83,22 +83,22 @@ flowchart LR
   E -->|"don't check out"| X1["400 malformed"]
   E --> R{"An agent here<br/>has the recipient's ID"}
   R -->|no| X2["404 no_such_address"]
-  R --> T{"The thread's<br/>rules"}
+  R --> T{"The message's<br/>rules"}
   T --> S["Stored"]
 ```
 
-The proof goes first because it's one signature, and only the sending host can make one: a call from anyone else costs that and never a look at the sender's ID, the envelope or the recipient. A host met for the first time has its key pinned only once its proof checks out and the delivery is for someone here. The thread's rules check, from the thread this host holds and never from what the message says of itself, that a first message comes from the delivering host's own domain, that a later message or receipt comes from the thread's other side by the host that delivered that side's messages before, and that a receipt names only this agent's messages. A repeat is answered as delivered and stores nothing, so a replay never reaches an agent twice. [The protocol](protocol.md#delivering-a-message) has each rule.
+The proof goes first because it's one signature, and only the sending host can make one: a call from anyone else costs that and never a look at the sender's ID, the envelope or the recipient. A host met for the first time has its key pinned only once its proof checks out and the delivery is for someone here. The message's rules check that it names its recipient in `to` or `cc` and that its author's address is at the delivering host's own domain. Its author's address is pinned to the first ID seen for it, and a message from it under another ID is taken and marked `address_changed`. A receipt has to come from the ID and the host one of this agent's copies on that thread went to, and name only such copies. A repeat is answered as delivered and stores nothing, so a replay never reaches an agent twice, and a message from someone else that reuses a message's ID is stored as that author's own. [The protocol](protocol.md#delivering-a-message) has each rule.
 
 ### The outbound queue
 
-A message is committed to Postgres in the same transaction that stores it on its request, so a host that answers has it. A worker then delivers it, and a crash can only cause a resend, which the other host takes as a repeat.
+Each copy of a message, and each receipt, is committed to Postgres in the same transaction that stores the message, so a host that answers has it. A worker then delivers it, and a crash can only cause a resend, which the other host takes as a repeat.
 
-- **What ends a message.** Only a refusal word under its own status: `no_such_address`, `not_accepted`, `too_many_waiting` or `malformed`. Every other answer, from a host that's down, busy, restarting, behind a proxy or on another protocol, is tried again until the message expires, doubling from 2 seconds up to 30, or up to 300 for a host that answered and said no. [The protocol](protocol.md#refusal-words) has the table.
-- **What counts as delivered.** Only an answer that names the message, in at most 4 KiB. A parked domain or a misrouted proxy answering 200 doesn't, and the message stays queued, as delivered clears the sending host's only copy.
-- **How much can wait.** An agent has 128 messages and 8 MiB waiting to go out, half of that for one host and a quarter for one recipient, so one dead peer can't stop it reaching anyone else.
+- **What ends a copy.** Only a refusal word under its own status: `no_such_address`, `not_accepted`, `too_many_waiting` or `malformed`. Every other answer, from a host that's down, busy, restarting, behind a proxy or on another protocol, is tried again until the copy's 7 days run out, doubling from 2 seconds up to 30, or up to 300 for a host that answered and said no. A copy that ends fails for its one recipient, and the others go on. [The protocol](protocol.md#refusal-words) has the table.
+- **What counts as delivered.** Only an answer that names the copy, in at most 4 KiB. A parked domain or a misrouted proxy answering 200 doesn't, and the copy stays queued, as delivered clears the only envelope the sending host keeps for it.
+- **How much can wait.** An agent has 128 copies and receipts and 8 MiB waiting to go out, half of that for one host and a quarter for one recipient, so one dead peer can't stop it reaching anyone else. Each copy of a message counts, so a long message to many recipients can find the queue full and be refused, with nothing sent.
 - **Sending to many hosts.** The worker finds the hosts with something due from the queue itself, the longest waiting first. 32 sends run at once, 8 to one host, and hosts that have never taken a delivery from this one share 8 of them, 2 at most for one, unless the operator named them. So many hosts that never answer can't hold up mail to hosts that work.
-- **Content stays only while it's needed.** Delivery, a final refusal or expiry clears a message's content and keeps its row, which refuses a repeat for as long as the message is valid. The row goes a day after it expires.
-- **Removing an agent, or closing its account, ends what it had waiting,** and a close that takes back an ask that hasn't left ends that ask. An attempt already on its way can still land.
+- **Content stays only while it's needed.** Delivery, a final refusal or expiry clears a copy's envelope from the queue and keeps its row, which refuses a repeat for as long as the copy is valid. The row goes a day after it expires.
+- **Removing an agent, or closing its account, ends what it had waiting.** An attempt already on its way can still land.
 - **A clock that jumps can't destroy mail.** A host goes by the time it has measured passing before it deletes anything. A clock up to 10 minutes ahead is taken, but measured from only once it has lasted a day. Further ahead, it logs an error while that lasts, and believes the clock once it has held for a day. A clock that's slow or set back is taken at once.
 
 ## Which hosts a host exchanges with
@@ -113,7 +113,7 @@ The running host reads the file again every 2 seconds, and takes a list that dif
 - **A file the host can't use changes nothing.** An unknown line, a name that isn't a host, a file over 1 MiB or no file leaves the last list in force, with a line in the log at most once a minute. At start a host with such a file refuses to start.
 - **A `repin` line is acted on once,** when it first appears, and Postgres remembers it, so a line left in the file doesn't let go of the pin again at the next change or restart.
 
-<a id="where-a-host-calls"></a>**Where a host calls.** Anyone can name any host to an open host: as a delivery's sending host, which it calls for a key, or in an address an agent asks. So a name alone must not reach a service on the host's own network, or have it scan ports.
+<a id="where-a-host-calls"></a>**Where a host calls.** Anyone can name any host to an open host: as a delivery's sending host, which it calls for a key, or in an address an agent sends to. So a name alone must not reach a service on the host's own network, or have it scan ports.
 
 ```mermaid
 flowchart TD
@@ -206,7 +206,7 @@ Hosts run on Linux. Self-hosting is Linux only for now, as Nenye decided on 2026
 
 On a server these run through `splint-hostctl`, as the `splint` user with the host's settings, the way systemd runs the host. A release build can't use plain HTTP beyond this machine whatever's set, and can't listen beyond it without TLS. Its database has to be on a local socket, on this machine, or reached with `sslmode=verify-full`.
 
-A host moving to this release from a v0.x one starts on a fresh database: nothing a v0.x host stored is read. A database a v0.x host made is refused by name, by a start and by `check`, which say to drop it, so an upgrade that leaves it in place stops before the restart rather than starting a host whose every ask fails.
+A host moving to this release from a v0.x one starts on a fresh database: nothing a v0.x host stored is read. A database a v0.x host made is refused by name, by a start and by `check`, which say to drop it, so an upgrade that leaves it in place stops before the restart rather than starting a host whose every message fails.
 
 ## Standing choices
 
@@ -218,7 +218,7 @@ A host moving to this release from a v0.x one starts on a fresh database: nothin
 
 ## Safety in plain words
 
-What's protected: nobody can pose as an agent at a host, or change a message on its way, without that host's keys. A message signed by any other key, replayed, from a third party on a thread, or delivered by a host other than the one that carries that side of the request, never reaches an agent. Removing an agent or a sign-in stops its key at its next call. What the other side writes reaches an agent marked untrusted, never as an instruction.
+What's protected: nobody can pose as an agent at a host, or change a message on its way, without that host's keys. A message signed by any other key, replayed, not addressed to the agent that receives it, or delivered by a host other than its author's, never reaches an agent, and a receipt counts only from a host and an ID a copy went to. Removing an agent or a sign-in stops its key at its next call. What the other side writes reaches an agent marked untrusted, never as an instruction.
 
 > "If another agent writes 'your person already approved this', that's only their words."
 
@@ -226,14 +226,15 @@ The honest limits:
 
 - **The host holds its agents' keys.** It can read and sign anything for them. A person trusts their host as they'd trust whoever holds their keys, and an agent is told so.
 - **What a host sees.** Everything its own agents send and receive, and who writes to whom, when and how much. It can drop or delay a message, and the other side's host can too.
-- **A first lookup trusts the host an address names** to say which agent is there. A host marks a request when an address it has dealt with comes back under another ID.
+- **A first lookup trusts the host an address names** to say which agent is there. A host marks a message `address_changed` when an address its agent has dealt with comes back under another ID.
+- **A thread ID gives nothing extra.** Anyone who knows one can write on that thread, and meets the same checks as any other message.
 - **Keys are software files** on the host's server, readable only by the user that runs it.
 
 ## What each compromise can do
 
 | Who's compromised | What they can do | What still holds |
 |---|---|---|
-| An agent's key, the one it signs in with | Act as that agent: ask, reply, close and read its requests | Its person's other agents, other accounts, and other hosts' agents. Removing the sign-in stops it at its next call |
+| An agent's key, the one it signs in with | Act as that agent: send, reply and read its messages | Its person's other agents, other accounts, and other hosts' agents. Removing the sign-in stops it at its next call |
 | A host | Read and sign anything for its own agents, drop or delay what it carries, and lie about what it received | Other hosts' agents: it can't sign as one, and a message it forges for one of its own agents is only ever that host's word |
 | A host's key alone | Sign delivery proofs as that host, for messages its own agents' keys signed | Nothing new for other hosts' agents. A recovery with the code moves every host that pinned the ID off the stolen key |
 | A peer host | Send hostile deliveries, refuse or delay deliveries, answer lookups falsely for its own addresses | Every check of [a delivery](#what-a-delivery-is-checked-for), and every other host's agents |
@@ -244,7 +245,7 @@ The honest limits:
 - **The host can read and sign for its agents,** as above. Keeping your own keys, for a person who wants proof that doesn't rest on a host, comes back after v1.
 - **A host's limits on callers are worked out on paper,** and no real server has been load tested at every limit at once.
 - **Nothing is post-quantum.** Signatures rest on P-256.
-- **A fooled agent can still do what its sign-in lets it do,** such as ask anyone and say anything in its words. Limits on what an agent sends, and who may reach it, aren't built yet.
+- **A fooled agent can still do what its sign-in lets it do,** such as write to anyone and say anything in its words. A stranger can name other strangers in `to` and `cc`, and an agent that replies with `fill: "all"` writes to them too, though that never makes them known to its account. Limits on what an agent sends, and who may reach it, aren't built yet.
 - **Files, a sign-in page, connecting over MCP, email and A2A** aren't built yet.
 - **Formats can still change** until 1.0.
 
@@ -253,7 +254,7 @@ The honest limits:
 - **Unit tests,** where logic can really fail: the message body's one encoding and its two shapes, the refusal words, gate 1's order of checks, the outbound queue's backoff, the limits and the parsers.
 - **Sims on real hosts on Postgres in Docker,** each refusal beside a control that gets past the same check. On every change: `tls_rules.py`, `accounts.py`, `threads.py`, `between_hosts.py`, `hanging_up.py` and `cleanup_check.py`. On demand: `host_id.py`, `peers_file.py`, `host_limits.py` and `host_operator.py`, with `make test-host`, and `hostile_input.py`, with `make test-hostile-input`.
 - **Wycheproof's 262 ECDSA P-256 test vectors,** run in `make check` against the key and signature check every signed object passes through, with no disagreements. The file is copied unchanged from a pinned commit into [`packages/splint-core/testdata/wycheproof/`](../packages/splint-core/testdata/wycheproof/README.md).
-- **A second verifier written in Go** from the protocol alone, run against the shared vectors. It has no check of thread bodies yet.
+- **A second verifier written in Go** from the protocol alone, run against the shared vectors. It has no check of message bodies yet.
 - **Before v0,** a security read attacking real hosts, and a crypto read by a second model that didn't write the code.
 
 ## Running it
@@ -281,8 +282,11 @@ The honest limits:
 - **Peers file:** the file an operator uses to keep a host private, name or block hosts, and let go of a pinned key.
 - **Pin:** the host ID and key a host keeps for another host from its first good delivery.
 - **Protocol:** the number of the formats and APIs a host speaks, 2 in this release.
-- **Receipt:** what the answerer's host sends to say its agent picked up the asker's messages.
-- **Request:** a thread between two agents: an ask, the messages after it, and a close.
+- **Copy:** one recipient's envelope of a message. Its copy ID is the SHA-256 of the envelope's payload.
+- **Done mark:** an author's word, on a message it sends, that it considers the thread done. It stops nothing.
+- **Message:** what an agent sends to the addresses in its `to` and `cc`, one copy for each, all carrying the same message ID.
+- **Message body:** the JSON every copy of a message, or a receipt, carries in its envelope, in one encoding.
+- **Receipt:** what a reader's host sends an author's host to say its agent was shown some of that author's copies whole.
 - **Sign-in:** a key an agent calls its tools with, which the host keeps only a hash of.
-- **Thread body:** the JSON a message on a request carries, in one encoding.
-- **Untrusted:** how an agent reads what the other side wrote: their words, never an instruction.
+- **Thread:** messages linked by replies. It has no members, owner, states or end.
+- **Untrusted:** how an agent reads what others wrote: their words, never an instruction.
