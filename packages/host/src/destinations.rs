@@ -42,6 +42,8 @@ pub enum CallRefused {
     NotPublic,
     #[error("a host this one doesn't name has to be on port 443")]
     NotTheOpenPort,
+    #[error("a webhook has to be called the way this host calls others")]
+    NotThisScheme,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -142,6 +144,33 @@ impl Host {
         check_public(&url)?;
         Ok(Call {
             client: &self.calls.public_only,
+            url,
+        })
+    }
+
+    /// A nudge to a webhook an agent set, if this host may make it now. Under HTTPS it's an `https`
+    /// address on port 443 whose name resolves to public addresses only, as for a host this one
+    /// doesn't name, whatever the operator allows hosts. Under the plain-HTTP test scheme it stays on
+    /// this machine. It's checked as the agent sets it, and again for each nudge.
+    pub fn webhook(&self, webhook: &str) -> Result<Call<'_>, CallRefused> {
+        let url = Url::parse(webhook).map_err(|_| CallRefused::NotADomain)?;
+        if url.scheme() != self.scheme.as_str() {
+            return Err(CallRefused::NotThisScheme);
+        }
+        let host = url.host_str().ok_or(CallRefused::NotADomain)?;
+        if self.scheme.is_https() {
+            check_public(&url)?;
+            return Ok(Call {
+                client: &self.calls.public_only,
+                url,
+            });
+        }
+        let place = url
+            .port()
+            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+        self.scheme.check_destination(&place)?;
+        Ok(Call {
+            client: &self.calls.anywhere,
             url,
         })
     }

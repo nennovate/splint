@@ -8,8 +8,8 @@
 
 There are two suites. A change runs the sims for what it can't be allowed to break: TLS between hosts,
 accounts, the messages their agents send each other on one host or two and the files on them, the
-connector apps call the tools through, who may reach an agent and the limits an agent can meet, gate 1,
-the outbound queue and where a host may call. The rest of the host's sims run only when someone starts them, with
+connector apps call the tools through, how an agent keeps its threads in order, who may reach an agent
+and the limits an agent can meet, gate 1, the outbound queue and where a host may call. The rest of the host's sims run only when someone starts them, with
 SPLINT_SUITE=on-demand in front of any command above, or from the workflow's "Run workflow" button.
 
 The commands come from `make -n`, so a sim added to a make target is picked up with no second list.
@@ -99,6 +99,7 @@ SECONDS = {
     "host_limits": 137,
     "host_operator": 40,
     "messages": 230,
+    "organizing": 50,
     "peers_file": 100,
     "reach_and_limits": 50,
     "tls_rules": 40,

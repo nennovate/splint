@@ -44,14 +44,15 @@ const YOU: &str = "you";
 const NOT_HELD: &str = "not held";
 
 /// One thread as `list`, `wait` and `read` show it, for agent `$1` at address `$2`, with `$3` characters
-/// of the latest message's words. The rest of the query starts at `$4`.
+/// of the latest message's words. The rest of the query starts at `$4`. Nothing on a muted thread
+/// counts as unread.
 const THREAD: &str = "
-    SELECT t.id, t.short, t.route, t.changed_seq, t.last_at,
+    SELECT t.id, t.short, t.route, t.changed_seq, t.last_at, t.labels, t.note, t.archived, t.muted,
         (SELECT count(*) FROM messages AS u
-         WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me
+         WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me AND NOT t.muted
              AND u.seq > t.read_through) AS unread,
         (SELECT count(*) FROM messages AS u
-         WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me
+         WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me AND NOT t.muted
              AND u.seq > t.read_through AND $2 = ANY(u.addressed_to)) AS addressed,
         latest.short AS latest_id, latest.from_me AS latest_from_me,
         latest.author AS latest_author, latest.named_in AS latest_named_in,
@@ -237,6 +238,15 @@ pub struct Facts {
     /// Files on it that are still to be fetched, or lazy.
     #[serde(skip_serializing_if = "is_zero")]
     files_not_ready: i64,
+    /// This agent's own labels, note and marks, which nobody else sees.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    labels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    archived: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    muted: bool,
 }
 
 fn is_zero(value: &i64) -> bool {
@@ -360,6 +370,10 @@ impl ThreadRow {
                     done,
                     failed: row.try_get("failed")?,
                     files_not_ready: row.try_get("files_not_ready")?,
+                    labels: row.try_get("labels")?,
+                    note: row.try_get("note")?,
+                    archived: row.try_get("archived")?,
+                    muted: row.try_get("muted")?,
                 },
                 latest,
                 your_latest,
@@ -400,13 +414,25 @@ pub struct Filters {
     /// Latest activity at or after this, and before that, in seconds since 1970.
     pub since: Option<i64>,
     pub until: Option<i64>,
+    /// Threads with this address or email address among their addresses, or one at this domain.
+    pub with_address: Option<String>,
+    pub with_domain: Option<String>,
+    pub label: Option<String>,
+    /// Words to find in the thread's messages or its note, as a search engine reads a query.
+    pub words: Option<String>,
+    /// Archived threads too, which are left out otherwise.
+    pub archived: bool,
+    /// Only muted threads, or with `false`, none. Without it, both.
+    pub muted: Option<bool>,
     /// The thread the last page ended at.
     pub cursor: Option<String>,
     pub limit: i64,
 }
 
 /// A page of the agent's threads that pass the filters, the latest activity first, after the thread
-/// `cursor` names. It gives the page, and the cursor for the next one when there's more.
+/// `cursor` names. It gives the page, and the cursor for the next one when there's more. `words` is
+/// read as `websearch_to_tsquery` reads a query, word for word with no stemming, so any language
+/// searches the same way.
 pub async fn list(
     host: &Host,
     agent: &SplintId,
@@ -420,7 +446,24 @@ pub async fn list(
                       OR (t.last_at, t.id) < (SELECT last_at, id FROM threads
                                               WHERE agent = $1 AND short = $4))
                  AND ($5::bigint IS NULL OR t.last_at >= to_timestamp($5))
-                 AND ($6::bigint IS NULL OR t.last_at < to_timestamp($6))) AS f
+                 AND ($6::bigint IS NULL OR t.last_at < to_timestamp($6))
+                 AND (($13::text IS NULL AND $14::text IS NULL) OR EXISTS (
+                     SELECT 1 FROM messages AS w,
+                         unnest(array_append(w.addressed_to || w.copied_to, w.author))
+                             AS named(address)
+                     WHERE w.agent = t.agent AND w.thread = t.id AND named.address <> $2
+                         AND (named.address = $13
+                              OR split_part(named.address, '~', 2) = $14
+                              OR split_part(named.address, '@', 2) = $14)))
+                 AND ($15::text IS NULL OR t.labels @> ARRAY[$15::text])
+                 AND ($16::text IS NULL
+                      OR t.id IN (SELECT s.thread FROM messages AS s
+                                  WHERE s.agent = $1
+                                      AND s.search @@ websearch_to_tsquery('simple', $16))
+                      OR to_tsvector('simple', coalesce(t.note, ''))
+                          @@ websearch_to_tsquery('simple', $16))
+                 AND ($17 OR NOT t.archived)
+                 AND ($18::boolean IS NULL OR t.muted = $18)) AS f
          WHERE (NOT $7 OR f.unread > 0)
              AND (NOT $8 OR f.addressed > 0)
              AND (NOT $9 OR coalesce(f.latest_from_me, FALSE))
@@ -441,6 +484,12 @@ pub async fn list(
     .bind(filters.done)
     .bind(filters.failed)
     .bind(filters.limit.saturating_add(1))
+    .bind(filters.with_address.as_deref())
+    .bind(filters.with_domain.as_deref())
+    .bind(filters.label.as_deref())
+    .bind(filters.words.as_deref())
+    .bind(filters.archived)
+    .bind(filters.muted)
     .fetch_all(&host.db)
     .await?;
     let mut threads = shown_threads(host, agent, &rows).await?;
@@ -499,7 +548,7 @@ pub async fn cursor_now(host: &Host, agent: &SplintId) -> Result<i64, ApiError> 
 }
 
 /// How many threads have a message from someone else this agent hasn't read, and how many have one
-/// that names it in `to`.
+/// that names it in `to`. A muted or archived thread counts in neither.
 pub async fn counts(host: &Host, agent: &SplintId) -> Result<(i64, i64), ApiError> {
     let me = accounts::address_of(host, agent).await?;
     Ok(sqlx::query_as(
@@ -512,7 +561,7 @@ pub async fn counts(host: &Host, agent: &SplintId) -> Result<(i64, i64), ApiErro
                  SELECT 1 FROM messages AS u
                  WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me
                      AND u.seq > t.read_through AND $2 = ANY(u.addressed_to)))
-         FROM threads AS t WHERE t.agent = $1",
+         FROM threads AS t WHERE t.agent = $1 AND NOT t.muted AND NOT t.archived",
     )
     .bind(agent.as_str())
     .bind(&me)

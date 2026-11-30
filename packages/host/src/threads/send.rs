@@ -122,6 +122,9 @@ pub struct Outgoing<'a> {
     pub done: bool,
     pub approved: Option<Approved>,
     pub files: Vec<OutgoingFile>,
+    /// Labels and a note for the thread, in this agent's own view.
+    pub labels: Vec<String>,
+    pub note: Option<&'a str>,
 }
 
 /// A message's files, ready to sign: each reference with what it looks like, and for each given in
@@ -594,6 +597,26 @@ pub async fn send(
     )
     .await?
     .ok_or(ApiError::Unavailable)?;
+    if !outgoing.labels.is_empty() || outgoing.note.is_some() {
+        let labels: i32 = sqlx::query_scalar(
+            "UPDATE threads SET
+                 labels = ARRAY(SELECT DISTINCT label FROM unnest(labels || $3::text[]) AS label
+                                ORDER BY label),
+                 note = coalesce($4, note)
+             WHERE agent = $1 AND id = $2
+             RETURNING cardinality(labels)",
+        )
+        .bind(agent.as_str())
+        .bind(message.thread.as_str())
+        .bind(&outgoing.labels)
+        .bind(outgoing.note)
+        .fetch_one(&mut *sending)
+        .await?;
+        // Refused before anything commits, so nothing is sent.
+        if usize::try_from(labels).unwrap_or(usize::MAX) > super::MOST_LABELS {
+            return Err(ApiError::BadRequest(super::TOO_MANY_LABELS));
+        }
+    }
     store_carried(
         &mut sending,
         host,

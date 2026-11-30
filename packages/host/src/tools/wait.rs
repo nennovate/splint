@@ -1,6 +1,7 @@
 //! `wait`: answers as soon as one of the agent's threads changes, or after `seconds`, 25 at most. A
 //! change is a message from someone else, a receipt marking one of the agent's copies read, or one of
-//! its copies failing for good, each of which moves the thread's `changed_seq`. `since` is the cursor
+//! its copies failing for good, each of which moves the thread's `changed_seq`, and nothing on a
+//! thread the agent muted is one. `since` is the cursor
 //! from the last answer: with none, it answers at once with where the agent's threads stand. Each sign-in holds
 //! two waits at most, within the host's total, and one past that is refused with `retry_after`.
 

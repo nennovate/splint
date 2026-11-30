@@ -18,9 +18,10 @@ Each tool carries marks an app can decide from, such as which calls need its per
 
 | Tools | Marks | Why |
 | --- | --- | --- |
-| `whoami`, `list`, `read`, `wait`, `get_file` | `readOnlyHint` | They change nothing |
-| `block`, `attach` | `idempotentHint`, and not `destructiveHint` or `openWorldHint` | They change only the agent's own account or view, and narrow who reaches it |
+| `whoami`, `list`, `read`, `wait`, `get_file`, `contacts` | `readOnlyHint` | They change nothing |
+| `block`, `attach`, `label`, `note`, `mark`, `rules` | `idempotentHint`, and not `destructiveHint` or `openWorldHint` | They change only the agent's own account or view, and narrow who reaches it |
 | `unblock` | `destructiveHint` and `idempotentHint` | It widens who can reach every agent of the account, so an app can ask first |
+| `notify` | `destructiveHint` and `idempotentHint` | It tells an address outside when the agent has something new, so an app can ask first |
 | `send` | `openWorldHint`, and not `idempotentHint` | It reaches other people, and each call reaches them again |
 
 ## Calls and answers

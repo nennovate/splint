@@ -1,6 +1,8 @@
 //! `list`: the agent's threads, the latest activity first, a page at a time, each with its facts, a
 //! preview of its latest message and how far the agent's own latest message has got. Filters keep the
-//! threads that match all of them. Listing marks nothing read and sends no receipt.
+//! threads that match all of them: by what's unread, who wrote last, done marks and failed copies, by
+//! `with` someone, a label, words in the messages or the note, mute and time. Archived threads are
+//! left out unless asked for. Listing marks nothing read and sends no receipt.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,6 +11,7 @@ use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
 use crate::threads::view::{self, Filters, LIST_PAGE, MOST_LISTED};
+use crate::threads::{self, Who};
 
 pub const TOOL: Tool = Tool {
     name: "list",
@@ -17,7 +20,9 @@ pub const TOOL: Tool = Tool {
      unread, how many of those name this agent in to (addressed), whether this agent wrote last \
      (sent_last), any done mark, how far its own latest message has got, and the start of the \
      latest message. unread: true shows what arrived since this agent last read, and addressed: \
-     true what names it in to. Listing marks nothing read.",
+     true what names it in to. with keeps threads with an address, an email address, or @ and a \
+     domain, label those with that label, and words those whose messages or note hold the words. \
+     Archived threads are left out unless archived: true. Listing marks nothing read.",
     schema,
     kind: Kind::Reads,
     handler,
@@ -34,6 +39,18 @@ fn schema() -> Value {
             "failed": {"type": "boolean"},
             "since": {"type": "string", "description": "A time in UTC, such as 2026-11-29T10:00:00Z."},
             "until": {"type": "string", "description": "A time in UTC, such as 2026-11-29T10:00:00Z."},
+            "with": {
+                "type": "string",
+                "description": "An address, an email address, or @ and a domain.",
+            },
+            "label": {"type": "string"},
+            "words": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "What to search for, such as lease or \"room 4\".",
+            },
+            "archived": {"type": "boolean"},
+            "muted": {"type": "boolean"},
             "cursor": {"type": "string", "description": "The last answer's cursor, for the next page."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         },
@@ -43,6 +60,12 @@ fn schema() -> Value {
 
 const NOT_A_LIMIT: &str = "limit is how many threads a page holds, from 1 to 50";
 const NOT_A_TIME: &str = "since and until are times in UTC, such as 2026-11-29T10:00:00Z";
+const NOT_SOMEONE: &str = "with is an address, an email address or @ and a domain";
+const NOT_A_LABEL: &str = "a label is 1 to 40 characters, with no spaces";
+const NOT_WORDS: &str = "words are what to search for, such as lease or \"room 4\", up to 200 \
+     characters";
+/// The longest search an agent can ask for.
+const MOST_WORDS_CHARS: usize = 200;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +81,12 @@ struct Arguments {
     failed: bool,
     since: Option<String>,
     until: Option<String>,
+    with: Option<String>,
+    label: Option<String>,
+    words: Option<String>,
+    #[serde(default)]
+    archived: bool,
+    muted: Option<bool>,
     cursor: Option<String>,
     limit: Option<i64>,
 }
@@ -116,6 +145,11 @@ async fn list(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         failed,
         since,
         until,
+        with,
+        label,
+        words,
+        archived,
+        muted,
         cursor,
         limit,
     } = super::arguments(arguments)?;
@@ -127,6 +161,22 @@ async fn list(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         text.map(|text| seconds_at(&text).ok_or(ApiError::BadRequest(NOT_A_TIME)))
             .transpose()
     };
+    let (with_address, with_domain) = match with.as_deref().map(threads::who_of) {
+        None => (None, None),
+        Some(Some(Who::Exactly(address))) => (Some(address), None),
+        Some(Some(Who::AtDomain(domain))) => (None, Some(domain)),
+        Some(None) => return Err(ApiError::BadRequest(NOT_SOMEONE)),
+    };
+    let label = label
+        .map(|label| threads::label_of(&label).ok_or(ApiError::BadRequest(NOT_A_LABEL)))
+        .transpose()?;
+    // Words with no letter or digit in them search for nothing, which would find nothing.
+    let searchable = |words: &String| {
+        words.chars().count() <= MOST_WORDS_CHARS && words.chars().any(char::is_alphanumeric)
+    };
+    if words.as_ref().is_some_and(|words| !searchable(words)) {
+        return Err(ApiError::BadRequest(NOT_WORDS));
+    }
     let filters = Filters {
         unread,
         addressed,
@@ -135,6 +185,12 @@ async fn list(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         failed,
         since: time(since)?,
         until: time(until)?,
+        with_address,
+        with_domain,
+        label,
+        words,
+        archived,
+        muted,
         cursor,
         limit,
     };

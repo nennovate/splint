@@ -6,6 +6,9 @@
 //! A file is written in the call as `{name, type, text}`, encoded in it as `{name, type, data_base64}`
 //! of up to 4 MiB once decoded, or named as `{file}`: one this agent staged with `attach` and
 //! uploaded, or received.
+//!
+//! `labels` and `note` go on the thread in this agent's own view, as `label` and `note` would put
+//! them, and never leave this host.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -13,6 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use splint_core::thread::Approved;
 
+use super::label::{self, Labels};
+use super::note::note_of;
 use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
@@ -27,8 +32,9 @@ pub const TOOL: Tool = Tool {
      20 in all at most, such as research.ana~splint.example. fill takes the recipients from the \
      message reply_to names: sender for its author, all for everyone on it. done: true marks that \
      this agent considers the thread done, and stops nothing. A file is {name, type, text}, {name, \
-     type, data_base64} of up to 4 MiB, or {file} for one staged with attach or received. It \
-     answers with the thread's and the message's IDs, everyone it went to, and how far each copy \
+     type, data_base64} of up to 4 MiB, or {file} for one staged with attach or received. \
+     labels and note go on the thread in this agent's own view, and the recipients never see them. \
+     It answers with the thread's and the message's IDs, everyone it went to, and how far each copy \
      has got.",
     schema,
     kind: Kind::Sends,
@@ -90,6 +96,8 @@ fn schema() -> Value {
                     ],
                 },
             },
+            "labels": label::labels_schema(),
+            "note": {"type": "string", "maxLength": 10000},
         },
         "additionalProperties": false,
     })
@@ -196,6 +204,8 @@ struct Arguments {
     approved: Option<Approved>,
     #[serde(default)]
     files: Vec<FileArgument>,
+    labels: Option<Labels>,
+    note: Option<String>,
 }
 
 fn handler<'a>(host: &'a Host, caller: &'a Caller, arguments: Value) -> Answer<'a> {
@@ -212,7 +222,11 @@ async fn send(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         done,
         approved,
         files,
+        labels,
+        note,
     } = super::arguments(arguments)?;
+    let labels = Labels::checked(labels)?;
+    let note = note_of(note)?;
     let files = files
         .into_iter()
         .map(FileArgument::outgoing)
@@ -226,6 +240,8 @@ async fn send(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         done,
         approved,
         files,
+        labels,
+        note: note.as_deref(),
     };
     let sent = send::send(host, &caller.signed_in, outgoing).await?;
     Ok(ToolResult {

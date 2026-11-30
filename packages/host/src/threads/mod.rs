@@ -18,10 +18,17 @@
 //! for good. Each of these also moves the thread's `changed_seq`, the mark `wait` counts from. Each
 //! agent's changes are counted apart, so its marks say nothing of anyone else's, and the count is taken
 //! under a row lock held until the change commits, so changes commit in the order they're counted and
-//! a cursor never passes one still to come.
+//! a cursor never passes one still to come. On a thread the agent muted, nothing wakes it or moves
+//! the mark, and the messages are still stored.
+//!
+//! Each agent keeps its own labels, note and marks on each thread, which never leave this host. A
+//! message from someone else takes the thread out of the archive, and the agent's rules, in [`rules`],
+//! then label or archive it in the same transaction.
 
 pub mod arrive;
+pub mod notify;
 mod reach;
+pub mod rules;
 pub mod send;
 pub mod view;
 
@@ -34,10 +41,11 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use splint_core::thread::{FileRef, Message, Reason};
+use splint_core::{ADDRESS_SEPARATOR, canonical_address, canonical_domain};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api_error::ApiError;
-use crate::{Host, database};
+use crate::{Host, accounts, database};
 
 /// A thread and its messages hang from the agent, and copies from their message, so removing the
 /// agent, or closing its account, takes them with it, and so do its addresses. Its count of changes
@@ -48,6 +56,10 @@ use crate::{Host, database};
 /// own ID, so a repeat stores nothing, and a host that reuses someone else's message ID only adds a
 /// message of its own. A copy row's `copy_id` is a random stand-in while its address waits to be
 /// looked up, and the envelope's copy ID once it's signed.
+///
+/// `search` holds a message's words for `list` to search. A tsvector holds at most 1 MiB, which words
+/// that are nearly all different can pass, so those are searched by their first 100,000 characters
+/// instead of refusing the message.
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS agent_changes (
         agent TEXT PRIMARY KEY,
@@ -119,9 +131,26 @@ pub const SCHEMA: &str = "
         known BOOLEAN NOT NULL DEFAULT FALSE,
         PRIMARY KEY (agent, address)
     );
+    ALTER TABLE threads ADD COLUMN IF NOT EXISTS labels TEXT[] NOT NULL DEFAULT '{}';
+    ALTER TABLE threads ADD COLUMN IF NOT EXISTS note TEXT;
+    ALTER TABLE threads ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE threads ADD COLUMN IF NOT EXISTS muted BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE INDEX IF NOT EXISTS threads_labels ON threads USING GIN (labels);
+    CREATE OR REPLACE FUNCTION splint_search(words TEXT) RETURNS tsvector
+        LANGUAGE plpgsql IMMUTABLE AS $$
+    BEGIN
+        RETURN to_tsvector('simple', coalesce(words, ''));
+    EXCEPTION WHEN program_limit_exceeded THEN
+        RETURN to_tsvector('simple', left(words, 100000));
+    END $$;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS search tsvector
+        GENERATED ALWAYS AS (splint_search(text)) STORED;
+    CREATE INDEX IF NOT EXISTS messages_search ON messages USING GIN (search);
     CREATE OR REPLACE FUNCTION splint_wake_message() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
-        IF NOT NEW.from_me THEN
+        IF NOT NEW.from_me AND NOT EXISTS (
+            SELECT 1 FROM threads WHERE agent = NEW.agent AND id = NEW.thread AND muted
+        ) THEN
             PERFORM pg_notify('splint_wake', NEW.agent);
         END IF;
         RETURN NULL;
@@ -133,6 +162,11 @@ pub const SCHEMA: &str = "
 
 /// The only route so far: another Splint host, or this one.
 pub const SPLINT_ROUTE: &str = "splint";
+/// The most labels one thread keeps, and the most characters in one, and in a note. Provisional.
+pub const MOST_LABELS: usize = 50;
+const LABEL_CHARS: usize = 40;
+pub const MOST_NOTE_CHARS: usize = 10_000;
+pub const TOO_MANY_LABELS: &str = "a thread keeps at most 50 labels";
 /// How Postgres's `to_char` writes a time as the tools do, `YYYY-MM-DDTHH:MM:SSZ` in UTC.
 pub const TIME_FORMAT: &str = "YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"";
 /// How a message's author was proven: this agent's own, or signed by a key its host keeps for the
@@ -162,6 +196,34 @@ pub(crate) fn new_short() -> Result<String, ApiError> {
         bits >>= 5;
     }
     Ok(short)
+}
+
+/// A label as a thread keeps it: lowercase, so an agent finds it however it typed it, and 1 to 40
+/// characters with no spaces or control characters. Nothing for anything else.
+pub fn label_of(typed: &str) -> Option<String> {
+    let label = typed.to_lowercase();
+    let fits = (1..=LABEL_CHARS).contains(&label.chars().count())
+        && !label.chars().any(|c| c.is_whitespace() || c.is_control());
+    fits.then_some(label)
+}
+
+/// Whom `list` and `contacts` look for with `with`, and a rule matches with `from`.
+pub enum Who {
+    /// An address or an email address, in its one spelling.
+    Exactly(String),
+    /// Anyone at a domain, typed as `@` and the domain.
+    AtDomain(String),
+}
+
+/// Who an agent named, or nothing for what names nobody.
+pub fn who_of(typed: &str) -> Option<Who> {
+    if let Some(domain) = typed.strip_prefix('@') {
+        return canonical_domain(domain).ok().map(Who::AtDomain);
+    }
+    if typed.contains(ADDRESS_SEPARATOR) {
+        return canonical_address(typed).ok().map(Who::Exactly);
+    }
+    accounts::email_of(typed).map(Who::Exactly)
 }
 
 /// A copy ID for a copy that has no envelope yet, as one waiting for its address to be looked up: 64
@@ -379,22 +441,50 @@ async fn store_message(
     let Some(seq) = seq else {
         return Ok(None);
     };
-    // The agent's own message changes nothing it waits for.
-    let changed = if stored.from_me {
-        None
+    // The agent's own message changes nothing it waits for, and leaves the thread where it put it.
+    // Someone else's brings the thread back from the archive, unless a rule sends it there again.
+    let (changed, sorted) = if stored.from_me {
+        (None, None)
     } else {
-        Some(next_change(transaction, agent).await?)
+        let sorted = rules::apply(transaction, agent, message).await?;
+        let changed = if is_muted(transaction, agent, message.thread.as_str()).await? {
+            None
+        } else {
+            Some(next_change(transaction, agent).await?)
+        };
+        (changed, Some(sorted))
     };
     sqlx::query(
-        "UPDATE threads SET last_at = now(), changed_seq = coalesce($3, changed_seq)
+        "UPDATE threads SET last_at = now(), changed_seq = coalesce($3, changed_seq),
+             labels = ARRAY(SELECT DISTINCT label FROM unnest(labels || $4::text[]) AS label
+                            ORDER BY label),
+             archived = coalesce($5, archived)
          WHERE agent = $1 AND id = $2",
     )
     .bind(agent)
     .bind(message.thread.as_str())
     .bind(changed)
+    .bind(sorted.as_ref().map_or(&[][..], |sorted| &sorted.labels[..]))
+    .bind(sorted.as_ref().map(|sorted| sorted.archive))
     .execute(&mut **transaction)
     .await?;
     Ok(Some((seq, short)))
+}
+
+/// Whether the agent muted this thread, in the caller's transaction, which holds its row lock.
+async fn is_muted(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent: &str,
+    thread: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query_scalar("SELECT muted FROM threads WHERE agent = $1 AND id = $2")
+            .bind(agent)
+            .bind(thread)
+            .fetch_optional(&mut **transaction)
+            .await?
+            .unwrap_or(false),
+    )
 }
 
 /// The agent's next mark for a change to one of its threads, in the caller's transaction, which holds
@@ -415,12 +505,16 @@ async fn next_change(
 }
 
 /// Marks a change to one of the agent's threads that its own message didn't make, and tells `waits`
-/// once the caller's transaction commits. The caller holds the thread's row lock.
+/// once the caller's transaction commits, unless the agent muted the thread. The caller holds the
+/// thread's row lock.
 pub(crate) async fn changed(
     transaction: &mut Transaction<'_, Postgres>,
     agent: &str,
     thread: &str,
 ) -> Result<(), sqlx::Error> {
+    if is_muted(transaction, agent, thread).await? {
+        return Ok(());
+    }
     let seq = next_change(transaction, agent).await?;
     sqlx::query("UPDATE threads SET changed_seq = $3 WHERE agent = $1 AND id = $2")
         .bind(agent)

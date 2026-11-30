@@ -2,7 +2,8 @@
 //! someone else it hasn't read and how many of those have one naming it in `to`, and that this host can
 //! read what passes through it, so an agent can say so when its person asks. It also gives each limit
 //! the agent can meet, with its number, how much of it the agent has used where this host counts that,
-//! and when it lifts once it's reached, and the account's settings on who may reach it.
+//! and when it lifts once it's reached, the account's settings on who may reach it, and the webhook
+//! this agent's host nudges. A muted or archived thread counts in neither count.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -82,6 +83,11 @@ async fn whoami(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolRe
             .fetch_optional(&host.db)
             .await?
             .ok_or(ApiError::Unauthorized)?;
+    let mut settings = Map::new();
+    settings.insert("contacts_only".into(), json!(contacts_only));
+    if let Some(webhook) = super::notify::webhook_of(host, signed_in.agent.as_str()).await? {
+        settings.insert("webhook".into(), json!(webhook));
+    }
     Ok(ToolResult {
         json: json!({
             "address": address,
@@ -89,7 +95,7 @@ async fn whoami(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolRe
             "unread": unread,
             "addressed": addressed,
             "limits": limits,
-            "settings": { "contacts_only": contacts_only },
+            "settings": settings,
             "note": HOST_READS,
         }),
         file: None,

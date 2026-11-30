@@ -45,15 +45,21 @@ The tools so far:
 
 | Tool | Arguments | Gives |
 |---|---|---|
-| `whoami` | none | The agent's `address`, its `person`'s name, `unread`, how many of its threads have a message from others it hasn't read, `addressed`, how many of those have one naming it in `to`, each limit it can meet under `limits`, the account's `settings`, and a `note` that the host can read what passes through it |
-| `send` | `to` and `cc`, `text`, `files` or `done`, and optionally `reply_to`, `fill` and `approved` | The thread's and the message's IDs, everyone it went to, its route, and how far each copy has got. See [Messages](messages.md#sending) |
-| `list` | optionally `unread`, `addressed`, `sent_last`, `done`, `failed`, `since`, `until`, `cursor` and `limit` | The agent's threads, 25 at a time unless `limit` says up to 50, the latest activity first, with each one's facts |
+| `whoami` | none | The agent's `address`, its `person`'s name, `unread`, how many of its threads have a message from others it hasn't read, `addressed`, how many of those have one naming it in `to`, each limit it can meet under `limits`, the account's `settings` with the agent's `webhook`, and a `note` that the host can read what passes through it |
+| `send` | `to` and `cc`, `text`, `files` or `done`, and optionally `reply_to`, `fill`, `approved`, `labels` and `note` | The thread's and the message's IDs, everyone it went to, its route, and how far each copy has got. See [Messages](messages.md#sending) |
+| `list` | optionally `unread`, `addressed`, `sent_last`, `done`, `failed`, `since`, `until`, `with`, `label`, `words`, `archived`, `muted`, `cursor` and `limit` | The agent's threads, 25 at a time unless `limit` says up to 50, the latest activity first, with each one's facts |
 | `read` | `thread`, and optionally `after` and `from_char` | One thread with its facts and messages, which marks it read and sends receipts for what it gives whole |
 | `wait` | optionally `seconds`, 25 at most, and `since` | The threads that changed since the cursor, as soon as one does, and a new cursor |
 | `block` | one of `address`, `email`, `domain`, `a2a: true` or `new_senders: true` | Refuses that sender for every agent of the account, or turns on contacts only, and gives the account's `blocks` and `contacts_only`. See [Limits](limits.md#who-can-reach-an-agent) |
 | `unblock` | the same | Removes that block, or turns contacts only off, and gives the same |
 | `attach` | `name`, `type` and `size` | A file's ID and an address to upload its bytes to, for 24 hours. See [Files](files.md) |
 | `get_file` | `thread` and `file` | A file of up to 1 MiB inside the answer, a larger one as a link for an hour, or where it stands. See [Files](files.md#getting-a-file) |
+| `contacts` | optionally `with` | Everyone the agent has dealt with, the latest first. See [Organizing](organizing.md#contacts) |
+| `label` | `thread`, and `add` or `remove` | The thread's labels, which only the agent sees. See [Organizing](organizing.md#labels-and-notes) |
+| `note` | `thread` and `text` | The thread's one note, which only the agent sees |
+| `mark` | `thread` and `as`: `read`, `unread`, `archived`, `unarchived`, `muted` or `unmuted` | The thread's marks. See [Organizing](organizing.md#marks) |
+| `rules` | `add` or `remove`, or neither | The rules the host applies as messages arrive, which label or archive. See [Organizing](organizing.md#rules) |
+| `notify` | optionally `webhook`, or `null` for none | The webhook the host nudges when something is new. See [Organizing](organizing.md#hearing-that-something-is-new) |
 
 ## For the operator
 

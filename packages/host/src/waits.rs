@@ -9,7 +9,8 @@
 //! Postgres says when something has changed: a trigger on the table a thread's messages are kept in
 //! notifies once the row is committed, and so does whatever else changes a thread for its agent, so no
 //! way of adding a row can forget to wake anyone. After a restart, or while this can't hear Postgres,
-//! every held wait is woken, and each looks once.
+//! every held wait is woken, and each looks once. Whatever else in the host hears of each change, as
+//! the webhook nudges do, hears it from here, so the host keeps one connection listening.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,7 +18,7 @@ use std::time::Duration;
 
 use splint_core::SplintId;
 use sqlx::postgres::PgListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 
 use crate::Host;
 
@@ -26,6 +27,9 @@ use crate::Host;
 pub const HELD_PER_HOLDER: usize = 2;
 
 const CHANNEL: &str = "splint_wake";
+/// Changes heard and not yet taken by everything that hears them. One that falls this far behind
+/// misses the oldest, which a nudge can, as each says only that something is new.
+const CHANGES_KEPT: usize = 1024;
 /// Before trying Postgres again, after it couldn't be heard.
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
@@ -52,6 +56,8 @@ async fn hear(host: &Host, listener: &mut PgListener) {
                 let named = serde_json::Value::String(notice.payload().to_owned());
                 if let Ok(agent) = serde_json::from_value::<SplintId>(named) {
                     host.waits.wake(&agent);
+                    // Nobody hearing is fine: then nothing else wants to know.
+                    host.waits.changes.send(agent).ok();
                 }
             }
             // The connection went, and comes back on the next call, with nothing that came meanwhile.
@@ -74,6 +80,8 @@ pub enum Full {
 pub struct Waits {
     inner: Mutex<Inner>,
     most: usize,
+    /// Each agent something changed for, as it's heard.
+    changes: broadcast::Sender<SplintId>,
 }
 
 struct Inner {
@@ -98,7 +106,14 @@ impl Waits {
                 next_hold: 0,
             }),
             most,
+            changes: broadcast::channel(CHANGES_KEPT).0,
         }
+    }
+
+    /// Hears each agent something changes for from now on, apart from the changes that may have gone
+    /// unheard, which only wake the waits held.
+    pub fn changes(&self) -> broadcast::Receiver<SplintId> {
+        self.changes.subscribe()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {

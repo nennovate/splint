@@ -9,9 +9,15 @@
 
 mod attach;
 mod block;
+mod contacts;
 mod get_file;
+mod label;
 mod list;
+mod mark;
+mod note;
+mod notify;
 mod read;
+mod rules;
 mod send;
 mod unblock;
 mod wait;
@@ -65,7 +71,8 @@ pub enum Kind {
     /// Changes only this agent's own view, or narrows who can reach its account, and the same call
     /// twice changes no more than once.
     Organizes,
-    /// As `Organizes`, but widens who can reach every agent of the account, so an app asks first.
+    /// As `Organizes`, but widens who can reach every agent of the account, or tells an address outside
+    /// when this agent has something new, so an app asks first.
     Widens,
     /// Reaches other people, and each call reaches them again.
     Sends,
@@ -118,6 +125,12 @@ pub static TABLE: &[Tool] = &[
     unblock::TOOL,
     attach::TOOL,
     get_file::TOOL,
+    contacts::TOOL,
+    label::TOOL,
+    note::TOOL,
+    mark::TOOL,
+    rules::TOOL,
+    notify::TOOL,
 ];
 
 pub fn routes() -> Router<Arc<Host>> {

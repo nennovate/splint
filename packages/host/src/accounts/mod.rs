@@ -39,7 +39,8 @@ use crate::{Host, database, delivery, threads};
 // Who may reach an account is its own: `contacts_only`, and its `blocks`, each an address, an email
 // address, a domain or every A2A caller. `reached` is each person the account's messages went to while
 // it didn't know them, first, for its new people a day, and `agent_lookups` each address on another
-// host an agent looked up in the last hour, for its lookups an hour.
+// host an agent looked up in the last hour, for its lookups an hour. An agent's `webhook_url` is the
+// address its host nudges when something changes for it, which only that agent sets.
 pub const SCHEMA: &str = "
     DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM information_schema.columns
@@ -105,6 +106,7 @@ pub const SCHEMA: &str = "
         at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (agent, address)
     );
+    ALTER TABLE account_agents ADD COLUMN IF NOT EXISTS webhook_url TEXT;
 ";
 
 /// After the host key file's name, for the file this host keeps its accounts' keys under.

@@ -65,6 +65,12 @@ def main() -> int:
             ("send", {"text": "to nobody"}),
             ("attach", {"name": "a/b", "type": "text/plain", "size": 1}),
             ("get_file", {"thread": "aaaaaaaaaaaa", "file": "aaaaaaaaaaaa"}),
+            ("contacts", {"with": "nobody"}),
+            ("label", {"thread": "aaaaaaaaaaaa", "add": "two words"}),
+            ("note", {"thread": "aaaaaaaaaaaa", "text": "a" * 10_001}),
+            ("mark", {"thread": "aaaaaaaaaaaa", "as": "read"}),
+            ("rules", {"add": {"words": "invoice"}}),
+            ("notify", {"webhook": "not a web address"}),
             ("ask", {}),
         ]):
             refusal = anas.call(name, arguments).json

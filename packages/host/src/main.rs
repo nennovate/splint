@@ -283,6 +283,7 @@ async fn serve() -> Result<(), Stopped> {
     sqlx::raw_sql(clock::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(accounts::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(threads::SCHEMA).execute(&db).await?;
+    sqlx::raw_sql(threads::rules::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(delivery::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(files::SCHEMA).execute(&db).await?;
     host_identity::accept_new_keys(&db, &env::var("SPLINT_REPIN_PEERS").unwrap_or_default())
@@ -342,6 +343,7 @@ async fn serve() -> Result<(), Stopped> {
     tokio::spawn(files::fetch::run_worker(host.clone()));
     tokio::spawn(clock::run_keeper(host.clone(), cleanup_every));
     tokio::spawn(waits::run_listener(host.clone()));
+    tokio::spawn(threads::notify::run(host.clone()));
     match limits_file {
         Some(file) => {
             tracing::info!(

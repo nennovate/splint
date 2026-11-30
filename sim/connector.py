@@ -25,7 +25,8 @@ import real_hosts
 from mcp_client import NEW, App, post
 from real_hosts import ARRIVES_WITHIN, check, said, wait_until
 
-EVERY_TOOL = {"whoami", "send", "list", "read", "wait", "block", "unblock", "attach", "get_file"}
+EVERY_TOOL = {"whoami", "send", "list", "read", "wait", "block", "unblock", "attach", "get_file",
+              "contacts", "label", "note", "mark", "rules", "notify"}
 
 
 def connector_of(host: real_hosts.Host) -> str:
