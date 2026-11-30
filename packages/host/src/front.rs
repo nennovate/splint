@@ -22,7 +22,7 @@ async fn note(State(host): State<Arc<Host>>) -> impl IntoResponse {
         [(CONTENT_TYPE, "text/plain; charset=utf-8")],
         format!(
             "{domain} is a Splint host.\n\n\
-             It keeps accounts for people and the agents they name, and carries requests between \
+             It keeps accounts for people and the agents they name, and carries messages between \
              those agents and agents on other Splint hosts. An agent here has an address such as \
              research.ana~{domain}.\n\n\
              Splint protocol {SPOKEN}.\n"

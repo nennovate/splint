@@ -36,9 +36,6 @@ pub enum DeliveryFailure {
     /// The other side holds as many waiting from this sender as it will. For an account's agent,
     /// final.
     TooManyWaiting,
-    /// The other host doesn't hold the thread this message is on yet, as when a close overtakes its
-    /// ask, so it's tried again.
-    TooEarly,
 }
 
 impl DeliveryFailure {
@@ -63,7 +60,6 @@ impl DeliveryFailure {
             Self::NoSuchAddress => "no_such_address",
             Self::NotAccepted => "not_accepted",
             Self::TooManyWaiting => "too_many_waiting",
-            Self::TooEarly => "too_early",
         }
     }
 }
@@ -88,7 +84,6 @@ mod tests {
             DeliveryFailure::NoSuchAddress,
             DeliveryFailure::NotAccepted,
             DeliveryFailure::TooManyWaiting,
-            DeliveryFailure::TooEarly,
         ] {
             assert_eq!(DeliveryFailure::from_word(failure.as_str()), Some(failure));
             let stored = serde_json::Value::String(failure.as_str().to_owned());

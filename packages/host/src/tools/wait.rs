@@ -1,7 +1,7 @@
-//! `wait`: answers as soon as one of the agent's requests changes, or after `seconds`, 25 at most. A
-//! change is the other side writing, a receipt picking up the agent's message, or one of its messages
-//! failing for good, each of which moves the request's `changed_seq`. `since` is the cursor from the
-//! last answer: with none, it answers at once with where the agent's requests stand. Each sign-in holds
+//! `wait`: answers as soon as one of the agent's threads changes, or after `seconds`, 25 at most. A
+//! change is a message from someone else, a receipt marking one of the agent's copies read, or one of
+//! its copies failing for good, each of which moves the thread's `changed_seq`. `since` is the cursor
+//! from the last answer: with none, it answers at once with where the agent's threads stand. Each sign-in holds
 //! two waits at most, within the host's total, and one past that is refused with `retry_after`.
 
 use std::time::Duration;
@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::{Answer, Caller, Tool, ToolResult};
 use crate::api_error::{ApiError, ToolRefusal};
-use crate::threads::state;
+use crate::threads::view;
 use crate::{Host, accounts};
 
 pub const TOOL: Tool = Tool {
@@ -53,10 +53,10 @@ async fn wait(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         })?;
     let ends = Instant::now() + holding;
     let (changed, cursor) = match since {
-        None => (Vec::new(), state::cursor_now(host, &signed_in.agent).await?),
+        None => (Vec::new(), view::cursor_now(host, &signed_in.agent).await?),
         Some(since) => {
             let (mut changed, mut cursor) =
-                state::changed_since(host, &signed_in.agent, since).await?;
+                view::changed_since(host, &signed_in.agent, since).await?;
             if changed.is_empty() {
                 caller.only_waits();
             }
@@ -65,7 +65,7 @@ async fn wait(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
                 if tokio::time::timeout(left, held.woken()).await.is_err() {
                     break;
                 }
-                (changed, cursor) = state::changed_since(host, &signed_in.agent, since).await?;
+                (changed, cursor) = view::changed_since(host, &signed_in.agent, since).await?;
             }
             (changed, cursor)
         }
@@ -73,11 +73,11 @@ async fn wait(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
     drop(held);
     // A sign-in removed while this was held sees nothing more.
     accounts::still_signed_in(host, &signed_in.sign_in).await?;
-    let untrusted = changed.iter().any(state::Listed::has_untrusted);
+    let untrusted = changed.iter().any(view::Listed::has_untrusted);
     let waited = Waited {
-        requests: changed,
+        threads: changed,
         cursor,
-        reminder: untrusted.then_some(state::REMINDER),
+        reminder: untrusted.then_some(view::REMINDER),
     };
     Ok(ToolResult {
         json: serde_json::to_value(waited).map_err(|_| ApiError::Unavailable)?,
@@ -86,7 +86,7 @@ async fn wait(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
 
 #[derive(Serialize)]
 struct Waited {
-    requests: Vec<state::Listed>,
+    threads: Vec<view::Listed>,
     cursor: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     reminder: Option<&'static str>,

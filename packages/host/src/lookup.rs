@@ -1,14 +1,17 @@
-//! Finds the agent at an address, for an ask from one of this host's agents, and answers another
+//! Finds the agent at an address, for a message from one of this host's agents, and answers another
 //! host asking the same of an agent here.
 //!
 //! An agent is looked up by its whole address, `agent.person~host`, and the answer names its ID and that
 //! ID's identity, which has to hash to it. A host that holds no agent at an address says so with the
-//! fixed word `no_such_address`, so an ask to it fails at once, while any other answer, or none, leaves
-//! the ask to be looked up again. Another host is called only where this host may call it (see
+//! fixed word `no_such_address`, so a message to it is refused at once, while any other answer, or
+//! none, leaves that recipient's copy to be looked up again. Another host is called only where this host may call it (see
 //! `destinations`), so a caller can't aim this at its network, and a host the operator blocked, or
 //! didn't name on a private host, isn't called at all.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::extract::{Path, State};
@@ -114,9 +117,37 @@ pub async fn find(host: &Host, address: &str, within: Duration) -> Looked {
     }
 }
 
+/// Each address looked up at once, as [`find`] looks one up, so a message to several hosts waits as
+/// long as the slowest of them and no longer. The answers are in the order the addresses were given.
+pub async fn find_all(host: &Host, addresses: &[String], within: Duration) -> Vec<Looked> {
+    let mut looking: Vec<Pin<Box<dyn Future<Output = Looked> + Send + '_>>> = addresses
+        .iter()
+        .map(
+            |address| -> Pin<Box<dyn Future<Output = Looked> + Send + '_>> {
+                Box::pin(find(host, address, within))
+            },
+        )
+        .collect();
+    let mut found: Vec<Option<Looked>> = addresses.iter().map(|_| None).collect();
+    std::future::poll_fn(|context| {
+        let mut all = true;
+        for (lookup, answer) in looking.iter_mut().zip(found.iter_mut()) {
+            if answer.is_none() {
+                match lookup.as_mut().poll(context) {
+                    Poll::Ready(looked) => *answer = Some(looked),
+                    Poll::Pending => all = false,
+                }
+            }
+        }
+        if all { Poll::Ready(()) } else { Poll::Pending }
+    })
+    .await;
+    found.into_iter().flatten().collect()
+}
+
 /// The well-known lookup's answer for an agent here, by its whole address in its one
 /// spelling. Anything else, an agent elsewhere included, is no agent here. A database this host can't
-/// reach says nothing about who is here, so that's its own answer, which leaves an ask to be looked up
+/// reach says nothing about who is here, so that's its own answer, which leaves a copy to be looked up
 /// again rather than ended.
 pub async fn account_agent_here(
     host: &Host,

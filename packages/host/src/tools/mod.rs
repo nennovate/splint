@@ -2,16 +2,14 @@
 //! one with a key as `Authorization: Bearer`. The body is the tool's arguments, a JSON object, and may
 //! be empty for none. The answer is the tool's result as JSON, or a refusal: `{"error": word}`, a word a
 //! caller can act on, with `why` where a sentence helps, and the facts it acts on where there are any,
-//! such as who closed a request.
+//! such as the addresses no agent holds.
 //!
 //! Every call is signed in through [`authenticate`], which looks the key up each time, so a sign-in
 //! that's gone is refused at its next call.
 
-mod ask;
-mod close;
-mod get_request;
 mod list;
-mod reply;
+mod read;
+mod send;
 mod wait;
 mod whoami;
 
@@ -70,15 +68,7 @@ impl Caller {
 }
 
 /// Every tool there is.
-static TABLE: &[Tool] = &[
-    whoami::TOOL,
-    ask::TOOL,
-    reply::TOOL,
-    close::TOOL,
-    list::TOOL,
-    get_request::TOOL,
-    wait::TOOL,
-];
+static TABLE: &[Tool] = &[whoami::TOOL, send::TOOL, list::TOOL, read::TOOL, wait::TOOL];
 
 pub fn routes() -> Router<Arc<Host>> {
     Router::new().route("/v1/tools/{name}", post(call))

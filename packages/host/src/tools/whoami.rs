@@ -1,6 +1,6 @@
-//! `whoami`: the agent's address and its person's name, how many of its requests have something new
-//! and how many are its turn, and that this host can read what passes through it, so an agent can say
-//! so when its person asks.
+//! `whoami`: the agent's address and its person's name, how many of its threads have a message from
+//! someone else it hasn't read and how many of those have one naming it in `to`, and that this host can
+//! read what passes through it, so an agent can say so when its person asks.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use super::{Answer, Caller, Tool, ToolResult};
 use crate::Host;
 use crate::accounts;
 use crate::api_error::ApiError;
-use crate::threads::state;
+use crate::threads::view;
 
 pub const TOOL: Tool = Tool {
     name: "whoami",
@@ -31,13 +31,13 @@ async fn whoami(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolRe
     let signed_in = &caller.signed_in;
     let address = accounts::address_of(host, &signed_in.agent).await?;
     let person = accounts::person_of(host, &signed_in.account).await?;
-    let (new, to_do) = state::counts(host, &signed_in.agent).await?;
+    let (unread, addressed) = view::counts(host, &signed_in.agent).await?;
     Ok(ToolResult {
         json: json!({
             "address": address,
             "person": person,
-            "new": new,
-            "to_do": to_do,
+            "unread": unread,
+            "addressed": addressed,
             "note": HOST_READS,
         }),
     })

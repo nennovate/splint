@@ -1,43 +1,41 @@
-//! What arrives on a thread for an account's agent here, once gate 1 has checked the sending host's
-//! proof, the envelope under the sender's ID, and that the recipient is an agent here.
+//! What arrives for an account's agent here, once gate 1 has checked the sending host's proof, the
+//! envelope under the sender's ID, and that the recipient is an agent here.
 //!
-//! What a sending host vouches for is checked against the thread, never taken from the message: a
-//! first message has to come from a domain that is the delivering host; every later message and receipt
-//! has to be on a thread held here for the recipient, from the thread's other side, delivered by that
-//! side's host; and a receipt has to come from the answerer and name only the recipient's own messages
-//! on the thread. One that breaks any of these is refused as malformed, which is final. One for a
-//! thread not held here yet is too early, and its host tries again. A repeat stores nothing, and is
+//! What a sending host vouches for is checked against what this host holds, never taken from the body
+//! alone. A message has to name its recipient in `to` or `cc`, and come from an address at the
+//! delivering host's domain. Its author's address is pinned to the first ID seen for it, and a message
+//! under another ID is taken and marked `address_changed`. A message on a thread not held here yet
+//! starts the thread here, so nothing needs the first message first. A receipt has to come from the ID
+//! and the host one of this agent's copies on that thread was sent to, and name only such copies. One
+//! that breaks any of these is refused as malformed, which is final. A repeat stores nothing, and is
 //! answered as delivered, so its host stops sending it.
 
-use splint_core::thread::{Body, Message, MessageId};
-use splint_core::{CopyId, VerifiedEnvelope, parse_address};
-use sqlx::{Postgres, Transaction};
+use splint_core::thread::{Body, Message, Receipt};
+use splint_core::{CopyId, Identity, VerifiedEnvelope, parse_address};
 
-use super::{NewMessage, PROVEN_BY_HOST, SPLINT_ROUTE};
+use super::{Arrived, PROVEN_BY_HOST, Stored};
 use crate::api_error::ApiError;
-use crate::{Host, database};
+use crate::{Host, accounts, database};
 
 fn malformed() -> ApiError {
     ApiError::Malformed(splint_core::Error::Malformed)
 }
 
-/// Takes a message or receipt for an agent of `account` here, delivered by `from_host`.
+/// Takes a message or receipt for an agent of `account` here, delivered by `from_host` and signed by
+/// the agent with this identity.
 pub async fn take(
     host: &Host,
     envelope: &VerifiedEnvelope,
+    identity: &Identity,
     from_host: &str,
     account: &str,
 ) -> Result<(), ApiError> {
-    let body = Body::parse(envelope.body()).map_err(|_| malformed())?;
-    let mut taking = database::begin(&host.db).await?;
-    match &body {
-        // A message that starts its thread names it by its own ID.
-        Body::Message(message) if message.thread == message.id => {
-            first(&mut taking, envelope, message, from_host, account).await?;
+    match Body::parse(envelope.body()).map_err(|_| malformed())? {
+        Body::Message(message) => {
+            message_arrived(host, envelope, identity, &message, from_host, account).await?;
         }
-        _ => later(&mut taking, envelope, &body, from_host).await?,
+        Body::Receipt(receipt) => receipt_arrived(host, envelope, &receipt, from_host).await?,
     }
-    taking.commit().await?;
     tracing::info!(
         message_id = %envelope.id(),
         from_host,
@@ -46,178 +44,252 @@ pub async fn take(
     Ok(())
 }
 
-/// The file references a message carries, as they're stored.
-fn files_of(message: &Message) -> Option<String> {
-    if message.files.is_empty() {
-        return None;
-    }
-    let files: Vec<serde_json::Value> = message
-        .files
+/// Whether a message is one its delivering host could send this agent: it names the agent in `to` or
+/// `cc`, and its author's address is at that host's domain.
+fn may_come(message: &Message, recipient: &str, from_host: &str) -> bool {
+    let named = message
+        .to
         .iter()
-        .map(|file| {
-            serde_json::json!({
-                "name": file.name,
-                "type": file.r#type,
-                "size": file.size,
-                "sha256": file.sha256,
-            })
-        })
-        .collect();
-    serde_json::to_string(&files).ok()
+        .chain(&message.cc)
+        .any(|address| address == recipient);
+    let at_host = parse_address(&message.from).is_ok_and(|(_, domain)| domain == from_host);
+    named && at_host
 }
 
-async fn first(
-    taking: &mut Transaction<'_, Postgres>,
+async fn message_arrived(
+    host: &Host,
     envelope: &VerifiedEnvelope,
+    identity: &Identity,
     message: &Message,
     from_host: &str,
     account: &str,
 ) -> Result<(), ApiError> {
-    let from = message.from.as_str();
-    let (_, domain) = parse_address(from).map_err(|_| malformed())?;
-    if domain != from_host {
+    let agent = envelope.recipient();
+    // Gone since the delivery found it here, as when it's removed at that moment.
+    let recipient = match accounts::address_of(host, agent).await {
+        Err(ApiError::Unauthorized) => return Err(ApiError::NoSuchAddress),
+        recipient => recipient?,
+    };
+    if !may_come(message, &recipient, from_host) {
         return Err(malformed());
     }
-    let agent = envelope.recipient().as_str();
+    let from_new = !super::known(&host.db, account, &message.from).await?;
     let sender = envelope.sender().as_str();
-    let from_new = !super::known(&mut **taking, account, from).await?;
-    let address_changed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM threads
-             WHERE account = $1 AND agent = $2 AND counterpart = $3
-                 AND counterpart_id IS NOT NULL AND counterpart_id <> $4)",
+    let mut taking = database::begin(&host.db).await?;
+    super::open_thread(&mut taking, agent.as_str(), message.thread.as_str()).await?;
+    let address_changed = super::deal_with(
+        &mut taking,
+        agent.as_str(),
+        &message.from,
+        Some(sender),
+        false,
     )
-    .bind(account)
-    .bind(agent)
-    .bind(from)
-    .bind(sender)
-    .fetch_one(&mut **taking)
     .await?;
-    // The thread's ID is its first message's, so a repeat finds the thread there and stores nothing.
-    // Storing the message moves `changed_seq`.
-    let request: Option<String> = sqlx::query_scalar(
-        "INSERT INTO threads (agent, id, account, thread_id, i_asked, counterpart, counterpart_id,
-             counterpart_host, route, deadline, from_new, address_changed, follows, changed_seq,
-             last_at)
-         VALUES ($1, $2, $3, $4, FALSE, $5, $6, $7, $8, to_timestamp($9), $10, $11, $12, 0, now())
-         ON CONFLICT (agent, thread_id) DO NOTHING
-         RETURNING id",
-    )
-    .bind(agent)
-    .bind(super::new_id()?)
-    .bind(account)
-    .bind(message.thread.as_str())
-    .bind(from)
-    .bind(sender)
-    .bind(from_host)
-    .bind(SPLINT_ROUTE)
-    .bind(i64::try_from(envelope.expires_at()).unwrap_or(i64::MAX))
-    .bind(from_new)
-    .bind(address_changed)
-    .bind(None::<&str>)
-    .fetch_optional(&mut **taking)
-    .await?;
-    let Some(request) = request else {
-        return Ok(());
-    };
-    store(taking, envelope, message, from_host, &request).await
-}
-
-async fn store(
-    taking: &mut Transaction<'_, Postgres>,
-    envelope: &VerifiedEnvelope,
-    message: &Message,
-    from_host: &str,
-    request: &str,
-) -> Result<(), ApiError> {
-    super::store_message(
-        taking,
-        envelope.recipient().as_str(),
-        request,
-        &NewMessage {
-            id: envelope.id().as_str(),
+    let sender_identity = identity.encoded();
+    let stored = super::store_message(
+        &mut taking,
+        agent.as_str(),
+        &Stored {
+            message,
             from_me: false,
-            closes: message.done,
-            text: &message.text,
-            files: files_of(message),
-            approved: message.approved,
-            envelope: Some(envelope.compact()),
-            sender_identity: None,
+            author_id: sender,
             proven: PROVEN_BY_HOST,
             proven_by: Some(from_host),
+            from_new,
+            address_changed,
+            arrived: Some(Arrived {
+                copy_id: envelope.id().as_str(),
+                envelope: envelope.compact(),
+                sender_identity: &sender_identity,
+            }),
         },
     )
     .await?;
+    // A repeat leaves nothing behind, not even a thread it would have started.
+    if stored.is_some() {
+        taking.commit().await?;
+    }
     Ok(())
 }
 
-/// A later message or a receipt, on a thread held here for the recipient.
-async fn later(
-    taking: &mut Transaction<'_, Postgres>,
+/// One of this agent's copies, as a receipt naming it is checked against it.
+struct Copy {
+    copy_id: String,
+    /// The ID it was signed for, or none while its address waits to be looked up.
+    recipient_id: Option<String>,
+    recipient_host: String,
+}
+
+/// Whether a receipt from `sender`, delivered by `from_host`, names only copies this agent sent that
+/// recipient: `held` are the agent's copies on the receipt's thread among those it names.
+fn receipt_fits(named: &[CopyId], held: &[Copy], sender: &str, from_host: &str) -> bool {
+    named.iter().all(|named| {
+        held.iter().any(|copy| {
+            copy.copy_id == named.as_str()
+                && copy.recipient_id.as_deref() == Some(sender)
+                && copy.recipient_host == from_host
+        })
+    })
+}
+
+async fn receipt_arrived(
+    host: &Host,
     envelope: &VerifiedEnvelope,
-    body: &Body,
+    receipt: &Receipt,
     from_host: &str,
 ) -> Result<(), ApiError> {
     let agent = envelope.recipient().as_str();
-    let on: &MessageId = match body {
-        Body::Message(message) => &message.thread,
-        Body::Receipt(receipt) => &receipt.thread,
-    };
-    let thread: Option<(String, bool, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT id, i_asked, counterpart_id, counterpart_host FROM threads
-         WHERE agent = $1 AND thread_id = $2 FOR UPDATE",
-    )
-    .bind(agent)
-    .bind(on.as_str())
-    .fetch_optional(&mut **taking)
-    .await?;
-    let (request, i_asked, counterpart_id, counterpart_host) = thread.ok_or(ApiError::TooEarly)?;
-    if counterpart_id.as_deref() != Some(envelope.sender().as_str())
-        || counterpart_host.as_deref() != Some(from_host)
-    {
-        return Err(malformed());
-    }
-    let receipt = match body {
-        Body::Message(message) => {
-            return store(taking, envelope, message, from_host, &request).await;
-        }
-        Body::Receipt(receipt) => receipt,
-    };
-    // A receipt says the answerer picked up messages of the asker's, which this agent is.
-    if !i_asked {
+    let thread = receipt.thread.as_str();
+    let mut taking = database::begin(&host.db).await?;
+    let held: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM threads WHERE agent = $1 AND id = $2 FOR UPDATE")
+            .bind(agent)
+            .bind(thread)
+            .fetch_optional(&mut *taking)
+            .await?;
+    if held.is_none() {
         return Err(malformed());
     }
     let named: Vec<&str> = receipt.read.iter().map(CopyId::as_str).collect();
-    let all_mine: bool = sqlx::query_scalar(
-        "SELECT count(DISTINCT id) = cardinality(ARRAY(SELECT DISTINCT unnest($3::text[])))
-         FROM messages WHERE agent = $1 AND thread = $2 AND from_me AND id = ANY($3)",
+    let copies: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT copies.copy_id, copies.recipient_id, copies.recipient_host
+         FROM copies JOIN messages ON messages.seq = copies.message
+         WHERE messages.agent = $1 AND messages.thread = $2 AND messages.from_me
+             AND copies.copy_id = ANY($3)",
     )
     .bind(agent)
-    .bind(&request)
+    .bind(thread)
     .bind(&named)
-    .fetch_one(&mut **taking)
+    .fetch_all(&mut *taking)
     .await?;
-    if !all_mine {
+    let copies: Vec<Copy> = copies
+        .into_iter()
+        .map(|(copy_id, recipient_id, recipient_host)| Copy {
+            copy_id,
+            recipient_id,
+            recipient_host,
+        })
+        .collect();
+    if !receipt_fits(
+        &receipt.read,
+        &copies,
+        envelope.sender().as_str(),
+        from_host,
+    ) {
         return Err(malformed());
     }
     let marked = sqlx::query(
-        "UPDATE messages SET picked_up_at = now()
-         WHERE agent = $1 AND thread = $2 AND from_me AND id = ANY($3) AND picked_up_at IS NULL",
+        "UPDATE copies SET read_at = now() WHERE copy_id = ANY($1) AND read_at IS NULL",
     )
-    .bind(agent)
-    .bind(&request)
     .bind(&named)
-    .execute(&mut **taking)
+    .execute(&mut *taking)
     .await?;
     // A receipt that marks nothing, as a repeat, changes nothing and wakes nobody.
     if marked.rows_affected() > 0 {
-        let changed = super::next_change(taking, agent).await?;
-        sqlx::query("UPDATE threads SET changed_seq = $3 WHERE agent = $1 AND id = $2")
-            .bind(agent)
-            .bind(&request)
-            .bind(changed)
-            .execute(&mut **taking)
-            .await?;
-        super::wake(taking, agent).await?;
+        super::changed(&mut taking, agent, thread).await?;
     }
+    taking.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use splint_core::thread::MessageId;
+
+    use super::*;
+
+    const ANA: &str = "research.ana~splint.example";
+    const BEN: &str = "books.ben~hosty.example";
+    const CY: &str = "cal.cy~splint.example";
+
+    fn from_ana(to: &[&str], cc: &[&str]) -> Message {
+        let id = MessageId::random().unwrap();
+        Message {
+            thread: id.clone(),
+            id,
+            reply_to: None,
+            from: ANA.to_owned(),
+            to: to.iter().map(|&address| address.to_owned()).collect(),
+            cc: cc.iter().map(|&address| address.to_owned()).collect(),
+            done: false,
+            approved: None,
+            text: "Can we meet Tuesday at 10?".to_owned(),
+            files: Vec::new(),
+        }
+    }
+
+    /// Bug caught: a host delivering to an agent a message that doesn't name it, as a copy meant for
+    /// someone else, or a message whose author is at another host, which that host would be forging.
+    #[test]
+    fn a_message_comes_only_to_whom_it_names_from_its_author_s_own_host() {
+        let to_ben = from_ana(&[BEN], &[CY]);
+        assert!(may_come(&to_ben, BEN, "splint.example"));
+        assert!(may_come(&to_ben, CY, "splint.example"));
+        assert!(may_come(&from_ana(&[], &[BEN]), BEN, "splint.example"));
+        assert!(!may_come(
+            &to_ben,
+            "desk.dee~hosty.example",
+            "splint.example"
+        ));
+        assert!(!may_come(&to_ben, BEN, "hosty.example"));
+        assert!(!may_come(&to_ben, BEN, "other.splint.example"));
+    }
+
+    /// A copy ID that differs for each number.
+    fn copy_id(number: u8) -> CopyId {
+        serde_json::from_value(serde_json::json!(format!("{number:02x}").repeat(32))).unwrap()
+    }
+
+    fn copy(number: u8, recipient_id: Option<&str>, recipient_host: &str) -> (CopyId, Copy) {
+        let id = copy_id(number);
+        let copy = Copy {
+            copy_id: id.as_str().to_owned(),
+            recipient_id: recipient_id.map(str::to_owned),
+            recipient_host: recipient_host.to_owned(),
+        };
+        (id, copy)
+    }
+
+    /// Bug caught: a receipt marking read a copy that went to someone else, or that its own signer got
+    /// from another host, or one this agent never sent, or one still waiting for its address, so a host
+    /// could say anyone read anything.
+    #[test]
+    fn a_receipt_marks_only_copies_its_signer_was_sent_at_its_host() {
+        let (to_ben, bens) = copy(1, Some("splint1ben"), "hosty.example");
+        let (again_to_ben, bens_again) = copy(2, Some("splint1ben"), "hosty.example");
+        let (to_cy, cys) = copy(3, Some("splint1cy"), "hosty.example");
+        let (waiting, unsigned) = copy(4, None, "hosty.example");
+        let held = [bens, bens_again, cys, unsigned];
+        let fits = |named: &[CopyId], sender: &str, from_host: &str| {
+            receipt_fits(named, &held, sender, from_host)
+        };
+        assert!(fits(
+            &[to_ben.clone(), again_to_ben.clone()],
+            "splint1ben",
+            "hosty.example"
+        ));
+        assert!(fits(
+            &[to_ben.clone(), to_ben.clone()],
+            "splint1ben",
+            "hosty.example"
+        ));
+        assert!(!fits(
+            &[to_ben.clone(), to_cy.clone()],
+            "splint1ben",
+            "hosty.example"
+        ));
+        assert!(!fits(
+            std::slice::from_ref(&to_ben),
+            "splint1ben",
+            "splint.example"
+        ));
+        assert!(!fits(
+            &[to_ben.clone(), copy_id(5)],
+            "splint1ben",
+            "hosty.example"
+        ));
+        assert!(!fits(&[waiting], "splint1ben", "hosty.example"));
+        assert!(fits(&[to_cy], "splint1cy", "hosty.example"));
+        assert!(!fits(&[again_to_ben], "splint1cy", "hosty.example"));
+    }
 }

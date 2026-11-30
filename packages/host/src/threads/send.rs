@@ -1,39 +1,47 @@
-//! What an account's agent sends on a thread: an ask, a reply, a close, and the receipt its host sends
-//! when it picks up the asker's messages. Each is signed here with the key this host keeps for the
-//! agent, stored, and queued to go in the same transaction, under the thread's row lock, so nothing is
-//! signed on a thread this host holds a close for.
+//! What an account's agent sends: a message, starting a thread or answering one, and the receipts its
+//! host sends when it reads others' messages. A message is signed here with the key this host keeps for
+//! the agent, once for each recipient, and stored and queued with all its copies in one transaction,
+//! under the thread's row lock.
 //!
 //! No key an agent signs in with goes out in a message, however the agent was asked to send it: text
 //! that holds one is refused before anything is signed, and the refusal says nothing of the text.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use splint_core::thread::{Approved, Message, MessageId, Reason, Receipt};
+use serde::Deserialize;
+use splint_core::thread::{Approved, Message, MessageId, Receipt};
 use splint_core::{
     CopyId, Identity, MAX_MESSAGE_LIFETIME_SECS, SignedEnvelope, SigningKey, SplintId,
     canonical_address, parse_address, sign_with_nonce, unix_now,
 };
 use sqlx::{Postgres, Row, Transaction};
 
-use super::word::ClosedBy;
-use super::{NewMessage, PROVEN_SELF, SPLINT_ROUTE, WITHDRAWN};
+use super::view::Delivery;
+use super::{DELIVERY_WINDOW_SECS, PROVEN_SELF, Stored};
 use crate::accounts::{self, SignedIn};
 use crate::api_error::{ApiError, ToolRefusal};
 use crate::lookup::{self, Looked};
 use crate::{Host, database, delivery};
 
-/// How long an ask's lookup has before the ask is kept to be looked up again by the delivery worker.
+/// How long each recipient's lookup has before its copy is kept to be looked up again by the delivery
+/// worker. All of a message's recipients are looked up at once.
 const LOOKUP_WITHIN: Duration = Duration::from_secs(2);
-/// A later message, a close or a receipt lives at least this long, so one queued behind a slow ask,
-/// or sent close to the deadline, outlives it.
-const LATER_LIVES_SECS: u64 = 7 * 24 * 60 * 60;
+/// The most addresses one message goes to, in `to` and `cc` together.
+const MOST_RECIPIENTS: usize = splint_core::thread::MAX_RECIPIENTS;
 /// What a key an agent signs in with starts with, and how many base64url characters follow.
 const KEY_PREFIX: &str = "spl_";
 const KEY_CHARS: usize = 43;
 
-const NOT_AN_ADDRESS: &str = "to is a Splint address, such as research.ana~splint.example";
+const NOT_AN_ADDRESS: &str = "to and cc hold Splint addresses, such as research.ana~splint.example";
 const NOT_WORDS: &str = "text is words, up to 1 MiB, and can't hold the character U+0000";
-const NOT_ITSELF: &str = "an agent can't ask itself";
+const NOT_ITSELF: &str = "an agent can't send to itself";
+const NOBODY: &str = "a message goes to 1 to 20 addresses, in to and cc together";
+const TOO_MANY: &str = "a message goes to at most 20 addresses, in to and cc together";
+const NOTHING_TO_SEND: &str = "a message needs words or a done mark";
+const FILL_WITHOUT_REPLY_TO: &str =
+    "fill takes recipients from the message reply_to names, so it needs reply_to";
+const FILLED_NOBODY: &str = "fill found nobody to send to but this agent, and nobody else is named";
 const QUEUE_FULL: &str = "this agent has too much waiting to go out";
 
 /// Whether `text` holds a key an agent signs in with: `spl_` and 43 base64url characters, once
@@ -62,41 +70,125 @@ fn holds_a_key(text: &str) -> bool {
     })
 }
 
-fn refuse_keys(text: &str) -> Result<(), ApiError> {
-    if holds_a_key(text) {
-        return Err(ApiError::Tool(ToolRefusal::SecretInText));
-    }
-    Ok(())
+/// Who `send` fills recipients in from, out of the message `reply_to` names.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Fill {
+    /// Its author, in `to`.
+    Sender,
+    /// Its author and its other `to`, in `to`, and its `cc`, in `cc`.
+    All,
 }
 
-/// The message in its one encoding, or the agent's words refused before anything is signed.
-fn encoded(message: &Message) -> Result<String, ApiError> {
-    message
-        .encode()
-        .map_err(|_| ApiError::BadRequest(NOT_WORDS))
+/// What an agent sends.
+pub struct Outgoing<'a> {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub text: &'a str,
+    /// The short ID of the message this one answers.
+    pub reply_to: Option<&'a str>,
+    pub fill: Option<Fill>,
+    pub done: bool,
+    pub approved: Option<Approved>,
 }
 
-/// A message from `from` to `to` alone, as a request's messages all are.
-fn to_one(
+/// What `send` did: the thread's and the message's short IDs, everyone it went to, and how far each
+/// copy has got.
+pub struct Sent {
+    pub thread: String,
+    pub message: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub delivery: Vec<Delivery>,
+}
+
+/// The message a reply answers, as this agent holds it.
+struct Answered {
     id: MessageId,
     thread: MessageId,
-    from: String,
-    to: &str,
-    text: &str,
-    approved: Option<Approved>,
-    done: bool,
-) -> Message {
-    Message {
-        id,
-        thread,
-        reply_to: None,
-        from,
-        to: vec![to.to_owned()],
+    author: String,
+    to: Vec<String>,
+    cc: Vec<String>,
+}
+
+/// Who a message goes to, and which of them it makes known to the account if it carries words.
+#[derive(Debug, PartialEq, Eq)]
+struct Picked {
+    to: Vec<String>,
+    cc: Vec<String>,
+    /// Those the agent named itself, and the author of the message it filled from: never one that
+    /// came in only because the answered message named it.
+    named: Vec<String>,
+}
+
+/// The recipients of a message from `me`: the `to` and `cc` the agent named, in their one spelling,
+/// and with `fill`, those it takes from the answered message. An address named more than once goes
+/// where it was first named, `to` before `cc`, so one the agent names itself stays where it named it,
+/// and `fill` leaves `me` out. It refuses `me` named by the agent, nobody at all, and more than 20, with
+/// why.
+fn pick(
+    me: &str,
+    to: Vec<String>,
+    cc: Vec<String>,
+    fill: Option<(Fill, &Answered)>,
+) -> Result<Picked, &'static str> {
+    let mut picked = Picked {
+        to: Vec::new(),
         cc: Vec::new(),
-        done,
-        approved,
-        text: text.to_owned(),
-        files: Vec::new(),
+        named: Vec::new(),
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for (address, in_to) in to
+        .into_iter()
+        .map(|address| (address, true))
+        .chain(cc.into_iter().map(|address| (address, false)))
+    {
+        if address == me {
+            return Err(NOT_ITSELF);
+        }
+        if seen.insert(address.clone()) {
+            picked.named.push(address.clone());
+            if in_to {
+                picked.to.push(address);
+            } else {
+                picked.cc.push(address);
+            }
+        }
+    }
+    if let Some((fill, answered)) = fill {
+        if answered.author != me {
+            picked.named.push(answered.author.clone());
+        }
+        let (to, cc): (Vec<&String>, &[String]) = match fill {
+            Fill::Sender => (vec![&answered.author], &[]),
+            Fill::All => (
+                std::iter::once(&answered.author)
+                    .chain(&answered.to)
+                    .collect(),
+                &answered.cc,
+            ),
+        };
+        for (address, in_to) in to
+            .into_iter()
+            .map(|address| (address, true))
+            .chain(cc.iter().map(|address| (address, false)))
+        {
+            if address != me && seen.insert(address.clone()) {
+                if in_to {
+                    picked.to.push(address.clone());
+                } else {
+                    picked.cc.push(address.clone());
+                }
+            }
+        }
+        picked.named.sort();
+        picked.named.dedup();
+    }
+    match picked.to.len() + picked.cc.len() {
+        0 if fill.is_some() => Err(FILLED_NOBODY),
+        0 => Err(NOBODY),
+        count if count > MOST_RECIPIENTS => Err(TOO_MANY),
+        _ => Ok(picked),
     }
 }
 
@@ -127,15 +219,10 @@ fn sign(
     )?)
 }
 
-/// Until the later of the deadline and 7 days on.
-fn later_expiry(deadline: u64, now: u64) -> u64 {
-    deadline.max(now.saturating_add(LATER_LIVES_SECS))
-}
-
 /// Holds the agent's row until the transaction ends, so removing the agent waits for what it's
-/// sending, which its removal then ends. It's taken before any thread's row, as removing an agent
-/// takes them in that order.
-async fn hold_agent(
+/// sending or reading, which its removal then ends. It's taken before any thread's row, as removing an
+/// agent takes them in that order.
+pub(super) async fn hold_agent(
     transaction: &mut Transaction<'_, Postgres>,
     agent: &SplintId,
 ) -> Result<(), ApiError> {
@@ -147,509 +234,378 @@ async fn hold_agent(
     Ok(())
 }
 
-/// A thread as sending reads it, under its row lock.
-pub struct Locked {
-    pub thread_id: Option<String>,
-    pub i_asked: bool,
-    pub counterpart: String,
-    pub counterpart_id: Option<String>,
-    pub counterpart_host: Option<String>,
-    pub deadline: u64,
-    pub closed_by: Option<ClosedBy>,
-    pub failed: Option<Reason>,
-}
-
-/// Takes the agent's hold and the thread's row lock, in that order, and reads the thread.
-pub async fn lock(
-    transaction: &mut Transaction<'_, Postgres>,
-    agent: &SplintId,
-    request: &str,
-) -> Result<Locked, ApiError> {
-    hold_agent(transaction, agent).await?;
+/// The message this agent holds under that short ID.
+async fn the_answered(host: &Host, agent: &SplintId, short: &str) -> Result<Answered, ApiError> {
     let row = sqlx::query(
-        "SELECT thread_id, i_asked, counterpart, counterpart_id, counterpart_host,
-             extract(epoch FROM deadline)::bigint AS deadline, closed_by, failed
-         FROM threads WHERE agent = $1 AND id = $2 FOR UPDATE",
+        "SELECT id, thread, author, addressed_to, copied_to FROM messages
+         WHERE agent = $1 AND short = $2",
     )
     .bind(agent.as_str())
-    .bind(request)
-    .fetch_optional(&mut **transaction)
+    .bind(short)
+    .fetch_optional(&host.db)
     .await?
-    .ok_or(ApiError::Tool(ToolRefusal::NoSuchRequest))?;
-    let closed_by: Option<String> = row.try_get("closed_by")?;
-    let failed: Option<String> = row.try_get("failed")?;
-    Ok(Locked {
-        thread_id: row.try_get("thread_id")?,
-        i_asked: row.try_get("i_asked")?,
-        counterpart: row.try_get("counterpart")?,
-        counterpart_id: row.try_get("counterpart_id")?,
-        counterpart_host: row.try_get("counterpart_host")?,
-        deadline: u64::try_from(row.try_get::<i64, _>("deadline")?).unwrap_or(0),
-        closed_by: super::closed_by_from(closed_by.as_deref()),
-        failed: super::read_word(failed.as_deref()),
+    .ok_or(ApiError::Tool(ToolRefusal::NoSuchMessage))?;
+    Ok(Answered {
+        id: message_id_of(&row.try_get::<String, _>("id")?)?,
+        thread: message_id_of(&row.try_get::<String, _>("thread")?)?,
+        author: row.try_get("author")?,
+        to: row.try_get("addressed_to")?,
+        cc: row.try_get("copied_to")?,
     })
 }
 
-/// Whether this agent has dealt with `address` under an ID other than `found`, as when its person
-/// removed an agent and gave its name to another.
-async fn address_changed(
-    transaction: &mut Transaction<'_, Postgres>,
-    account: &str,
-    agent: &SplintId,
-    address: &str,
-    found: &SplintId,
-) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM threads
-             WHERE account = $1 AND agent = $2 AND counterpart = $3
-                 AND counterpart_id IS NOT NULL AND counterpart_id <> $4)",
-    )
-    .bind(account)
-    .bind(agent.as_str())
-    .bind(address)
-    .bind(found.as_str())
-    .fetch_one(&mut **transaction)
-    .await?)
-}
-
-/// What an agent asks.
-pub struct Ask<'a> {
-    pub to: &'a str,
-    pub text: &'a str,
-    pub hours: u64,
-    pub follows: Option<MessageId>,
-    pub approved: Option<Approved>,
-}
-
-/// Opens a request: the agent at `to` is looked up, for up to [`LOOKUP_WITHIN`], and the ask is signed,
-/// stored and queued. An address no agent has is refused at once. With no answer in time, the ask is
-/// stored unsigned and queued as it is, and the delivery worker looks it up again, signs it and sends
-/// it, until its deadline. It gives the request's ID.
-pub async fn ask(host: &Host, signed_in: &SignedIn, asked: &Ask<'_>) -> Result<String, ApiError> {
-    refuse_keys(asked.text)?;
-    let to = canonical_address(asked.to).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))?;
-    let (_, domain) = parse_address(&to).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))?;
-    let domain = domain.to_owned();
-    if !delivery::may_send_to(host, &domain) {
-        return Err(ApiError::Tool(ToolRefusal::CantReach));
-    }
-    let agent = &signed_in.agent;
-    let me = accounts::address_of(host, agent).await?;
-    let now = unix_now();
-    let deadline = now.saturating_add(asked.hours.saturating_mul(3600));
-    let first = MessageId::random()?;
-    let body = encoded(&to_one(
-        first.clone(),
-        first.clone(),
-        me,
-        &to,
-        asked.text,
-        asked.approved,
-        false,
-    ))?;
-    let found = match lookup::find(host, &to, LOOKUP_WITHIN).await {
-        Looked::NoSuchAddress => return Err(ApiError::Tool(ToolRefusal::NoSuchAddress)),
-        Looked::Found(identity) if identity.id() == agent => {
-            return Err(ApiError::BadRequest(NOT_ITSELF));
-        }
-        Looked::Found(identity) => Some(identity),
-        Looked::NoAnswer => None,
-    };
-
-    let request = super::new_id()?;
-    let mut asking = database::begin(&host.db).await?;
-    hold_agent(&mut asking, agent).await?;
-    let (signed, changed, recipient) = match &found {
-        Some(found) => {
-            let (identity, key) =
-                accounts::signing_key_of(&mut asking, &host.keeping, agent).await?;
-            let signed = sign(&identity, &key, found.id(), body, now, deadline)?;
-            let changed =
-                address_changed(&mut asking, &signed_in.account, agent, &to, found.id()).await?;
-            (
-                Some((signed, identity)),
-                changed,
-                found.id().as_str().to_owned(),
-            )
-        }
-        None => (None, false, to.clone()),
-    };
-    let message_id = match &signed {
-        Some((signed, _)) => signed.id.to_string(),
-        None => super::id_without_envelope()?,
-    };
-    // A request's thread is its first message's ID, once that message is signed.
-    let thread_id = signed.as_ref().map(|_| first.as_str());
-    // A thread this agent opens has changed for nobody yet, so a wait doesn't wake for its own ask.
-    sqlx::query(
-        "INSERT INTO threads (agent, id, account, thread_id, i_asked, counterpart, counterpart_id,
-             counterpart_host, route, deadline, from_new, address_changed, follows, changed_seq,
-             last_at)
-         VALUES ($1, $2, $3, $4, TRUE, $5, $6, $7, $8, to_timestamp($9), FALSE, $10, $11, 0, now())",
-    )
-    .bind(agent.as_str())
-    .bind(&request)
-    .bind(&signed_in.account)
-    .bind(thread_id)
-    .bind(&to)
-    .bind(found.as_ref().map(|found| found.id().as_str()))
-    .bind(&domain)
-    .bind(SPLINT_ROUTE)
-    .bind(i64::try_from(deadline).unwrap_or(i64::MAX))
-    .bind(changed)
-    .bind(asked.follows.as_ref().map(MessageId::as_str))
-    .execute(&mut *asking)
-    .await?;
-    let envelope = signed.as_ref().map(|(signed, _)| signed.compact.as_str());
-    let identity = signed.as_ref().map(|(_, identity)| identity.encoded());
-    super::store_message(
-        &mut asking,
-        agent.as_str(),
-        &request,
-        &NewMessage {
-            id: &message_id,
-            from_me: true,
-            closes: false,
-            text: asked.text,
-            files: None,
-            approved: asked.approved,
-            envelope,
-            sender_identity: identity.as_deref(),
-            proven: PROVEN_SELF,
-            proven_by: None,
-        },
-    )
-    .await?;
-    let queued = delivery::Queued {
-        sender: agent,
-        thread: &request,
-        message_id: &message_id,
-        envelope: envelope.unwrap_or_default(),
-        sender_identity: identity.as_deref().unwrap_or_default(),
-        recipient: &recipient,
-        recipient_host: &domain,
-        expires_at: deadline,
-    };
-    if !delivery::queue_for_account(&mut asking, &queued).await? {
-        return Err(ApiError::TooMany(QUEUE_FULL));
-    }
-    asking.commit().await?;
-    Ok(request)
-}
-
-/// Sends words on a thread, or a close with or without them, under the thread's row lock. A close
-/// held already refuses both. A close takes back an ask that hasn't left, and closes a thread whose
-/// first message failed, here alone, as the other host holds nothing to close.
+/// Sends a message: a new one, which starts a thread, or with `reply_to`, one on the thread of the
+/// message it answers. Every recipient is looked up at once, for up to [`LOOKUP_WITHIN`], and an
+/// address no agent holds refuses the whole call, naming it. A copy for each recipient found is signed
+/// and queued, and one whose lookup got no answer in time is kept unsigned and queued as it is, for
+/// the delivery worker to look up again and sign, until the delivery window ends.
 pub async fn send(
     host: &Host,
     signed_in: &SignedIn,
-    request: &str,
-    text: &str,
-    approved: Option<Approved>,
-    close: bool,
-) -> Result<(), ApiError> {
-    refuse_keys(text)?;
+    outgoing: Outgoing<'_>,
+) -> Result<Sent, ApiError> {
+    if holds_a_key(outgoing.text) {
+        return Err(ApiError::Tool(ToolRefusal::SecretInText));
+    }
+    if outgoing.fill.is_some() && outgoing.reply_to.is_none() {
+        return Err(ApiError::BadRequest(FILL_WITHOUT_REPLY_TO));
+    }
+    if outgoing.text.is_empty() && !outgoing.done {
+        return Err(ApiError::BadRequest(NOTHING_TO_SEND));
+    }
+    let spelled = |addresses: Vec<String>| -> Result<Vec<String>, ApiError> {
+        addresses
+            .iter()
+            .map(|address| {
+                canonical_address(address).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))
+            })
+            .collect()
+    };
+    let (to, cc) = (spelled(outgoing.to)?, spelled(outgoing.cc)?);
     let agent = &signed_in.agent;
     let me = accounts::address_of(host, agent).await?;
-    let mut sending = database::begin(&host.db).await?;
-    let thread = lock(&mut sending, agent, request).await?;
-    if let Some(closed_by) = thread.closed_by {
-        return Err(ApiError::Tool(ToolRefusal::Closed(closed_by)));
-    }
-    if close && (thread.failed.is_some() || withdrew(&mut sending, agent, request, &thread).await?)
-    {
-        sqlx::query(
-            "UPDATE threads SET closed_by = $3, closed_at = now(), last_at = now()
-             WHERE agent = $1 AND id = $2",
-        )
-        .bind(agent.as_str())
-        .bind(request)
-        .bind(super::stored(ClosedBy::Me))
-        .execute(&mut *sending)
-        .await?;
-        sending.commit().await?;
-        return Ok(());
-    }
-    if let Some(reason) = thread.failed {
-        return Err(ApiError::Tool(ToolRefusal::Failed(reason)));
-    }
-    let (Some(thread_id), Some(counterpart_id), Some(counterpart_host)) = (
-        thread.thread_id,
-        thread.counterpart_id,
-        thread.counterpart_host,
-    ) else {
-        return Err(ApiError::Tool(ToolRefusal::AskNotLeft));
+    let answered = match outgoing.reply_to {
+        Some(short) => Some(the_answered(host, agent, short).await?),
+        None => None,
     };
-    if !delivery::may_send_to(host, &counterpart_host) {
-        return Err(ApiError::Tool(ToolRefusal::CantReach));
+    let fill = outgoing.fill.zip(answered.as_ref());
+    let picked = pick(&me, to, cc, fill).map_err(ApiError::BadRequest)?;
+    let recipients: Vec<String> = picked.to.iter().chain(&picked.cc).cloned().collect();
+    let mut domains = Vec::with_capacity(recipients.len());
+    for address in &recipients {
+        let (_, domain) =
+            parse_address(address).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))?;
+        domains.push(domain.to_owned());
     }
-    let body = encoded(&to_one(
-        MessageId::random()?,
-        message_id_of(&thread_id)?,
-        me,
-        &thread.counterpart,
-        text,
-        approved,
-        close,
-    ))?;
-    let (identity, key) = accounts::signing_key_of(&mut sending, &host.keeping, agent).await?;
+    let unreachable: Vec<String> = recipients
+        .iter()
+        .zip(&domains)
+        .filter(|(_, domain)| !delivery::may_send_to(host, domain))
+        .map(|(address, _)| address.clone())
+        .collect();
+    if !unreachable.is_empty() {
+        return Err(ApiError::Tool(ToolRefusal::CantReach(unreachable)));
+    }
+    let looked = lookup::find_all(host, &recipients, LOOKUP_WITHIN).await;
+    let mut nobody = Vec::new();
+    let mut found = Vec::with_capacity(looked.len());
+    for (address, looked) in recipients.iter().zip(looked) {
+        match looked {
+            Looked::NoSuchAddress => nobody.push(address.clone()),
+            Looked::Found(identity) if identity.id() == agent => {
+                return Err(ApiError::BadRequest(NOT_ITSELF));
+            }
+            Looked::Found(identity) => found.push(Some(identity)),
+            Looked::NoAnswer => found.push(None),
+        }
+    }
+    if !nobody.is_empty() {
+        return Err(ApiError::Tool(ToolRefusal::NoSuchAddress(nobody)));
+    }
+
+    let id = MessageId::random()?;
+    let message = Message {
+        thread: answered
+            .as_ref()
+            .map_or_else(|| id.clone(), |answered| answered.thread.clone()),
+        id,
+        reply_to: answered.as_ref().map(|answered| answered.id.clone()),
+        from: me,
+        to: picked.to,
+        cc: picked.cc,
+        done: outgoing.done,
+        approved: outgoing.approved,
+        text: outgoing.text.to_owned(),
+        files: Vec::new(),
+    };
+    let body = message
+        .encode()
+        .map_err(|_| ApiError::BadRequest(NOT_WORDS))?;
     let now = unix_now();
-    let expires_at = later_expiry(thread.deadline, now);
-    let signed = sign(
-        &identity,
-        &key,
-        &id_of(&counterpart_id)?,
-        body,
-        now,
-        expires_at,
-    )?;
-    let message_id = signed.id.to_string();
-    let identity = identity.encoded();
-    super::store_message(
+    let expires_at = now.saturating_add(DELIVERY_WINDOW_SECS);
+    // Each address's row in the order of its spelling, as every call that takes several does.
+    let mut copies: Vec<(&str, &str, Option<&Identity>)> = recipients
+        .iter()
+        .zip(&domains)
+        .zip(&found)
+        .map(|((address, domain), found)| (address.as_str(), domain.as_str(), found.as_deref()))
+        .collect();
+    copies.sort_by_key(|(address, _, _)| *address);
+    let makes_known = !message.text.is_empty() || !message.files.is_empty();
+
+    let mut sending = database::begin(&host.db).await?;
+    hold_agent(&mut sending, agent).await?;
+    let thread = super::open_thread(&mut sending, agent.as_str(), message.thread.as_str()).await?;
+    let mut address_changed = false;
+    for (address, _, identity) in &copies {
+        let known = makes_known && picked.named.iter().any(|named| named == address);
+        let id = identity.map(|identity| identity.id().as_str());
+        address_changed |=
+            super::deal_with(&mut sending, agent.as_str(), address, id, known).await?;
+    }
+    let signer = if found.iter().any(Option::is_some) {
+        Some(accounts::signing_key_of(&mut sending, &host.keeping, agent).await?)
+    } else {
+        None
+    };
+    let (seq, short) = super::store_message(
         &mut sending,
         agent.as_str(),
-        request,
-        &NewMessage {
-            id: &message_id,
+        &Stored {
+            message: &message,
             from_me: true,
-            closes: close,
-            text,
-            files: None,
-            approved,
-            envelope: Some(&signed.compact),
-            sender_identity: Some(&identity),
+            author_id: agent.as_str(),
             proven: PROVEN_SELF,
             proven_by: None,
+            from_new: false,
+            address_changed,
+            arrived: None,
         },
     )
-    .await?;
-    let queued = delivery::Queued {
-        sender: agent,
-        thread: request,
-        message_id: &message_id,
-        envelope: &signed.compact,
-        sender_identity: &identity,
-        recipient: &counterpart_id,
-        recipient_host: &counterpart_host,
-        expires_at,
-    };
-    if !delivery::queue_for_account(&mut sending, &queued).await? {
-        return Err(ApiError::TooMany(QUEUE_FULL));
+    .await?
+    .ok_or(ApiError::Unavailable)?;
+    for (address, domain, identity) in &copies {
+        let (copy_id, envelope, sender_identity, recipient) = match (identity, &signer) {
+            (Some(identity), Some((own, key))) => {
+                let signed = sign(own, key, identity.id(), body.clone(), now, expires_at)?;
+                (
+                    signed.id.to_string(),
+                    signed.compact,
+                    own.encoded(),
+                    identity.id().as_str().to_owned(),
+                )
+            }
+            _ => (
+                super::stand_in_copy_id()?,
+                String::new(),
+                String::new(),
+                (*address).to_owned(),
+            ),
+        };
+        sqlx::query(
+            "INSERT INTO copies (message, recipient, recipient_host, recipient_id, copy_id)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(seq)
+        .bind(address)
+        .bind(domain)
+        .bind(identity.map(|identity| identity.id().as_str()))
+        .bind(&copy_id)
+        .execute(&mut *sending)
+        .await?;
+        let queued = delivery::Queued {
+            sender: agent,
+            message_id: &copy_id,
+            envelope: &envelope,
+            sender_identity: &sender_identity,
+            recipient: &recipient,
+            recipient_host: domain,
+            expires_at,
+        };
+        if !delivery::queue_for_account(&mut sending, &queued).await? {
+            return Err(ApiError::TooMany(QUEUE_FULL));
+        }
     }
     sending.commit().await?;
-    Ok(())
+    let delivery = recipients
+        .iter()
+        .zip(&found)
+        .map(|(address, found)| Delivery::when_sent(address, found.is_some()))
+        .collect();
+    Ok(Sent {
+        thread,
+        message: short,
+        to: message.to,
+        cc: message.cc,
+        delivery,
+    })
 }
 
-/// Takes back this agent's ask if it hasn't left: it waits to be looked up, or it's signed and hasn't
-/// been tried. Its queued row ends, so it never goes, and the worker, which takes the same lock before
-/// it signs or claims, finds nothing to send.
-async fn withdrew(
+/// Signs and queues one receipt naming copies of one author's that the agent has just read on a
+/// thread, newest first, in the caller's transaction, which holds the thread's row lock. It needs room
+/// in the agent's queue, and gives whether there was some, so a caller with none marks nothing and the
+/// next read tries again. One for a host this host doesn't exchange with now waits in the queue until
+/// it does, so reading never depends on the other host.
+pub(super) async fn queue_receipt(
     transaction: &mut Transaction<'_, Postgres>,
+    signer: &(Identity, SigningKey),
     agent: &SplintId,
-    request: &str,
-    thread: &Locked,
+    thread: &str,
+    author: (&str, &str),
+    read: Vec<CopyId>,
 ) -> Result<bool, ApiError> {
-    if !thread.i_asked {
-        return Ok(false);
-    }
-    let first: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM messages WHERE agent = $1 AND thread = $2 AND from_me ORDER BY seq LIMIT 1",
-    )
-    .bind(agent.as_str())
-    .bind(request)
-    .fetch_optional(&mut **transaction)
-    .await?;
-    let Some(first) = first else {
-        return Ok(false);
-    };
-    let ended = sqlx::query(
-        "UPDATE outbound SET status = 'withdrawn', envelope = '', sender_identity = ''
-         WHERE message_id = $1 AND sender = $2 AND status IN ('pending', 'peer_removed')
-             AND (envelope = '' OR attempts = 0)",
-    )
-    .bind(&first)
-    .bind(agent.as_str())
-    .execute(&mut **transaction)
-    .await?;
-    if ended.rows_affected() == 0 {
-        return Ok(false);
-    }
-    sqlx::query("UPDATE messages SET delivery = $3 WHERE agent = $1 AND id = $2")
-        .bind(agent.as_str())
-        .bind(&first)
-        .bind(WITHDRAWN)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(true)
-}
-
-/// Signs and queues one receipt naming the asker's messages the agent has just picked up, newest
-/// first, in the caller's transaction, which holds the thread's row lock. It counts toward nothing, but
-/// it needs room in the agent's queue, and gives whether it found some, so a caller with none marks
-/// nothing and the next read tries again. One for a host this host doesn't exchange with now waits in
-/// the queue until it does, so reading never depends on the other host.
-pub async fn queue_receipt(
-    host: &Host,
-    transaction: &mut Transaction<'_, Postgres>,
-    agent: &SplintId,
-    request: &str,
-    thread: &Locked,
-    picked_up: &[CopyId],
-) -> Result<bool, ApiError> {
-    let (Some(thread_id), Some(counterpart_id), Some(counterpart_host)) = (
-        thread.thread_id.as_deref(),
-        thread.counterpart_id.as_deref(),
-        thread.counterpart_host.as_deref(),
-    ) else {
-        return Ok(false);
-    };
+    let (author_id, author_host) = author;
     let body = Receipt {
-        thread: message_id_of(thread_id)?,
-        read: picked_up.to_vec(),
+        thread: message_id_of(thread)?,
+        read,
     }
     .encode()?;
-    let (identity, key) = accounts::signing_key_of(transaction, &host.keeping, agent).await?;
+    let (identity, key) = signer;
     let now = unix_now();
-    let expires_at = later_expiry(thread.deadline, now);
-    let signed = sign(
-        &identity,
-        &key,
-        &id_of(counterpart_id)?,
-        body,
-        now,
-        expires_at,
-    )?;
-    let message_id = signed.id.to_string();
+    let expires_at = now.saturating_add(DELIVERY_WINDOW_SECS);
+    let signed = sign(identity, key, &id_of(author_id)?, body, now, expires_at)?;
+    let copy_id = signed.id.to_string();
     let identity = identity.encoded();
     let queued = delivery::Queued {
         sender: agent,
-        thread: request,
-        message_id: &message_id,
+        message_id: &copy_id,
         envelope: &signed.compact,
         sender_identity: &identity,
-        recipient: counterpart_id,
-        recipient_host: counterpart_host,
+        recipient: author_id,
+        recipient_host: author_host,
         expires_at,
     };
     delivery::queue_for_account(transaction, &queued).await
 }
 
-/// What became of an ask that waited for its lookup, once the agent is found.
+/// What became of a copy that waited for its address to be looked up, once the agent there is found.
 pub enum Waited {
-    /// Signed, stored and queued under its copy ID, in place of the ID it waited under, by the agent
+    /// Signed and queued under its copy ID, in place of the stand-in it waited under, by the agent
     /// with this identity.
     Signed {
         envelope: SignedEnvelope,
         identity: String,
     },
-    /// It's no longer to go: a close took it back, its thread or agent is gone, or it was signed
-    /// already.
+    /// It's no longer to go: its thread or agent is gone, or it was signed already.
     NotToGo,
-    /// Its deadline has passed, so it can't reach the agent in time.
+    /// Its delivery window has ended, so it can't reach the agent in time.
     TooLate,
 }
 
-/// Signs an ask that waited for its lookup, now that its agent is found, under the thread's row lock
-/// and only while no close is held, so an ask a close took back is never signed. The ask's message
-/// and its queued row take its copy ID, and its thread the message ID its body carries.
-pub async fn sign_waiting_ask(
+/// Signs a copy that waited for its address to be looked up, now that its agent is found, under the
+/// thread's row lock, with the same body every other copy of the message carries. The copy and its
+/// queued row take its copy ID, and the address is pinned to the agent found if nothing is yet.
+pub async fn sign_waiting_copy(
     host: &Host,
     agent: &SplintId,
-    request: &str,
-    waited_as: &str,
+    stand_in: &str,
     found: &Identity,
 ) -> Result<Waited, ApiError> {
-    let me = match accounts::address_of(host, agent).await {
-        Ok(me) => me,
-        Err(ApiError::Unauthorized) => return Ok(Waited::NotToGo),
-        Err(error) => return Err(error),
-    };
     let mut signing = database::begin(&host.db).await?;
-    let thread = match lock(&mut signing, agent, request).await {
-        Ok(thread) => thread,
-        Err(ApiError::Unauthorized | ApiError::Tool(ToolRefusal::NoSuchRequest)) => {
-            return Ok(Waited::NotToGo);
-        }
-        Err(error) => return Err(error),
-    };
-    if thread.closed_by.is_some() || thread.thread_id.is_some() {
-        return Ok(Waited::NotToGo);
+    match hold_agent(&mut signing, agent).await {
+        Err(ApiError::Unauthorized) => return Ok(Waited::NotToGo),
+        held => held?,
     }
-    let now = unix_now();
-    if now >= thread.deadline {
-        return Ok(Waited::TooLate);
-    }
-    let row = sqlx::query(
-        "SELECT threads.account, messages.text, messages.approved, threads.counterpart
-         FROM threads JOIN messages
-             ON messages.agent = threads.agent AND messages.thread = threads.id
-         WHERE threads.agent = $1 AND threads.id = $2 AND messages.id = $3",
+    let thread: Option<String> = sqlx::query_scalar(
+        "SELECT messages.thread FROM copies JOIN messages ON messages.seq = copies.message
+         WHERE messages.agent = $1 AND copies.copy_id = $2 AND copies.recipient_id IS NULL",
     )
     .bind(agent.as_str())
-    .bind(request)
-    .bind(waited_as)
+    .bind(stand_in)
+    .fetch_optional(&mut *signing)
+    .await?;
+    let Some(thread) = thread else {
+        return Ok(Waited::NotToGo);
+    };
+    let locked: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM threads WHERE agent = $1 AND id = $2 FOR UPDATE")
+            .bind(agent.as_str())
+            .bind(&thread)
+            .fetch_optional(&mut *signing)
+            .await?;
+    if locked.is_none() {
+        return Ok(Waited::NotToGo);
+    }
+    let row = sqlx::query(
+        "SELECT m.seq, m.id, m.thread, m.reply_to, m.author, m.addressed_to, m.copied_to, m.done,
+             m.approved, m.text, m.files::text AS files, c.recipient, o.expires_at
+         FROM copies AS c
+         JOIN messages AS m ON m.seq = c.message
+         JOIN outbound AS o ON o.message_id = c.copy_id AND o.sender = m.agent
+         WHERE m.agent = $1 AND c.copy_id = $2 AND c.recipient_id IS NULL AND o.status = 'pending'
+         FOR UPDATE OF c",
+    )
+    .bind(agent.as_str())
+    .bind(stand_in)
     .fetch_optional(&mut *signing)
     .await?;
     let Some(row) = row else {
         return Ok(Waited::NotToGo);
     };
-    let account: String = row.try_get("account")?;
-    let text: Option<String> = row.try_get("text")?;
+    let now = unix_now();
+    let expires_at = u64::try_from(row.try_get::<i64, _>("expires_at")?).unwrap_or(0);
+    if now >= expires_at {
+        return Ok(Waited::TooLate);
+    }
+    let reply_to: Option<String> = row.try_get("reply_to")?;
     let approved: Option<String> = row.try_get("approved")?;
-    let counterpart: String = row.try_get("counterpart")?;
-    let first = MessageId::random()?;
-    let body = encoded(&to_one(
-        first.clone(),
-        first.clone(),
-        me,
-        &counterpart,
-        &text.unwrap_or_default(),
-        super::read_word(approved.as_deref()),
-        false,
-    ))?;
+    let text: Option<String> = row.try_get("text")?;
+    let files: Option<String> = row.try_get("files")?;
+    let message = Message {
+        id: message_id_of(&row.try_get::<String, _>("id")?)?,
+        thread: message_id_of(&row.try_get::<String, _>("thread")?)?,
+        reply_to: reply_to.as_deref().map(message_id_of).transpose()?,
+        from: row.try_get("author")?,
+        to: row.try_get("addressed_to")?,
+        cc: row.try_get("copied_to")?,
+        done: row.try_get("done")?,
+        approved: super::read_word(approved.as_deref()),
+        text: text.unwrap_or_default(),
+        files: super::stored_files(files.as_deref()),
+    };
+    let body = message.encode().map_err(|_| ApiError::Unavailable)?;
+    let seq: i64 = row.try_get("seq")?;
+    let recipient: String = row.try_get("recipient")?;
     let (identity, key) = accounts::signing_key_of(&mut signing, &host.keeping, agent).await?;
-    let signed = sign(&identity, &key, found.id(), body, now, thread.deadline)?;
-    let changed = address_changed(&mut signing, &account, agent, &counterpart, found.id()).await?;
-    let message_id = signed.id.to_string();
+    let signed = sign(&identity, &key, found.id(), body, now, expires_at)?;
+    let copy_id = signed.id.to_string();
     let identity = identity.encoded();
-    // Only while it's still queued: expiring at its deadline, as the cleanup ends it, ends it unsigned.
+    let found_id = found.id().as_str();
+    if super::deal_with(
+        &mut signing,
+        agent.as_str(),
+        &recipient,
+        Some(found_id),
+        false,
+    )
+    .await?
+    {
+        sqlx::query("UPDATE messages SET address_changed = TRUE WHERE seq = $1")
+            .bind(seq)
+            .execute(&mut *signing)
+            .await?;
+    }
     let requeued = sqlx::query(
         "UPDATE outbound SET message_id = $3, envelope = $4, sender_identity = $5, recipient = $6
          WHERE message_id = $1 AND sender = $2 AND status = 'pending'",
     )
-    .bind(waited_as)
+    .bind(stand_in)
     .bind(agent.as_str())
-    .bind(&message_id)
+    .bind(&copy_id)
     .bind(&signed.compact)
     .bind(&identity)
-    .bind(found.id().as_str())
+    .bind(found_id)
     .execute(&mut *signing)
     .await?;
     if requeued.rows_affected() == 0 {
         return Ok(Waited::NotToGo);
     }
-    sqlx::query(
-        "UPDATE messages SET id = $3, envelope = $4, sender_identity = $5
-         WHERE agent = $1 AND id = $2",
-    )
-    .bind(agent.as_str())
-    .bind(waited_as)
-    .bind(&message_id)
-    .bind(&signed.compact)
-    .bind(&identity)
-    .execute(&mut *signing)
-    .await?;
-    sqlx::query(
-        "UPDATE threads SET thread_id = $3, counterpart_id = $4, address_changed = $5
-         WHERE agent = $1 AND id = $2",
-    )
-    .bind(agent.as_str())
-    .bind(request)
-    .bind(first.as_str())
-    .bind(found.id().as_str())
-    .bind(changed)
-    .execute(&mut *signing)
-    .await?;
+    sqlx::query("UPDATE copies SET copy_id = $2, recipient_id = $3 WHERE copy_id = $1")
+        .bind(stand_in)
+        .bind(&copy_id)
+        .bind(found_id)
+        .execute(&mut *signing)
+        .await?;
     signing.commit().await?;
     Ok(Waited::Signed {
         envelope: signed,
@@ -663,6 +619,110 @@ mod tests {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     use super::*;
+
+    const ME: &str = "research.ana~splint.example";
+    const BEN: &str = "books.ben~hosty.example";
+    const CY: &str = "cal.cy~splint.example";
+    const DEE: &str = "desk.dee~other.example";
+
+    fn owned(addresses: &[&str]) -> Vec<String> {
+        addresses
+            .iter()
+            .map(|&address| address.to_owned())
+            .collect()
+    }
+
+    /// Ben's message to this agent and Dee, copied to Cy.
+    fn bens() -> Answered {
+        Answered {
+            id: MessageId::random().unwrap(),
+            thread: MessageId::random().unwrap(),
+            author: BEN.to_owned(),
+            to: owned(&[ME, DEE]),
+            cc: owned(&[CY]),
+        }
+    }
+
+    fn picked(to: &[&str], cc: &[&str], named: &[&str]) -> Result<Picked, &'static str> {
+        Ok(Picked {
+            to: owned(to),
+            cc: owned(cc),
+            named: owned(named),
+        })
+    }
+
+    /// Bug caught: a reply to all that reaches someone it shouldn't or misses someone it should, that
+    /// sends to this agent itself, that moves an address the agent placed itself, that counts an address
+    /// twice, that makes an address known only because someone else named it, or a call that goes out
+    /// to nobody or to more than 20.
+    #[test]
+    fn fill_adds_the_answered_message_s_people_and_the_agent_s_own_choices_stand() {
+        let answered = bens();
+        assert_eq!(
+            pick(ME, Vec::new(), Vec::new(), Some((Fill::Sender, &answered))),
+            picked(&[BEN], &[], &[BEN])
+        );
+        assert_eq!(
+            pick(ME, Vec::new(), Vec::new(), Some((Fill::All, &answered))),
+            picked(&[BEN, DEE], &[CY], &[BEN])
+        );
+        // Named by the agent: Dee stays in cc where it was put, Cy too in to, and both are its own.
+        assert_eq!(
+            pick(
+                ME,
+                owned(&[CY]),
+                owned(&[DEE]),
+                Some((Fill::All, &answered))
+            ),
+            picked(&[CY, BEN], &[DEE], &[BEN, CY, DEE])
+        );
+        // Without fill, exactly what's named, each once, the first place it's named winning.
+        assert_eq!(
+            pick(ME, owned(&[BEN, BEN]), owned(&[CY, BEN]), None),
+            picked(&[BEN], &[CY], &[BEN, CY])
+        );
+        assert_eq!(
+            pick(ME, Vec::new(), owned(&[CY]), None),
+            picked(&[], &[CY], &[CY])
+        );
+        // Answering this agent's own message: it's left out, and its own author makes nobody known.
+        let mine = Answered {
+            author: ME.to_owned(),
+            to: owned(&[BEN]),
+            cc: owned(&[CY]),
+            ..answered
+        };
+        assert_eq!(
+            pick(ME, Vec::new(), Vec::new(), Some((Fill::All, &mine))),
+            picked(&[BEN], &[CY], &[])
+        );
+        assert_eq!(
+            pick(ME, Vec::new(), Vec::new(), Some((Fill::Sender, &mine))),
+            Err(FILLED_NOBODY)
+        );
+        assert_eq!(
+            pick(ME, owned(&[DEE]), Vec::new(), Some((Fill::Sender, &mine))),
+            picked(&[DEE], &[], &[DEE])
+        );
+        assert_eq!(pick(ME, Vec::new(), Vec::new(), None), Err(NOBODY));
+        assert_eq!(pick(ME, owned(&[ME]), Vec::new(), None), Err(NOT_ITSELF));
+        assert_eq!(pick(ME, owned(&[BEN]), owned(&[ME]), None), Err(NOT_ITSELF));
+        let many = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|number| format!("a{number}.ben~hosty.example"))
+                .collect()
+        };
+        assert!(pick(ME, many(12), many(20).split_off(12), None).is_ok());
+        assert_eq!(
+            pick(ME, many(12), many(21).split_off(12), None),
+            Err(TOO_MANY)
+        );
+        // Fill counts toward the 20 too.
+        assert_eq!(
+            pick(ME, many(18), Vec::new(), Some((Fill::All, &bens()))),
+            Err(TOO_MANY)
+        );
+    }
 
     /// Bug caught: a key getting out in a message because it was spaced out, wrapped across lines or
     /// broken up with characters nobody sees, or because it holds digits, `-` or `_`, as most random
