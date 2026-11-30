@@ -96,6 +96,62 @@
    }
   },
   {
+   "name": "clock_tolerance_edge",
+   "status": "checked",
+   "case": "valid",
+   "check": "delivery_proof.verify",
+   "why": "A sending host's clock can run 120 seconds ahead.",
+   "input": {
+    "compact": "eyJhbGciOiJFUzI1NiIsInR5cCI6InNwbGludC1kZWxpdmVyeSJ9.eyJtZXNzYWdlIjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsImZyb21faG9zdCI6Imhvc3QuZXhhbXBsZSIsInRvX2hvc3QiOiJvdGhlci5leGFtcGxlIiwiaXNzdWVkX2F0IjoxNzkzNzUwNTIwfQ.PZnSIQOjqssHVATgT-vHp87Gyv3VdazDydmG5gJCwN0DMsFrJjzwo0sEKF3PqGVCtLBTYKIsCa40JoumYOPbCA",
+    "host_key": "BOF_p1TrUgZTuxq-5qWhNCMImKc8reQogTyRyziPOoYRWIz6b_eOo_90AdJYwpINP4bXG5YDJITcopshBwKEL8k",
+    "message": "abababababababababababababababababababababababababababababababab",
+    "from_host": "host.example",
+    "to_host": "other.example",
+    "now": 1793750400
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "from_the_future",
+   "status": "checked",
+   "case": "hostile",
+   "check": "delivery_proof.verify",
+   "why": "But no more.",
+   "input": {
+    "compact": "eyJhbGciOiJFUzI1NiIsInR5cCI6InNwbGludC1kZWxpdmVyeSJ9.eyJtZXNzYWdlIjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsImZyb21faG9zdCI6Imhvc3QuZXhhbXBsZSIsInRvX2hvc3QiOiJvdGhlci5leGFtcGxlIiwiaXNzdWVkX2F0IjoxNzkzNzUwNTIxfQ.Lwh0WtKrve7Pw4LpPqS7lfxCxMbLJVJTHIU_HnmpSRnlq8HgOWJjR79eeCv7NmTJzMCutWiJcsYE9_JkoYH49Q",
+    "host_key": "BOF_p1TrUgZTuxq-5qWhNCMImKc8reQogTyRyziPOoYRWIz6b_eOo_90AdJYwpINP4bXG5YDJITcopshBwKEL8k",
+    "message": "abababababababababababababababababababababababababababababababab",
+    "from_host": "host.example",
+    "to_host": "other.example",
+    "now": 1793750400
+   },
+   "expect": {
+    "ok": false,
+    "reason": "from_the_future"
+   }
+  },
+  {
+   "name": "unknown_field",
+   "status": "checked",
+   "case": "hostile",
+   "check": "delivery_proof.verify",
+   "why": "Unknown fields are refused.",
+   "input": {
+    "compact": "eyJhbGciOiJFUzI1NiIsInR5cCI6InNwbGludC1kZWxpdmVyeSJ9.eyJtZXNzYWdlIjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsImZyb21faG9zdCI6Imhvc3QuZXhhbXBsZSIsInRvX2hvc3QiOiJvdGhlci5leGFtcGxlIiwiaXNzdWVkX2F0IjoxNzkzNzUwNDAwLCJleHRyYSI6MX0.3mn_P99FPhHzXRw1t_ln33Wm91Jjnz9GRdvMaRFEc3bi_NoU2HbTnd9rlXJKYeng9lXiqafLp1KtSKAaLKMf-g",
+    "host_key": "BOF_p1TrUgZTuxq-5qWhNCMImKc8reQogTyRyziPOoYRWIz6b_eOo_90AdJYwpINP4bXG5YDJITcopshBwKEL8k",
+    "message": "abababababababababababababababababababababababababababababababab",
+    "from_host": "host.example",
+    "to_host": "other.example",
+    "now": 1793750400
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  },
+  {
    "name": "another_hosts_key",
    "status": "checked",
    "case": "hostile",

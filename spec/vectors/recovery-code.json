@@ -1,0 +1,158 @@
+{
+ "contract": "protocol.md#ids",
+ "vectors": [
+  {
+   "name": "recovery_code_ana",
+   "status": "checked",
+   "case": "valid",
+   "check": "recovery_code.backup",
+   "why": "128 bits shown once in groups of 4, and the backup key derived from them with HKDF-SHA256 under the salt `splint backup v1`. `scalar` is the private key it comes to, for code that wants to check its working.",
+   "input": {
+    "bytes": "6894a8b14fd7ad3828cef4c3eb9ecce5",
+    "code": "nckk-rmkp-26wt-qkgo-6tb6-xhwm-4u",
+    "scalar": "ecc6a781cc96b5e55ea0c0eff2ca4bb63d3c72ffaacf460dcf55d8327ff085ec"
+   },
+   "expect": {
+    "ok": true,
+    "backup": "BCrKXMTnKIVQDVvnjWpn7mnUvnD7X3b3cfwSDA4UN7OgUKbgrbeA3pIyFItxcYe2GEOf9G0wc98Zia0TXWjy0L0",
+    "commitment": "cbfdc09dd6aab2d133c460ac4cb32ccaa2aee2d670e61d2cdb076fabc60d3c93"
+   }
+  },
+  {
+   "name": "recovery_code_ben",
+   "status": "checked",
+   "case": "valid",
+   "check": "recovery_code.backup",
+   "why": "128 bits shown once in groups of 4, and the backup key derived from them with HKDF-SHA256 under the salt `splint backup v1`. `scalar` is the private key it comes to, for code that wants to check its working.",
+   "input": {
+    "bytes": "8c3c27babdb5dc656cad570478285f88",
+    "code": "rq6c-pov5-wxog-k3fn-k4ch-qkc7-ra",
+    "scalar": "d84eb87ea998fd1f31072b69ab9d441fa31beeda5ea67564c5035fc2b5a7c28b"
+   },
+   "expect": {
+    "ok": true,
+    "backup": "BL25FuyyyUzZk6aNEr6WAfFOqTy2f9LBBz_pUAothccFpKi3UyynL6On90SmNf54HwS5FJ88ma1MWPuqvSkerCY",
+    "commitment": "953ba735940458e3e79591ab5a5cc7f7ee08cc4fde1f1bea0ad4aac5f62dd180"
+   }
+  },
+  {
+   "name": "recovery_code_from_a_to_y",
+   "status": "checked",
+   "case": "valid",
+   "check": "recovery_code.backup",
+   "why": "With the next code, every one of base32's 32 characters in its place, so a reader whose alphabet is out of order makes another backup key.",
+   "input": {
+    "bytes": "00443214c74254b635cf84653a56d7c0",
+    "code": "abcd-efgh-ijkl-mnop-qrst-uvwx-ya",
+    "scalar": "861e2a6ad17317083b8800f544d1cbe79f5119c7d3f73f2e49e556d4a886d1fb"
+   },
+   "expect": {
+    "ok": true,
+    "backup": "BAHpeiUZOPQGdmTokKlCmgehVJ4HLoDcXp_Wn3EMP7N5ygp_2luT0fblsGBCTrVIik2vwvZkxlA1vAchqQuQzCw",
+    "commitment": "58af607304e82d0f8ee4d0195ff6cacda5191ac1888a2a8f09cf997d0ea32e33"
+   }
+  },
+  {
+   "name": "recovery_code_with_z_and_2_to_7",
+   "status": "checked",
+   "case": "valid",
+   "check": "recovery_code.backup",
+   "why": "The rest of them.",
+   "input": {
+    "bytes": "ceb7cefbe00000000000000000000000",
+    "code": "z234-567a-aaaa-aaaa-aaaa-aaaa-aa",
+    "scalar": "cb68dd8269b13d9ea14eb8000183bbc1b772ae99ff4c95458a9e8e3733ff6eb7"
+   },
+   "expect": {
+    "ok": true,
+    "backup": "BMgwQL4cAJ5eHuJWakAUNw-B3X37GiBpLLEnf7KtCBBJo7sSFxOkxIhAh0q2MKYfrGFaY16a7feWDv85FTPMal4",
+    "commitment": "91644f1955828df4e1cb6f42d95445d21f8f5604c919228cbc26132ccd349270"
+   }
+  },
+  {
+   "name": "recovery_code_typed_by_hand",
+   "status": "checked",
+   "case": "valid",
+   "check": "recovery_code.backup",
+   "why": "A person may type it in capitals, with spaces or dashes anywhere, and it's the same code.",
+   "input": {
+    "code": " NCKK RMKP 26WT QKGO 6TB6 XHWM 4U\n"
+   },
+   "expect": {
+    "ok": true,
+    "backup": "BCrKXMTnKIVQDVvnjWpn7mnUvnD7X3b3cfwSDA4UN7OgUKbgrbeA3pIyFItxcYe2GEOf9G0wc98Zia0TXWjy0L0",
+    "commitment": "cbfdc09dd6aab2d133c460ac4cb32ccaa2aee2d670e61d2cdb076fabc60d3c93"
+   }
+  },
+  {
+   "name": "recovery_code_too_short",
+   "status": "checked",
+   "case": "hostile",
+   "check": "recovery_code.backup",
+   "why": "It's 26 characters, no fewer.",
+   "input": {
+    "code": "nckkrmkp26wtqkgo6tb6xhwm4"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  },
+  {
+   "name": "recovery_code_too_long",
+   "status": "checked",
+   "case": "hostile",
+   "check": "recovery_code.backup",
+   "why": "Nor more.",
+   "input": {
+    "code": "nckkrmkp26wtqkgo6tb6xhwm4ua"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  },
+  {
+   "name": "recovery_code_with_a_one",
+   "status": "checked",
+   "case": "hostile",
+   "check": "recovery_code.backup",
+   "why": "Only base32's letters and digits 2 to 7, so a 1 or a 0 is a typo, not an l or an o.",
+   "input": {
+    "code": "1ckkrmkp26wtqkgo6tb6xhwm4u"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  },
+  {
+   "name": "recovery_code_with_an_underscore",
+   "status": "checked",
+   "case": "hostile",
+   "check": "recovery_code.backup",
+   "why": "Spaces, line breaks and dashes are left out, and nothing else is.",
+   "input": {
+    "code": "nckk_rmkp26wtqkgo6tb6xhwm4u"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  },
+  {
+   "name": "recovery_code_with_spare_bits_set",
+   "status": "checked",
+   "case": "hostile",
+   "check": "recovery_code.backup",
+   "why": "The last character's 2 spare bits are zero, so a code has one spelling.",
+   "input": {
+    "code": "nckkrmkp26wtqkgo6tb6xhwm4v"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  }
+ ]
+}

@@ -11,7 +11,12 @@ import (
 	"strings"
 )
 
-const maxCompact = 256 * 1024
+// A signed object is at most 256 KiB, apart from an envelope, which is at most 3 MiB so it can carry a
+// thread body of 1 MiB. The cap is the one for the type the reader expects.
+const (
+	maxCompact  = 256 * 1024
+	maxEnvelope = 3 * 1024 * 1024
+)
 
 // b64 decodes base64url with no padding, in its one spelling.
 func b64(s string) ([]byte, error) {
@@ -54,44 +59,27 @@ func (p Point) verify(input []byte, sig []byte) bool {
 	return ecdsa.Verify(&key, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:]))
 }
 
-// Signer is a key an ID has had, and how it signs: ES256, or, with an RP ID, as a passkey through
-// WebAuthn. Only an owner's key may be a passkey.
-type Signer struct {
-	Point
-	RP string // empty for a key that signs ES256
-}
-
-// ownerTypes are what an owner key signs, the only types a passkey may sign, with WA256.
-var ownerTypes = map[string]bool{
-	"splint-binding": true, "splint-release": true, "splint-change-statement": true,
-	"splint-change-accept": true, "splint-retirement": true, "splint-rules": true,
-	"splint-approval": true, "splint-person-text": true, "splint-grant": true,
-	"splint-grant-revocation": true, "splint-delegation": true,
-	"splint-owner-session": true, "splint-owner-agents": true, "splint-where-paid": true,
-	"splint-key-add": true, "splint-key-remove": true, "splint-recovery-rule": true,
-}
-
-// maxSegment is the longest a WA256 signature segment can be, in characters.
-const maxSegment = 2048
-
 // Signed is a compact JWS whose header and encoding have been checked, not yet its signature.
 type Signed struct {
 	Compact string
 	Input   string // header and payload, as signed
 	Payload []byte
 	Body    Value
-	sig     []byte // an ES256 signature, r then s
-	segment string // a WA256 signature segment, still encoded
+	sig     []byte // r then s
 }
 
 // ID is the hex SHA-256 of the payload bytes as sent.
 func (s Signed) ID() string { return hashHex(s.Payload) }
 
-// InputHash is the hash of the signing input, which histories chain on.
+// InputHash is the hash of the signing input, which an ID's next statement names.
 func (s Signed) InputHash() string { return hashHex([]byte(s.Input)) }
 
 func readSigned(compact, typ string) (Signed, error) {
-	if len(compact) > maxCompact {
+	limit := maxCompact
+	if typ == "splint-envelope" {
+		limit = maxEnvelope
+	}
+	if len(compact) > limit {
 		return Signed{}, Malformed
 	}
 	parts := strings.Split(compact, ".")
@@ -99,53 +87,35 @@ func readSigned(compact, typ string) (Signed, error) {
 		return Signed{}, Malformed
 	}
 	header, err := b64(parts[0])
-	if err != nil {
+	if err != nil || string(header) != `{"alg":"ES256","typ":"`+typ+`"}` {
 		return Signed{}, Malformed
 	}
 	payload, err := b64(parts[1])
 	if err != nil {
 		return Signed{}, Malformed
 	}
-	s := Signed{Compact: compact, Input: parts[0] + "." + parts[1], Payload: payload}
-	switch string(header) {
-	case `{"alg":"ES256","typ":"` + typ + `"}`:
-		sig, err := b64(parts[2])
-		if err != nil || len(sig) != 64 {
-			return Signed{}, Malformed
-		}
-		s.sig = sig
-	case `{"alg":"WA256","typ":"` + typ + `"}`:
-		if !ownerTypes[typ] || len(parts[2]) > maxSegment {
-			return Signed{}, Malformed
-		}
-		s.segment = parts[2]
-	default:
+	sig, err := b64(parts[2])
+	if err != nil || len(sig) != 64 {
 		return Signed{}, Malformed
 	}
-	return s, nil
+	return Signed{Compact: compact, Input: parts[0] + "." + parts[1], Payload: payload, sig: sig}, nil
 }
 
-// check says whether signer made this signature, the way its key signs: ES256 for a file key, a
-// WebAuthn assertion for a passkey. A header saying the other way is a bad signature.
-func (s Signed) check(signer Signer) error {
-	switch {
-	case s.sig != nil && signer.RP == "":
-		if signer.verify([]byte(s.Input), s.sig) {
-			return nil
-		}
-	case s.sig == nil && signer.RP != "":
-		return checkAssertion(s.Input, s.segment, signer)
+// check says whether key made this signature.
+func (s Signed) check(key Point) error {
+	if key.verify([]byte(s.Input), s.sig) {
+		return nil
 	}
 	return BadSignature
 }
 
-// open checks the header and the signature under signer, then parses the payload.
-func open(compact, typ string, signer Signer) (Signed, error) {
+// open checks the header and the signature under key, then parses the payload.
+func open(compact, typ string, key Point) (Signed, error) {
 	s, err := readSigned(compact, typ)
 	if err != nil {
 		return Signed{}, err
 	}
-	if err := s.check(signer); err != nil {
+	if err := s.check(key); err != nil {
 		return Signed{}, err
 	}
 	if s.Body, err = parsePayload(s.Payload); err != nil {
@@ -153,57 +123,3 @@ func open(compact, typ string, signer Signer) (Signed, error) {
 	}
 	return s, nil
 }
-
-// checkBy says whether any of signers made this signature, each tried in the way it signs. If none did,
-// it's malformed when a passkey found its assertion malformed, which every passkey finds alike, and a
-// bad signature otherwise.
-func (s Signed) checkBy(signers []Signer) error {
-	refused := error(BadSignature)
-	for _, k := range signers {
-		switch err := s.check(k); err {
-		case nil:
-			return nil
-		case BadSignature:
-		default:
-			refused = err
-		}
-	}
-	return refused
-}
-
-// openAs checks the header and that one of the keys that count now signed it, then parses the payload.
-func openAs(compact, typ string, signers []Signer) (Signed, error) {
-	s, err := readSigned(compact, typ)
-	if err != nil {
-		return Signed{}, err
-	}
-	if err := s.checkBy(signers); err != nil {
-		return Signed{}, err
-	}
-	if s.Body, err = parsePayload(s.Payload); err != nil {
-		return Signed{}, err
-	}
-	return s, nil
-}
-
-// openUnder takes a signature by any of signers, newest last.
-func openUnder(compact, typ string, signers []Signer) (Signed, error) {
-	s, err := readSigned(compact, typ)
-	if err != nil {
-		return Signed{}, err
-	}
-	for _, k := range signers {
-		if s.check(k) == nil {
-			if s.Body, err = parsePayload(s.Payload); err != nil {
-				return Signed{}, err
-			}
-			return s, nil
-		}
-	}
-	return Signed{}, BadSignature
-}
-
-func (s Signed) verifiedBy(signer Signer) bool { return s.check(signer) == nil }
-
-// verifiedByKey checks an ES256 signature by a key that isn't an ID's, such as a backup.
-func (s Signed) verifiedByKey(key Point) bool { return s.check(Signer{Point: key}) == nil }

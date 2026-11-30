@@ -256,7 +256,7 @@ def sign_jws(key_path: Path, typ: str, payload: bytes, header_spaces: int = 0) -
 
 def signed_envelope(key_path: Path, sender_id: str, recipient_id: str, body: str, lifetime: int = 3600,
                     header_spaces: int = 0) -> str:
-    """An unsealed envelope, signed with whatever key is at `key_path`, saying whatever it's told."""
+    """An envelope, signed with whatever key is at `key_path`, saying whatever it's told."""
     now = int(time.time())
     payload = {
         "v": 1, "sender": sender_id, "recipient": recipient_id, "body": body,

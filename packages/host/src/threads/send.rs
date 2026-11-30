@@ -44,7 +44,7 @@ fn holds_a_key(text: &str) -> bool {
         .chars()
         .filter(|c| {
             !c.is_whitespace()
-                && !splint_core::requests::has_hidden_characters(c.encode_utf8(&mut [0; 4]))
+                && !splint_core::thread::has_hidden_characters(c.encode_utf8(&mut [0; 4]))
         })
         .collect::<String>()
         .to_ascii_lowercase();
@@ -83,7 +83,7 @@ fn message_id_of(text: &str) -> Result<MessageId, ApiError> {
         .map_err(|_| ApiError::Unavailable)
 }
 
-/// Signs an unsealed envelope for the agent, valid until `expires_at`, and never longer than any
+/// Signs an envelope for the agent, valid until `expires_at`, and never longer than any
 /// envelope may be.
 fn sign(
     identity: &Identity,
@@ -97,7 +97,7 @@ fn sign(
         .saturating_sub(now)
         .clamp(1, MAX_MESSAGE_LIFETIME_SECS);
     Ok(sign_with_nonce(
-        key, identity, recipient, body, now, lifetime, None, None,
+        key, identity, recipient, body, now, lifetime, None,
     )?)
 }
 

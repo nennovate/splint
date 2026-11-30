@@ -1,4 +1,4 @@
-//! Which scheme a host, Signet or verifier may use to reach another machine.
+//! Which scheme a host or verifier may use to reach another machine.
 //!
 //! HTTPS, unless a test setup asks for plain HTTP twice over, and even then only to names that can't
 //! reach the public internet. So a stray `SPLINT_SCHEME=http` on a real server stops it starting,

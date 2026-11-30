@@ -57,20 +57,15 @@ class RepoRules(unittest.TestCase):
         )
         self.assert_refused({"packages/splint-core/src/envelope.rs": source}, "from_bytes makes a VerifiedEnvelope")
 
-    def test_the_ways_to_verify_an_envelope_are_fine(self) -> None:
+    def test_the_way_to_verify_an_envelope_is_fine(self) -> None:
         source = (
             "impl VerifiedEnvelope {\n"
             "    pub fn verify(c: &str) -> Result<Self, Error> { todo!() }\n"
-            "    pub fn verify_ignoring_clock(c: &str) -> Result<Self, Error> { todo!() }\n"
             "    pub fn id(&self) -> &MessageId { todo!() }\n"
             "}\n"
         )
         result = run_check({"packages/splint-core/src/envelope.rs": source})
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_a_way_to_make_a_granted_is_refused(self) -> None:
-        source = "impl Granted {\n    pub fn new() -> Granted { todo!() }\n}\n"
-        self.assert_refused({"packages/splint-core/src/grants.rs": source}, "new makes a Granted")
 
     def test_a_clean_repo_passes(self) -> None:
         result = run_check({})

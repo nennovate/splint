@@ -72,9 +72,7 @@ DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 # AGENTS.md's first rule for wrong use: network bytes become one of these only by passing verification.
 # A struct literal can't get round private fields, but a new `pub fn` could, and no test would see it.
 VERIFIED_TYPES = {
-    # `open` takes one already verified, and gives it back with its sealed body opened and checked.
-    Path("packages/splint-core/src/envelope.rs"): ("VerifiedEnvelope", {"verify", "verify_kept", "verify_ignoring_clock", "open"}),
-    Path("packages/splint-core/src/grants.rs"): ("Granted", {"check_call", "check"}),
+    Path("packages/splint-core/src/envelope.rs"): ("VerifiedEnvelope", {"verify"}),
 }
 
 

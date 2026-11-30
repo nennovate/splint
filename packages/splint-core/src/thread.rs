@@ -410,6 +410,40 @@ pub fn word(summary: &Summary, now: u64) -> (Word, Option<Reason>, bool) {
     (word, reason, open && !summary.mine_latest)
 }
 
+/// Control characters, bidi overrides and invisible format characters could hide what a reader is
+/// shown, or carry words nobody sees. The tag block and the variation selectors can each spell out a
+/// whole hidden instruction, a line separator could make one line of a record look like two, and
+/// private use characters and blank letters draw as whatever a font likes, or as nothing.
+fn is_hidden_character(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{AD}' | '\u{34F}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}'
+            | '\u{890}'..='\u{891}' | '\u{8E2}' | '\u{115F}'..='\u{1160}' | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{E000}'..='\u{F8FF}'
+            | '\u{FDD0}'..='\u{FDEF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}' | '\u{FFFE}'..='\u{FFFF}' | '\u{110BD}' | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D159}'
+            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{10FFFF}')
+}
+
+pub fn has_hidden_characters(text: &str) -> bool {
+    text.chars().any(is_hidden_character)
+}
+
+/// Words for a person to read, with anything that could hide what they say shown as its code.
+pub fn with_hidden_shown(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_hidden_character(c) {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1356,5 +1390,30 @@ mod tests {
         }
         // Control: the grid reaches every word each side can read.
         assert_eq!(seen.len(), 7 + 6);
+    }
+
+    /// Bug caught: a kind of hidden character taken for plain words, or shown to a person as anything
+    /// but its code: a control character, a bidi override or isolate, an invisible format character, a
+    /// tag spelling out a hidden word, a variation selector, a line separator, a private use character
+    /// or a blank letter. Each range's first and last character is tried, and the variation selectors
+    /// inside the tag block.
+    #[test]
+    fn hidden_characters_are_found_and_shown_as_their_codes() {
+        let hidden = "\u{0}\n\u{1F}\u{7F}\u{9F}\u{AD}\u{34F}\u{600}\u{605}\u{61C}\u{6DD}\u{70F}\u{890}\
+            \u{891}\u{8E2}\u{115F}\u{1160}\u{17B4}\u{17B5}\u{180B}\u{180F}\u{200B}\u{200F}\
+            \u{2028}\u{202E}\u{2060}\u{206F}\u{2800}\u{3164}\u{E000}\u{F8FF}\u{FDD0}\u{FDEF}\
+            \u{FE00}\u{FE0F}\u{FEFF}\u{FFA0}\u{FFF0}\u{FFFB}\u{FFFE}\u{FFFF}\u{110BD}\u{110CD}\
+            \u{13430}\u{1343F}\u{1BCA0}\u{1BCA3}\u{1D159}\u{1D173}\u{1D17A}\u{E0000}\u{E0100}\
+            \u{E01EF}\u{E0FFF}\u{F0000}\u{10FFFF}";
+        for character in hidden.chars() {
+            let text = format!("a{character}b");
+            let code = format!("\\u{{{:x}}}", u32::from(character));
+            assert!(has_hidden_characters(&text), "{code}");
+            assert_eq!(with_hidden_shown(&text), format!("a{code}b"));
+        }
+        // Control: plain words, accents and emoji among them, are neither.
+        let plain = "abc caf\u{e9} \u{1F469}";
+        assert!(!has_hidden_characters(plain));
+        assert_eq!(with_hidden_shown(plain), plain);
     }
 }

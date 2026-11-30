@@ -19,17 +19,10 @@ pub enum Error {
     ProofMismatch,
     #[error("two different recoveries of one ID")]
     Forked,
-    #[error("the invitation names someone else")]
-    WrongRedeemer,
-    #[error("the invitation has been used")]
-    AlreadyUsed,
     #[error("this isn't sealed to a key held here, or was changed")]
     CantOpen,
     #[error("cryptographic operation failed")]
     Crypto,
     #[error("couldn't read or write the key file")]
     KeyStorage,
-    /// A key held by a device, such as a computer's security chip, that the person didn't let sign.
-    #[error("not approved on this device")]
-    NotApproved,
 }

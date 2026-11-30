@@ -13,7 +13,7 @@ use std::path::Path;
 
 use splint_core::recovery_code::RecoveryCode;
 use splint_core::{
-    Identity, MAX_ADDITIONS, OwnerKey, RecoveryRule, SealingKey, SigningKey, unix_now,
+    Identity, MAX_ADDITIONS, OwnerKey, RecoveryRule, SealPublicKey, SigningKey, unix_now,
 };
 
 use super::{Files, OwnIdError, read_identity_at, read_key, remove_if_there, settled_key};
@@ -176,8 +176,8 @@ fn recover(saved: Option<&Path>) -> Result<(), OwnIdError> {
     }
     remove_if_there(&files.next)?;
     let next = SigningKey::create_new(&files.next)?;
-    // A new sealing key nobody holds, as a recovery needs one the ID never had.
-    let seal = SealingKey::generate()?.public_key();
+    // A new seal key nobody holds, as a recovery needs one the ID never had.
+    let seal = SealPublicKey::fresh()?;
     let recovered = identity.recover(
         &backup,
         &next.public_key(),

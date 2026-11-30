@@ -1029,7 +1029,7 @@ fn names_message(answer: &[u8], message_id: &MessageId) -> bool {
 mod tests {
     use super::*;
     use crate::log_limit::logged;
-    use splint_core::{RecoveryRule, SealingKey, SigningKey, sign_envelope};
+    use splint_core::{RecoveryRule, SealPublicKey, SigningKey, sign_envelope};
 
     /// The sending host's proof is checked before the sender's identity or the envelope, so a call
     /// from anyone but a peer costs one signature. The database here is closed, and the peer's key is
@@ -1040,7 +1040,7 @@ mod tests {
         let key = SigningKey::generate().unwrap();
         let sender = Identity::create(
             &key,
-            &SealingKey::generate().unwrap().public_key(),
+            &SealPublicKey::fresh().unwrap(),
             RecoveryRule::backup_key(&SigningKey::generate().unwrap().public_key()),
         )
         .unwrap();
@@ -1067,7 +1067,7 @@ mod tests {
         let key = SigningKey::generate().unwrap();
         let sender = Identity::create(
             &key,
-            &SealingKey::generate().unwrap().public_key(),
+            &SealPublicKey::fresh().unwrap(),
             RecoveryRule::backup_key(&SigningKey::generate().unwrap().public_key()),
         )
         .unwrap();

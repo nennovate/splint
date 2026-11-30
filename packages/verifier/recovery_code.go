@@ -4,19 +4,20 @@ import (
 	"crypto/ecdh"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base32"
 	"math/big"
 	"strings"
 )
 
-// The keys an owner's page derives: the backup key from a recovery code, and the sealing key from a
-// passkey's PRF. See "Keys an owner's page derives" in docs/protocol.md.
+// The backup key a recovery code makes. See IDs in docs/protocol.md.
 
 const (
 	recoveryCodeBytes = 16
 	recoveryCodeChars = 26
-	prfOutputBytes    = 32
 	derivedBytes      = 48
 )
+
+var lowerBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
 var p256Order, _ = new(big.Int).SetString("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
 
@@ -68,21 +69,4 @@ func RecoveryBackup(typed string) (Point, error) {
 		return nil, Malformed
 	}
 	return derivedPoint(code, []byte("splint backup v1"))
-}
-
-// LockFromPRF is a sign-in's lock, which its copy of the reading key is sealed to, from what its
-// passkey's PRF gave.
-func LockFromPRF(output []byte) (Point, error) {
-	if len(output) != prfOutputBytes {
-		return nil, Malformed
-	}
-	return derivedPoint(output, []byte("splint sign-in lock v1"))
-}
-
-// SealingFromPRF is an owner's sealing key from what their passkey's PRF gave.
-func SealingFromPRF(output []byte) (Point, error) {
-	if len(output) != prfOutputBytes {
-		return nil, Malformed
-	}
-	return derivedPoint(output, []byte("splint owner sealing v1"))
 }

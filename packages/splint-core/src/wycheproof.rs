@@ -1,9 +1,9 @@
 //! Runs Wycheproof's ECDSA P-256 vectors against the signature check every signed object uses.
 //!
-//! Each case goes through `PublicKey::from_bytes` and `PublicKey::verify`, the calls `jws::verify`
-//! makes for envelopes, IDs, bindings and approvals. The JWS layer also refuses any signature that
-//! isn't 64 bytes before it gets here, so these run without that guard, to show the check under it
-//! is right by itself. The file, its source and its license are in `testdata/wycheproof/`.
+//! Each case goes through `PublicKey::from_bytes` and `PublicKey::verify`, the calls every signed
+//! object's check makes: envelopes, IDs and their statements, host IDs and delivery proofs. The JWS
+//! layer also refuses any signature that isn't 64 bytes before it gets here, so these run without
+//! that guard, to show the check under it is right by itself. The file, its source and its license are in `testdata/wycheproof/`.
 
 use std::collections::BTreeMap;
 use std::fs;

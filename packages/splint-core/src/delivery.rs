@@ -41,33 +41,6 @@ pub enum DeliveryFailure {
     TooEarly,
 }
 
-/// What became of a message, as a sending host reports it to the sender. Like [`DeliveryFailure`], a
-/// fixed set, so a sender's own host can't put words in front of its agent through it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryState {
-    Pending,
-    Delivered,
-    /// Held or dropped by the recipient's owner's rules, which a sender can't tell apart.
-    Quarantined,
-    Rejected,
-    Expired,
-    /// Held unsent, because this host's operator blocked that host, or keeps this host private and
-    /// doesn't name it.
-    PeerRemoved,
-    /// The sender's owner's rules stopped it before it left.
-    Withdrawn,
-    /// Its sender was retired while it waited.
-    Retired,
-}
-
-impl DeliveryState {
-    /// Reads a word a host stored. Anything else isn't a state this can report.
-    pub fn from_word(word: &str) -> Option<Self> {
-        serde_json::from_value(serde_json::Value::String(word.to_owned())).ok()
-    }
-}
-
 impl DeliveryFailure {
     /// Reads back a word from [`Self::as_str`]. Anything else isn't a failure this can report.
     pub fn from_word(word: &str) -> Option<Self> {
@@ -100,7 +73,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_a_host_stores_is_what_signet_can_read_back() {
+    fn what_a_host_stores_reads_back_as_the_same_failure() {
         for failure in [
             DeliveryFailure::Unreachable,
             DeliveryFailure::PeerError,

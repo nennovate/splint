@@ -5,7 +5,6 @@
 aws-lc-rs = "Vetted crypto: P-256 signing and verification, SHA-256 and secure randomness"
 axum = "HTTP server for the host"
 base64 = "Encoding for the signed message format"
-hpke = "HPKE (RFC 9180) from rust-hpke, which has had no paid audit (Cloudflare reviewed version 0.8 for its own use, not this one): sealing a body to the two agents with DHKEM P-256, HKDF-SHA256 and AES-128-GCM. aws-lc-rs has no safe HPKE API"
 hyper-util = "In the host: what axum serves connections with, used directly to cap what a connection reads ahead, which axum's own serve can't set. Already built as part of axum. Needs human review: every call to a host comes through it"
 reqwest = "HTTP client for host-to-host delivery and lookups"
 rlimit = "Reads and raises the file limit, so a host keeps room for its database under a flood of connections"

@@ -22,8 +22,6 @@ const (
 	Expired       Refusal = "expired"
 	FromTheFuture Refusal = "from_the_future"
 	Forked        Refusal = "forked"
-	Stale         Refusal = "stale"
-	CantOpen      Refusal = "cant_open"
 )
 
 type kind int
@@ -351,26 +349,12 @@ func shape(v Value, required []string, optional ...string) (fields, error) {
 	return out, nil
 }
 
-func (f fields) has(k string) bool { _, ok := f[k]; return ok }
-
 func (f fields) str(k string) (string, error) {
 	v, ok := f[k]
 	if !ok || v.kind != kString {
 		return "", Malformed
 	}
 	return v.str, nil
-}
-
-// optStr reads a string or null.
-func (f fields) optStr(k string) (string, bool, error) {
-	v, ok := f[k]
-	if !ok || v.kind == kNull {
-		return "", false, nil
-	}
-	if v.kind != kString {
-		return "", false, Malformed
-	}
-	return v.str, true, nil
 }
 
 func (f fields) num(k string) (int64, error) {

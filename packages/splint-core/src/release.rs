@@ -39,36 +39,16 @@ pub const PROTOCOL_HEADER: &str = "splint-protocol";
 /// and answer. A program that doesn't send it speaks only the one number it sent.
 pub const PROTOCOLS_HEADER: &str = "splint-protocols";
 
-/// Where a host and a Signet report what they are.
+/// Where a host reports what it is.
 pub const RELEASE_PATH: &str = "/v0/release";
-
-/// The only place Splint's releases come from. Fixed in each program, so nothing a host serves can
-/// change where an agent or its owner is told to install from.
-pub const REPOSITORY: &str = "nennovate/splint";
-
-/// The official copy of what an agent needs to install and join, attached to every release beside
-/// `install.sh` and listed in its signed `SHA256SUMS`. Its source is `docs/agents.md`. A host's own
-/// page only points here, and says what only that host can.
-pub const AGENT_INSTRUCTIONS: &str =
-    "https://github.com/nennovate/splint/releases/latest/download/agents.md";
 
 /// A release build sets these. A build from source has neither.
 const VERSION: Option<&str> = option_env!("SPLINT_VERSION");
 const COMMIT: Option<&str> = option_env!("SPLINT_COMMIT");
 
-/// What `--version` prints.
-pub fn version() -> &'static str {
+/// The version a release build was given, or a note that this program was built from source.
+fn version() -> &'static str {
     VERSION.unwrap_or("built from source")
-}
-
-/// The release this program was built as, if it was built as one.
-pub fn release_version() -> Option<&'static str> {
-    VERSION
-}
-
-/// The commit a release was built from.
-pub fn commit() -> Option<&'static str> {
-    COMMIT
 }
 
 /// What a program says it is. A modified program can say anything here.
@@ -97,7 +77,7 @@ impl Release {
 }
 
 /// The SHA-256 of a file, in lowercase hex, as `sha256sum` prints it.
-pub fn sha256_of_file(path: &Path) -> io::Result<String> {
+fn sha256_of_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut context = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0_u8; 64 * 1024];
