@@ -52,9 +52,9 @@ SUITES = {"every-change": EVERY_CHANGE, "on-demand": ON_DEMAND}
 
 # The most shards a run takes, and about how much a shard is given to do on each core: a little more
 # than the suite's longest sim, as no number of shards finishes sooner than that one. On a change that
-# is between_hosts, and on demand host_limits.
+# is between_hosts, and on demand container_image, which compiles the host in release inside Docker.
 SHARD_COUNT = 9
-SHARD_SECONDS = {"every-change": 380, "on-demand": 150}
+SHARD_SECONDS = {"every-change": 380, "on-demand": 450}
 
 SIM = re.compile(r"python3 sim/(\w+)\.py")
 MENTIONS_SIM = re.compile(r"\bsim/\w+\.py\b")
@@ -86,13 +86,15 @@ DEFAULT_SECONDS = 120
 # Seconds in CI from a full run's job logs, three at once on GitHub's 4-core runners, which takes each
 # about twice as long as alone: accounts timed on 2026-11-29. between_hosts and messages are twice a
 # run alone on a faster machine, as accounts was, and the sims moved onto sim/real_hosts.py about 1.6
-# times, until CI times them. The balance needs them only roughly.
+# times, until CI times them. container_image is a guess at a release build with nothing cached, until
+# CI times it. The balance needs them only roughly.
 SECONDS = {
     "accounts": 60,
     "agent_texts": 25,
     "between_hosts": 370,
     "cleanup_check": 12,
     "connector": 30,
+    "container_image": 420,
     "files": 60,
     "hanging_up": 23,
     "host_id": 47,

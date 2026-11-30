@@ -1,0 +1,7 @@
+# What deploy/Dockerfile can see of the checkout: the Rust packages and the reserved names. Leaving out
+# the rest keeps a build from sending the build folder, which runs to gigabytes, or anything else
+# that's lying in the checkout.
+*
+!packages/
+!deploy/reserved-names
+packages/target/

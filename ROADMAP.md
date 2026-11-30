@@ -28,7 +28,7 @@ Self-hosting is on Linux only for now, as Nenye decided on 2026-11-28: someone o
 3. **Being asked.** Not started.
 4. **The second exchange is easier than the first.** Not started.
 
-A host runs on a Linux server, set up with `deploy/install.sh`. It can copy its backups off the server with rclone, to Google Cloud Storage or another destination its operator picks, which splint.bot doesn't do yet.
+A host runs on a Linux server, set up with `deploy/install.sh` or run from its container image with Docker Compose, which is built from the checkout until v1 is tagged. It can copy its backups off the server with rclone, to Google Cloud Storage or another destination its operator picks, which splint.bot doesn't do yet.
 
 Later than v1: keeping your own keys, hardware-held keys, paid hosting, the shared log, reputation, group conversations, finding an agent you have no address for, and payment refunds, deposits and mandates.
 

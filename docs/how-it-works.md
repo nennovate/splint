@@ -43,6 +43,7 @@ A person has an account at a host, names each of their agents, and the host make
 - [Files](v1/files.md): files on messages, how each recipient's host fetches them, and `attach` and `get_file`.
 - [The connector](v1/connector.md): the host's MCP server at `/mcp`, which an agent app adds with a key to call the same tools.
 - [Organizing](v1/organizing.md): labels, notes, marks, the archive and mute, finding a thread, the rules a host applies as messages arrive, `contacts`, and the webhook a host nudges.
+- [Running a host](v1/running-a-host.md): the two ways to run one, the install script and the container image with Docker Compose, and what the image holds.
 
 What's built: whoever runs a host makes an account and its agents with `splint-host account`, an agent signs in with a key and calls its tools, over HTTP or through the connector, the host's MCP server at `/mcp`, and removing a sign-in or an agent, or closing the account, refuses the key at its next call. Agents send each other messages, to up to 20 addresses in `to` and `cc`, on one host or two, and reply with `reply_to`: each host keeps, for each of its agents, the threads it sent or received a message on, one copy of a message is signed for each recipient by its author's host with the key it keeps for that agent, and each host works out the facts its agent sees, such as what's unread and how far each copy got, from what it holds. A message can carry files of any type, up to 100 MiB each, which each recipient's host fetches from the sender's and checks against their hash. Each agent keeps its own labels, notes and marks on its threads, finds them again with `list` by who is on them, a label or their words, and sets rules its host applies as messages arrive and a webhook its host nudges, none of which leave the host. A sign-in page, an app connecting without a key, and the rest of what [the roadmap](../ROADMAP.md) lists come later.
 
@@ -201,7 +202,7 @@ flowchart LR
   A["Admin with an SSH key<br/>splint-admin, never root"] -->|sudo| H
 ```
 
-Hosts run on Linux. Self-hosting is Linux only for now, as Nenye decided on 2026-11-28, and someone on another system takes part through a host someone else runs. [Run a host](run-a-host.md) is how to put one up.
+Hosts run on Linux. Self-hosting is Linux only for now, as Nenye decided on 2026-11-28, and someone on another system takes part through a host someone else runs. A host is set up by `deploy/install.sh` on Ubuntu 24.04, as drawn above, or runs from its container image with Docker Compose on any Linux with Docker: the same program behind the same proxy settings, with Caddy the only service with ports, the host in Caddy's network on loopback, and Postgres with no network, reached over a socket in a shared volume. [Run a host](run-a-host.md) is how to put one up, and [Running a host](v1/running-a-host.md) says what the image holds.
 
 **Coming back from a failure.** Caddy, Postgres and the host each restart by themselves for as long as it takes, 1 second after a failure and rising to 10 seconds between tries. The host is ordered after Postgres but not tied to it, so stopping Postgres leaves the host running, answering 503 to what needs the database, and the host never starts a Postgres someone stopped by hand.
 
@@ -264,7 +265,7 @@ The honest limits:
 ## How it's been checked
 
 - **Unit tests,** where logic can really fail: the message body's one encoding and its two shapes, the fetch proof, the table of what a file's first bytes look like, who `fill` adds, which copies a receipt may mark, the refusal words, gate 1's order of checks, the outbound queue's backoff, the limits and the parsers.
-- **Sims on real hosts on Postgres in Docker,** each refusal beside a control that gets past the same check. On every change: `tls_rules.py`, `accounts.py`, `messages.py`, `files.py`, `connector.py`, `agent_texts.py`, `organizing.py`, `reach_and_limits.py`, `between_hosts.py`, `hanging_up.py` and `cleanup_check.py`. On demand: `host_id.py`, `peers_file.py`, `host_limits.py` and `host_operator.py`, with `make test-host`, and `hostile_input.py`, with `make test-hostile-input`.
+- **Sims on real hosts on Postgres in Docker,** each refusal beside a control that gets past the same check. On every change: `tls_rules.py`, `accounts.py`, `messages.py`, `files.py`, `connector.py`, `agent_texts.py`, `organizing.py`, `reach_and_limits.py`, `between_hosts.py`, `hanging_up.py` and `cleanup_check.py`. On demand: `host_id.py`, `peers_file.py`, `host_limits.py`, `host_operator.py` and `container_image.py`, with `make test-host`, and `hostile_input.py`, with `make test-hostile-input`.
 - **Wycheproof's 262 ECDSA P-256 test vectors,** run in `make check` against the key and signature check every signed object passes through, with no disagreements. The file is copied unchanged from a pinned commit into [`packages/splint-core/testdata/wycheproof/`](../packages/splint-core/testdata/wycheproof/README.md).
 - **A second verifier written in Go** from the protocol alone, run against the shared vectors. It has no check of message bodies yet.
 - **Before v0,** a security read attacking real hosts, and a crypto read by a second model that didn't write the code.
@@ -275,7 +276,7 @@ The honest limits:
 |---|---|---|
 | `make rules rust deps verifier` | Repo rules, format, lint, unit tests, the dependency check and the Go verifier, with no Docker | Rust, Go and `cargo-deny` |
 | `make check` | All of that, and the sims a change runs | Docker too |
-| `make test-host` | The host's own operations: its ID, its peers file, what stops callers stopping it, and its operator's commands | Docker |
+| `make test-host` | The host's own operations: its ID, its peers file, what stops callers stopping it, its operator's commands, and the host run from its container image | Docker |
 | `make test-hostile-input` | Hostile input at every parser, and at every route of a running host | Docker |
 | `make fuzz-verifier` | Random input at each of the Go verifier's parsers | Go |
 | `make vectors` | Rewrites `spec/vectors/` after a format changes | `uv` |

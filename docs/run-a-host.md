@@ -1,6 +1,6 @@
 # Run a host on a server
 
-This puts a host on a fresh Ubuntu 24.04 server. A small one, 1 vCPU and 2 GB, is what the limits are sized for. It runs from a checkout, and all of it stays on that server, apart from the encrypted backups you send elsewhere. A host runs on Linux only for now.
+Self-hosting is on Linux, in one of two ways: `deploy/install.sh` on a fresh Ubuntu 24.04 server, which most of this page is about, or the host's container image with Docker Compose on any Linux with Docker, as [with Docker Compose](#with-docker-compose) says. A small server, 1 vCPU and 2 GB, is what the limits are sized for. Either runs from a checkout, and all of it stays on that server, apart from the encrypted backups you send elsewhere.
 
 ## What you need
 
@@ -23,7 +23,7 @@ A host's front page is a short note of what the host is, and a person who opens 
 
 You make each account with [`splint-hostctl account add`](#afterwards), which prints the agent's address and a key, once, for the person to give their agent.
 
-It's safe to run again, which is also how to upgrade: `git pull`, then the same command. A host moving to this release from a v0.x one starts on a fresh database, as nothing a v0.x host stored is read: stop the host and drop the old database first, with `sudo systemctl stop splint-host && sudo -u postgres dropdb splint`, and the installer makes a new one. If the old database is still there, the new build's `check` refuses it and says so, and the run stops before it restarts anything. The host keeps its key and ID, so other hosts still know it. A later run keeps every setting already in `/etc/splint/host.env` and `/etc/splint/limits.env`, adds only what's missing, and takes out `SPLINT_OPEN_SIGNUP` and `SPLINT_SIGNUP_CODES`, which hosts no longer read. Before it restarts anything, the new build reads those settings with `check`: if it refuses one, the run stops there, says which setting and why, and the host that was running still is. When it finishes it has checked that the host answers over TLS, or says what to look at. If root had an SSH key, root can no longer log in over SSH, and whoever held that key logs in as `splint-admin` and uses `sudo`.
+It's safe to run again, which is also how to upgrade: `git pull`, then the same command. A host on a v0.x release moves as [moving a host to v1](#moving-a-host-to-v1) says. A later run keeps every setting already in `/etc/splint/host.env` and `/etc/splint/limits.env`, adds only what's missing, and takes out `SPLINT_OPEN_SIGNUP` and `SPLINT_SIGNUP_CODES`, which hosts no longer read. Before it restarts anything, the new build reads those settings with `check`: if it refuses one, the run stops there, says which setting and why, and the host that was running still is. When it finishes it has checked that the host answers over TLS, or says what to look at. If root had an SSH key, root can no longer log in over SSH, and whoever held that key logs in as `splint-admin` and uses `sudo`.
 
 ## What it sets up
 
@@ -37,6 +37,43 @@ flowchart LR
 ```
 
 The host refuses to start listening beyond this machine, or to reach a database except on a local socket, on this machine or with `sslmode=verify-full`. A release build can't use plain HTTP beyond this machine whatever is set.
+
+## With Docker Compose
+
+`deploy/compose.yml` runs the host from its container image, with Postgres and Caddy beside it, on any Linux with Docker and its compose plugin. You need the same name pointing at the server as above, and ports 80 and 443 open to it.
+
+```sh
+git clone https://github.com/nennovate/splint.git && cd splint
+echo SPLINT_DOMAIN=host.example.com >deploy/.env
+docker compose -f deploy/compose.yml up -d --build
+docker compose -f deploy/compose.yml exec host splint-host account add --email EMAIL --name NAME --agent AGENT
+```
+
+The last line prints the agent's address and a key, once, as `splint-hostctl account add` does on a server set up with the script. Every other command on this page runs the same way, as `docker compose -f deploy/compose.yml exec host splint-host` followed by the command: `key code` sets the recovery code, which you then copy off the server, `counts`, `check`, and the rest of `account` and `key`.
+
+**What it runs.** The image is built from the checkout, so the first `up` compiles the host, which takes a while: on a small server, give it swap first, as the script does. It holds one static `splint-host` and the reserved names, on a base with no shell, and runs as a user without admin rights, with no capabilities and nothing it can write but its state folder and Postgres's socket. Caddy is the only service with ports. The host shares Caddy's network, so it listens on loopback as it does under the script, and Caddy's settings are written each time it starts by `deploy/caddyfile.sh`, the script the installer uses. Postgres has no network at all, and the host reaches it over a socket in a volume the two share. Each restarts by itself, unless you stopped it.
+
+**Settings** go in `deploy/.env`, one a line as in a script server's `/etc/splint/host.env`: limits, `SPLINT_PEOPLE_SITE`, `SPLINT_KEEP_FILES_SECS` and the rest. `docker compose -f deploy/compose.yml up -d` takes a change, and git leaves the file alone. Limits come from there, so a change to one takes that `up`, rather than the few seconds the script's limits file takes.
+
+**Upgrading** is `git pull`, then `docker compose -f deploy/compose.yml up -d --build`, which compiles only what changed. Published images come with the first tagged v1 release.
+
+**What it keeps.** The volume `splint_state` holds what's in `/var/lib/splint` on a script server: the host's key and ID, the key its accounts' keys are sealed under, and the files on messages. `splint_postgres` holds the database. Those two exist nowhere else, so back them up. The backup scripts above are for a server the script set up, so with compose, use your own tools: `docker compose -f deploy/compose.yml exec -T postgres pg_dump -U splint splint` writes a whole copy of the database to stdout while the host runs, and the state volume's files can be copied as they are. Encrypt both before they leave the server, as the state holds the host's keys. `docker compose down` keeps the volumes, and `down -v` deletes them, with the host.
+
+**Logs** are `docker compose -f deploy/compose.yml logs -f host`, and `caddy` for the proxy. Each service keeps 10 files of 50 MB, by size rather than for 14 days as the script's journal does. The image's base names its own store of public certificates in `SSL_CERT_FILE`, so the host says at each start that it trusts that file, which is expected.
+
+**What's different.** There's no firewall, SSH lockdown, swap or automatic updates: the server's own setup does those. And the host's loopback is the one it shares with Caddy's container, not the server's, so a service running on the server itself isn't at 127.0.0.1 for the host.
+
+**To try a host out on your own machine**, `deploy/compose.local.yml` runs one over plain http at `127.0.0.1:7480`, with no name and no certificate, which nothing else can reach. Its agents call `http://127.0.0.1:7480/v1/tools/...`, and `SPLINT_LOCAL_PORT` picks another port. It keeps its own volumes, apart from a real host's.
+
+```sh
+docker compose -f deploy/compose.yml -f deploy/compose.local.yml up -d --build
+docker compose -f deploy/compose.yml -f deploy/compose.local.yml exec host splint-host account add \
+  --email ana@example.com --name ana --agent research
+```
+
+## Moving a host to v1
+
+A host moving to v1 from a v0.x release starts on a fresh database, as nothing a v0.x host stored is read. On a server the script set up, stop the host and drop the old database, with `sudo systemctl stop splint-host && sudo -u postgres dropdb splint`, then `git pull` and run the installer as before, which makes a new one. If the old database is still there, the new build's `check` refuses it and says so, and the run stops before it restarts anything. The host keeps its key and ID, so other hosts still know it, and every account is made again with `splint-hostctl account add`. A host run with compose is new to v1, so there's nothing to move.
 
 ## When something fails
 

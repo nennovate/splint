@@ -82,7 +82,7 @@ make rules rust deps verifier
 | `make rules rust deps verifier` | The fast half, which CI runs on every pull request: the repo rules, formatting, lint, unit tests, the shared test vectors, the dependency check and the Go verifier | About 3 minutes on a 14-core Mac once it has built, and 2 to 6 in CI |
 | `python3 sim/NAME.py` | One end-to-end run, such as `sim/messages.py`: real hosts against Postgres in Docker | From a few seconds to about 3 minutes |
 | `make check` | Everything a change runs: the fast half, then the end-to-end runs in `make e2e`, 6 sims and a release-build test | About 8 minutes on a 14-core Mac, one sim at a time |
-| `make test-host` | The end-to-end runs no change runs, for the host's own operations: its ID, its peers file, its limits and its operator's commands | About 5 minutes |
+| `make test-host` | The end-to-end runs no change runs, for the host's own operations: its ID, its peers file, its limits, its operator's commands and its container image | About 12 minutes, most of it the image's first build |
 | `make test-hostile-input` | Hostile input at every parser, and at every route of a running host | About 25 minutes |
 
 Before you open a pull request, run the fast half and the end-to-end runs that cover what you changed, which `make/core.mk` lists. You don't need to run all of `make check` yourself. CI runs the end-to-end half on every ready pull request that changes product code. If you change what one of the on-demand sims covers, run `make test-host` too, as CI won't. A draft runs only the fast half, and marking it ready runs the rest.

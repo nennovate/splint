@@ -1,0 +1,101 @@
+# Runs a host from its container image, with Postgres and Caddy beside it, on any Linux with Docker:
+#
+#   echo SPLINT_DOMAIN=host.example.com >deploy/.env
+#   docker compose -f deploy/compose.yml up -d --build
+#
+# docs/run-a-host.md says what to do around this. The image is built from this checkout. deploy/.env
+# holds the host's settings, one per line as in an install.sh server's /etc/splint/host.env, and
+# `docker compose -f deploy/compose.yml up -d` takes a change to it. It's the operator's own, and git
+# leaves it alone. deploy/compose.local.yml runs a host on this machine instead, to try one out.
+#
+# Caddy is the only service with ports. The host shares Caddy's network, so it listens on loopback as
+# it does under install.sh, and Postgres has no network at all: the host reaches it over a socket in
+# a volume the two share.
+name: splint
+
+# Logs name message IDs and who sent them, so they're kept to a size: 10 files of 50 MB for each
+# service, the oldest dropped first.
+x-logs: &logs
+  driver: json-file
+  options:
+    max-size: 50m
+    max-file: "10"
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Its settings are written from deploy/Caddyfile each time it starts, by the script install.sh
+    # runs, so the two kinds of server get the same proxy.
+    entrypoint:
+      - sh
+      - -c
+      - sh /etc/splint/caddyfile.sh "$$SPLINT_DOMAIN" "$$SPLINT_PEOPLE_SITE" >/etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      SPLINT_DOMAIN: ${SPLINT_DOMAIN:-}
+      SPLINT_PEOPLE_SITE: ${SPLINT_PEOPLE_SITE:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/splint/Caddyfile:ro
+      - ./caddyfile.sh:/etc/splint/caddyfile.sh:ro
+      # The certificate and its account, so a restart doesn't ask for a new one.
+      - caddy:/data
+    restart: unless-stopped
+    logging: *logs
+
+  host:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    network_mode: service:caddy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SPLINT_DOMAIN: ${SPLINT_DOMAIN:-}
+      SPLINT_LISTEN: 127.0.0.1:8080
+      SPLINT_DATABASE_URL: postgres:///splint?host=/run/postgresql&user=splint
+    volumes:
+      # The host's key and ID, the key its accounts' keys are sealed under, and the files on messages.
+      - state:/var/lib/splint
+      - postgres-socket:/run/postgresql
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # It writes nowhere but its state folder, and needs no privilege at all.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      nofile: 65536
+    restart: unless-stopped
+    logging: *logs
+
+  postgres:
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    # No TCP, and no network to have it on, so the socket is the only way in. Its image then trusts
+    # whoever reaches the socket, which is the host alone.
+    command: ["postgres", "-c", "listen_addresses="]
+    network_mode: none
+    environment:
+      POSTGRES_USER: splint
+      POSTGRES_DB: splint
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - postgres-socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=/var/run/postgresql", "--username=splint", "--dbname=splint"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+    logging: *logs
+
+# What exists nowhere else, and what a backup keeps: state and postgres. docs/run-a-host.md says how.
+volumes:
+  state:
+  postgres:
+  postgres-socket:
+  caddy:
