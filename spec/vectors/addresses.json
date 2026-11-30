@@ -671,7 +671,7 @@
    "status": "checked",
    "case": "valid",
    "check": "address.parse",
-   "why": "A domain of 255 characters is a DNS name's longest.",
+   "why": "A domain of 255 characters is the longest an address takes.",
    "input": {
     "address": "ana~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
    },

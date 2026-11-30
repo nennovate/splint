@@ -558,11 +558,11 @@ def address_vectors():
     ]:
         out.add(address if len(address) <= 40 else f"a_{len(address) - 5}_character_name", "hostile", check, why, {"address": address}, REFUSED("malformed"))
     out.add("ana@host.example", "hostile", check, "The old handle@domain form is refused. Code that reads typed input says how addresses are written now.", {"address": "ana@host.example"}, REFUSED("malformed"))
-    # A domain's label stops at 63 characters and the domain at 255, as DNS has them.
+    # A label is at most 63 characters, as in DNS, and a domain at most 255, with any port.
     for length, case, why in [(63, "valid", "A label of 63 characters is a DNS name's longest."), (64, "hostile", "So one of 64 is refused.")]:
         domain = "a" * length + ".example"
         out.add(f"a_{length}_character_label", case, check, why, {"address": f"ana~{domain}"}, {"ok": True, "name": "ana", "domain": domain} if case == "valid" else REFUSED("malformed"))
-    for length, case, why in [(255, "valid", "A domain of 255 characters is a DNS name's longest."), (256, "hostile", "So one of 256 is refused.")]:
+    for length, case, why in [(255, "valid", "A domain of 255 characters is the longest an address takes."), (256, "hostile", "So one of 256 is refused.")]:
         domain = ("a" * 63 + ".") * 3 + "a" * (length - 200) + ".example"
         assert len(domain) == length
         out.add(f"a_{length}_character_domain", case, check, why, {"address": f"ana~{domain}"}, {"ok": True, "name": "ana", "domain": domain} if case == "valid" else REFUSED("malformed"))
@@ -809,6 +809,13 @@ def identity_keys_vectors():
     keys("a_key_statement_leaving_no_room_for_the_recoveries_left", "hostile", "The same addition a character longer leaves too little room for the owner to recover the ID as many times as it still may.", no_room, REFUSED("malformed"))
     crowding = full.then(full.remove("ana-full-7", "ana-full-added-7-1"))
     keys("a_removal_leaving_no_room_for_the_recoveries_left", "hostile", "A removal leaves the same room, or a thief with one stolen key could fill the ID removing what it added. A recovery code set later can't come near it: only an ID with no recovery yet sets one, and its 16 key statements leave room to spare.", crowding, REFUSED("malformed"))
+    # The same ID recovered an eighth time, which its room allows, then an addition by a key it doesn't
+    # count, which takes it past 80 KiB. A reader that read past that would refuse the addition for its
+    # signer instead.
+    eighth = full.then(full.recover("ana-full-backup-7", "ana-full-8", "ana-full-backup-8"))
+    past = eighth.then(eighth.add("mallory-owner", "ana-full-added-8-0"))
+    assert len(eighth.encoded()) <= 80 * 1024 < len(past.encoded()), len(past.encoded())
+    keys("an_id_past_80_kib", "hostile", "Nothing past 80 KiB is read, so a statement that takes an ID past it is refused for its length.", past, REFUSED("malformed"))
     keys("adding_a_key_from_before_a_recovery", "hostile", "A key the ID had before a recovery is one it had.", recovered.then(recovered.add("ana-owner-recovered", "ana-key-2")), REFUSED("malformed"))
     off_curve = bytearray(public_bytes("ana-key-2"))
     off_curve[-1] ^= 1

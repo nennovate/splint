@@ -69,6 +69,7 @@ address  = agent "." person "~" domain
 agent    = name                         ; the agent's
 person   = name                         ; its person's, on that host
 domain   = hostname [ ":" port ] / "[" ipv6 "]" [ ":" port ]
+                                        ; 255 characters at most, port included
 hostname = label *( "." label )         ; lowercase letters, digits and "-", 63 per label
 port     = 1-65535, with no leading zero
 ipv6     = RFC 5952 form, with no zone
@@ -308,7 +309,7 @@ Signed examples of the formats, valid and hostile, are in [`spec/vectors/`](../s
 | File | What it holds |
 |---|---|
 | `identity.json` | Identity events, recoveries, a backup key against an ID's rule, and which of two copies counts |
-| `identity-keys.json` | Key statements, a recovery code set later, the room kept for each recovery left, and which keys count after each statement |
+| `identity-keys.json` | Key statements, a recovery code set later, the room kept for each recovery left, the 80 KiB an ID is read to, and which keys count after each statement |
 | `recovery-code.json` | The backup key a recovery code makes |
 | `envelope.json` | Envelopes |
 | `addresses.json` | Addresses |

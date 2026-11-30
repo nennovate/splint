@@ -26,7 +26,7 @@ Bytes are base64url without padding. `now` is the verifier's clock, in unix seco
 | File | Contract | Checks | Run by |
 |---|---|---|---|
 | `identity.json` | [IDs](../../docs/protocol.md#ids): an identity event, the key a recovery leaves counting, a backup key against an ID's recovery rule, and which of two copies counts | `identity.parse`, `identity.read`, `identity.check_backup`, `identity.newest` | Rust and Go |
-| `identity-keys.json` | [IDs](../../docs/protocol.md#ids): keys an ID adds, each with the added key's own signature, and removes, a recovery code set later, the room kept for each recovery left, which keys count after each statement, and which of two copies counts. One envelope, signed under an ID that has a key statement | `identity.keys`, `identity.newest_keys`, `envelope.verify` | Rust and Go |
+| `identity-keys.json` | [IDs](../../docs/protocol.md#ids): keys an ID adds, each with the added key's own signature, and removes, a recovery code set later, the room kept for each recovery left, the 80 KiB an ID is read to, which keys count after each statement, and which of two copies counts. One envelope, signed under an ID that has a key statement | `identity.keys`, `identity.newest_keys`, `envelope.verify` | Rust and Go |
 | `recovery-code.json` | [IDs](../../docs/protocol.md#ids): the backup key a recovery code makes, as shown and as typed back | `recovery_code.backup` | Rust and Go |
 | `envelope.json` | [Envelope](../../docs/protocol.md#envelope) | `envelope.verify` | Rust and Go |
 | `addresses.json` | [Addresses](../../docs/protocol.md#addresses) | `address.parse` | Rust and Go |
