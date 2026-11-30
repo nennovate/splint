@@ -4,12 +4,14 @@
 	# Anything on this machine could otherwise rewrite this config through Caddy's local API.
 	admin off
 	# Caddy has no deadlines of its own for a caller, so one sending a byte a minute would stay for good.
-	# A body has as long as the host gives the largest, a delivery's or a tool call's, 30 seconds.
+	# The host holds every request to a rate, 45 seconds and a second more for each 128 KiB, so these
+	# only need to outlast the largest file at that rate: a 100 MiB upload or download takes 15 minutes
+	# at most.
 	servers {
 		timeouts {
 			read_header 10s
-			read_body 35s
-			write 60s
+			read_body 15m
+			write 15m
 			idle 90s
 		}
 		max_header_size 64KB
@@ -28,17 +30,21 @@
 	redir @person_at_front @PEOPLE_SITE@ 302
 	# people-site: end
 	# What a host takes, with room for the framing, so a bigger body goes no further than this: a
-	# delivery carries a message of up to 3 MiB, a tool's call up to 1 MiB of words, which escaping can
-	# triple, and nothing else more than 512 KiB.
+	# delivery carries a message of up to 3 MiB, a tool's call up to 8 MiB, an upload a file of up to
+	# 100 MiB, and nothing else more than 512 KiB. MB here is a million bytes and MiB 1,048,576.
 	@delivery path /v0/deliver
 	request_body @delivery {
 		max_size 5MB
 	}
 	@tool_call path /v1/tools/*
 	request_body @tool_call {
-		max_size 4MB
+		max_size 9MB
 	}
-	@any_other not path /v0/deliver /v1/tools/*
+	@upload path /v1/uploads/*
+	request_body @upload {
+		max_size 101MiB
+	}
+	@any_other not path /v0/deliver /v1/tools/* /v1/uploads/*
 	request_body @any_other {
 		max_size 1MB
 	}

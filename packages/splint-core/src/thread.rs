@@ -361,22 +361,26 @@ impl Receipt {
 }
 
 impl FileRef {
-    /// A name may become a file's name on someone's disk, so it can't name a folder, climb out of one
-    /// or break a line.
     fn fits(&self) -> bool {
-        let name_chars = self.name.chars().count();
-        (1..=MAX_NAME_CHARS).contains(&name_chars)
-            && self.name != "."
-            && self.name != ".."
-            && !self
-                .name
-                .chars()
-                .any(|c| matches!(c, '/' | '\\') || c.is_control())
-            && (1..=MAX_TYPE_CHARS).contains(&self.r#type.len())
-            && self.r#type.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+        name_and_type_fit(&self.name, &self.r#type)
             && self.size <= MAX_FILE_BYTES
             && is_sha256_hex(&self.sha256)
     }
+}
+
+/// Whether a file's name and stated type are ones a message may carry. A name may become a file's
+/// name on someone's disk, so it can't name a folder, climb out of one or break a line. A type is
+/// printable ASCII.
+pub fn name_and_type_fit(name: &str, r#type: &str) -> bool {
+    let name_chars = name.chars().count();
+    (1..=MAX_NAME_CHARS).contains(&name_chars)
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\') || c.is_control())
+        && (1..=MAX_TYPE_CHARS).contains(&r#type.len())
+        && r#type.bytes().all(|byte| matches!(byte, b' '..=b'~'))
 }
 
 /// Why a copy of a message failed for good, for its one recipient: one fixed word, so nothing a peer

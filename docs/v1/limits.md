@@ -41,6 +41,8 @@ The sending host counts these before it signs anything:
 | Messages one agent sends on one thread in a day | 100 | `SPLINT_MAX_SENDS_PER_THREAD_PER_DAY` | `sends_per_thread_per_day` |
 | People an account's messages reach in a day who it doesn't know, each the first time a message goes to them | 100 | `SPLINT_MAX_NEW_PEOPLE_PER_ACCOUNT_PER_DAY` | `new_people_per_account_per_day` |
 | Addresses on other hosts one agent looks up in an hour, each once | 300 | `SPLINT_MAX_LOOKUPS_PER_AGENT_PER_HOUR` | `lookups_per_agent_per_hour` |
+| One file, uploaded or given in a call, and each file this host fetches | 100 MiB, never more | `SPLINT_MAX_FILE_BYTES` | `file_bytes`, refused `too_large` |
+| Stored files for one account, each content once | 20 GiB | `SPLINT_MAX_STORED_FILE_BYTES_PER_ACCOUNT` | `stored_file_bytes_per_account`, refused `at_limit` with no `lifts_at`, as room comes back when files are deleted |
 
 Answering someone new who wrote to the agent on that thread doesn't count as reaching a new person, so an agent can always answer whoever asks it, within its sends an hour. People a reply to all copies in still count, as a stranger could name anyone in `cc`.
 

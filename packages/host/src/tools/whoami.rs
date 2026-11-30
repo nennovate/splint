@@ -11,6 +11,7 @@ use super::{Answer, Caller, Tool, ToolResult};
 use crate::Host;
 use crate::accounts;
 use crate::api_error::ApiError;
+use crate::files;
 use crate::limits::{self, CountedAt};
 use crate::threads::{send, view};
 
@@ -35,7 +36,12 @@ async fn whoami(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolRe
     let address = accounts::address_of(host, &signed_in.agent).await?;
     let person = accounts::person_of(host, &signed_in.account).await?;
     let (unread, addressed) = view::counts(host, &signed_in.agent).await?;
-    let used = send::used(host, signed_in).await?;
+    let mut used = send::used(host, signed_in).await?;
+    used.push((
+        limits::STORED_FILE_BYTES_PER_ACCOUNT,
+        files::stored_by(host, &signed_in.account).await?,
+        None,
+    ));
     let limits: Vec<Value> = host
         .limits
         .now()
@@ -52,7 +58,9 @@ async fn whoami(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolRe
             limit.insert("counted_by".into(), json!(counted_by));
             if let Some((_, use_, lifts_at)) = used.iter().find(|(named, _, _)| *named == setting) {
                 limit.insert("used".into(), json!(use_));
-                if u64::try_from(*use_).unwrap_or(0) >= value {
+                if let Some(lifts_at) = lifts_at
+                    && u64::try_from(*use_).unwrap_or(0) >= value
+                {
                     limit.insert("lifts_at".into(), json!(lifts_at));
                 }
             }

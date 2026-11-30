@@ -42,8 +42,8 @@ the tools, with each refusal beside a control that gets past the same check.
   receipt, and one from past the end of a message is refused and marks nothing. Hidden characters
   arrive shown as codes. A message with the most words a body holds, each escaped twice on its way,
   reaches the other host, and its reader reads it in pieces, which sends the receipt only once the last
-  piece is read. One whose caller escapes it to three times its size is taken, beside a call over 3.5
-  MiB and a delivery over 4 MiB refused before they're read.
+  piece is read. One whose caller escapes it to three times its size is taken, beside a call over 8 MiB
+  and a delivery over 4 MiB refused before they're read.
 - With the forging helpers, each refusal beside the real message: a message signed by another key
   under the delivering host's real proof; a replay of a later message and of a first one, answered as
   delivered and stored once; a message from an address at another host than the one delivering it; a
@@ -68,7 +68,7 @@ messages, which no real host refuses yet, and a forger needs an agent whose key 
 real host takes deliveries from, so the made-up host serves a key of its own, as anyone could, and the
 sim signs for its agents. It stands in for the other side, never for a host under test.
 
-Not shown: files, which no tool takes yet. A thread's last change is set back a year in the database
+Not shown: files, which sim/files.py shows. A thread's last change is set back a year in the database
 to stand in for the year passing, as SPLINT_KEEP_THREADS_SECS can't be less than 30 days. Every key
 is a software key.
 """
@@ -98,7 +98,7 @@ HELD_FOR_AT_LEAST = 6
 # A copy the worker tries again once its host is back: after 2, 4, 8 and 16 seconds.
 BACK_WITHIN = 40
 # The most a tool's call and a delivery can carry, and a body.
-TOOL_CALL_BYTES = 3 * 1024 * 1024 + 512 * 1024
+TOOL_CALL_BYTES = 8 * 1024 * 1024
 DELIVERY_BYTES = 4 * 1024 * 1024
 BODY_BYTES = 1024 * 1024
 # A lock this sim holds at the database to hold up one change's commit.
@@ -768,7 +768,7 @@ def sizes(world: World) -> None:
     world.run.words.discard(faces)
     check("a message of the most a body holds, which its caller's escapes make three times as long, is taken", status == 200 and bool(sent.get("thread")), (status, sent))
     status, refused = said_to_be(ana.host.domain, "/v1/tools/send", TOOL_CALL_BYTES + 1, ana.key)
-    check("a call that says it's over 3.5 MiB is refused before its tool runs, with too_large", (status, refused) == (413, {"error": "too_large"}), (status, refused))
+    check("a call that says it's over 8 MiB is refused before its tool runs, with too_large", (status, refused) == (413, {"error": "too_large"}), (status, refused))
     status, _ = said_to_be(b.domain, "/v0/deliver", DELIVERY_BYTES + 1)
     check("and a delivery that says it's over 4 MiB, with 413", status == 413, status)
 

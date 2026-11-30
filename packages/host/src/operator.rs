@@ -76,6 +76,10 @@ pub enum SettingError {
     KeptTooShort(&'static str, u64),
     #[error("{0} names {1}, and that couldn't be listened on: {2}")]
     CantListen(&'static str, String, io::Error),
+    #[error(
+        "{0}: the folder it names, or the one beside the host key, can't be made or written: {1}"
+    )]
+    CantUse(&'static str, io::Error),
 }
 
 impl SettingError {

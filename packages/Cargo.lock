@@ -534,6 +534,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
+ "http-body",
  "hyper-util",
  "reqwest",
  "rlimit",

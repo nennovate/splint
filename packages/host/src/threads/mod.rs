@@ -149,7 +149,7 @@ const STAND_IN_BYTES: usize = 32;
 /// A short ID for a thread or a message here, 12 base32 characters: 60 random bits, which tools show
 /// and agents name it by. Each is made by this host, so a sender can't choose one that names something
 /// else in an agent's view.
-fn new_short() -> Result<String, ApiError> {
+pub(crate) fn new_short() -> Result<String, ApiError> {
     let mut bytes = [0_u8; 8];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -415,8 +415,8 @@ async fn next_change(
 }
 
 /// Marks a change to one of the agent's threads that its own message didn't make, and tells `waits`
-/// once the caller's transaction commits.
-async fn changed(
+/// once the caller's transaction commits. The caller holds the thread's row lock.
+pub(crate) async fn changed(
     transaction: &mut Transaction<'_, Postgres>,
     agent: &str,
     thread: &str,

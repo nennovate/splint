@@ -174,6 +174,12 @@ pub enum ToolRefusal {
         value: u64,
         lifts_at: String,
     },
+    /// A limit on stored bytes, which lifts as files are deleted rather than at a time.
+    Full { limit: String, value: u64 },
+    /// No file this agent holds has that ID, or the link to it doesn't work now.
+    NoSuchFile,
+    /// A file larger than this host takes, which is `most` bytes.
+    TooLarge { most: u64 },
 }
 
 const CANT_REACH: &str = "this host doesn't send to the host these addresses are at";
@@ -253,6 +259,21 @@ impl IntoResponse for ToolRefusal {
                 body.value = Some(value);
                 body.lifts_at = Some(lifts_at);
                 StatusCode::TOO_MANY_REQUESTS
+            }
+            Self::Full { limit, value } => {
+                body.error = "at_limit";
+                body.limit = Some(limit);
+                body.value = Some(value);
+                StatusCode::INSUFFICIENT_STORAGE
+            }
+            Self::NoSuchFile => {
+                body.error = "no_such_file";
+                StatusCode::NOT_FOUND
+            }
+            Self::TooLarge { most } => {
+                body.error = "too_large";
+                body.value = Some(most);
+                StatusCode::PAYLOAD_TOO_LARGE
             }
         };
         (status, Json(body)).into_response()

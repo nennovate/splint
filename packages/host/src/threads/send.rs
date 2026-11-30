@@ -4,7 +4,14 @@
 //! under the thread's row lock.
 //!
 //! No key an agent signs in with goes out in a message, however the agent was asked to send it: text
-//! that holds one is refused before anything is signed, and the refusal says nothing of the text.
+//! that holds one, in the words or in a file given in the call, is refused before anything is signed,
+//! and the refusal says nothing of the text.
+//!
+//! A message may name only files its agent holds, stored: ones it uploaded or received, never one it
+//! knows only the hash of. Files given in the call are stored as uploads are. Each file a message
+//! carries gets a stored row of its own on the thread, which keeps its bytes for the recipients'
+//! hosts to fetch. Writing words or files on a thread also starts the fetch of any file a stranger
+//! left there for the account, while a done mark alone doesn't.
 //!
 //! Before anything is signed, a message has to fit the limits on what an agent sends: copies an hour,
 //! messages on one thread a day, and new people its account reaches a day, each refused by name with
@@ -16,7 +23,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::Deserialize;
-use splint_core::thread::{Approved, Message, MessageId, Receipt};
+use splint_core::thread::{Approved, FileRef, MAX_FILES, Message, MessageId, Receipt};
 use splint_core::{
     CopyId, Identity, MAX_MESSAGE_LIFETIME_SECS, SignedEnvelope, SigningKey, SplintId,
     canonical_address, parse_address, sign_with_nonce, unix_now,
@@ -27,6 +34,7 @@ use super::view::Delivery;
 use super::{DELIVERY_WINDOW_SECS, PROVEN_SELF, Stored};
 use crate::accounts::{self, SignedIn};
 use crate::api_error::{ApiError, ToolRefusal};
+use crate::files::{self, store};
 use crate::lookup::{self, Looked};
 use crate::{Host, database, delivery, limits};
 
@@ -44,7 +52,12 @@ const NOT_WORDS: &str = "text is words, up to 1 MiB, and can't hold the characte
 const NOT_ITSELF: &str = "an agent can't send to itself";
 const NOBODY: &str = "a message goes to 1 to 20 addresses, in to and cc together";
 const TOO_MANY: &str = "a message goes to at most 20 addresses, in to and cc together";
-const NOTHING_TO_SEND: &str = "a message needs words or a done mark";
+const NOTHING_TO_SEND: &str = "a message needs words, files or a done mark";
+const NOT_A_FILE: &str = "a file's name is 1 to 255 characters with no / or \\ or line break, and \
+     its type 1 to 127 printable ASCII characters, such as application/pdf";
+const TOO_MANY_FILES: &str = "a message carries at most 100 files";
+const NOT_STORED: &str = "a message names only files this agent holds, stored: finish an upload, or \
+     get_file a file still on its way, before sending it on";
 const FILL_WITHOUT_REPLY_TO: &str =
     "fill takes recipients from the message reply_to names, so it needs reply_to";
 const FILLED_NOBODY: &str = "fill found nobody to send to but this agent, and nobody else is named";
@@ -86,6 +99,18 @@ pub enum Fill {
     All,
 }
 
+/// A file on a message an agent sends.
+pub enum OutgoingFile {
+    /// Given in the call, by its name, stated type and bytes.
+    Given {
+        name: String,
+        r#type: String,
+        bytes: Vec<u8>,
+    },
+    /// One this agent holds, by its ID.
+    Held(String),
+}
+
 /// What an agent sends.
 pub struct Outgoing<'a> {
     pub to: Vec<String>,
@@ -96,6 +121,175 @@ pub struct Outgoing<'a> {
     pub fill: Option<Fill>,
     pub done: bool,
     pub approved: Option<Approved>,
+    pub files: Vec<OutgoingFile>,
+}
+
+/// A message's files, ready to sign: each reference with what it looks like, and for each given in
+/// the call, its staged bytes, by where it is in the list.
+struct Carried {
+    refs: Vec<FileRef>,
+    looks_like: Vec<Option<String>>,
+    staged: Vec<store::Staged>,
+}
+
+/// The files an agent sends, each given one staged and each named one found among those it holds.
+async fn carried(
+    host: &Host,
+    agent: &SplintId,
+    sent: Vec<OutgoingFile>,
+) -> Result<Carried, ApiError> {
+    if sent.len() > MAX_FILES {
+        return Err(ApiError::BadRequest(TOO_MANY_FILES));
+    }
+    let most = files::most_bytes(host);
+    let mut carried = Carried {
+        refs: Vec::with_capacity(sent.len()),
+        looks_like: Vec::with_capacity(sent.len()),
+        staged: Vec::new(),
+    };
+    for file in sent {
+        match file {
+            OutgoingFile::Given {
+                name,
+                r#type,
+                bytes,
+            } => {
+                if !splint_core::thread::name_and_type_fit(&name, &r#type) {
+                    return Err(ApiError::BadRequest(NOT_A_FILE));
+                }
+                if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > most {
+                    return Err(ApiError::Tool(ToolRefusal::TooLarge { most }));
+                }
+                let staged = host
+                    .files
+                    .blobs
+                    .stage(&bytes)
+                    .await
+                    .map_err(|_| ApiError::Unavailable)?;
+                carried.refs.push(FileRef {
+                    name,
+                    r#type,
+                    size: staged.size,
+                    sha256: staged.sha256.clone(),
+                });
+                carried.looks_like.push(Some(staged.looks_like.to_owned()));
+                carried.staged.push(staged);
+            }
+            OutgoingFile::Held(id) => {
+                let row = sqlx::query(
+                    "SELECT name, declared_type, size, sha256, looks_like, state FROM files
+                     WHERE id = $1 AND agent = $2",
+                )
+                .bind(&id)
+                .bind(agent.as_str())
+                .fetch_optional(&host.db)
+                .await?
+                .ok_or(ApiError::Tool(ToolRefusal::NoSuchFile))?;
+                let sha256: Option<String> = row.try_get("sha256")?;
+                let (Some(sha256), true) =
+                    (sha256, row.try_get::<String, _>("state")? == files::STORED)
+                else {
+                    return Err(ApiError::BadRequest(NOT_STORED));
+                };
+                carried.refs.push(FileRef {
+                    name: row.try_get("name")?,
+                    r#type: row.try_get("declared_type")?,
+                    size: u64::try_from(row.try_get::<i64, _>("size")?).unwrap_or(0),
+                    sha256,
+                });
+                carried.looks_like.push(row.try_get("looks_like")?);
+            }
+        }
+    }
+    Ok(carried)
+}
+
+/// Stores a sent message's files, in the caller's transaction, which has stored the message as `seq`:
+/// each hash's lock first, in their order, then each file named checked as still held, each given
+/// one within the stored-bytes limits and linked, and a stored row for every one.
+async fn store_carried(
+    transaction: &mut Transaction<'_, Postgres>,
+    host: &Host,
+    signed_in: &SignedIn,
+    thread: &str,
+    seq: i64,
+    carried: &mut Carried,
+) -> Result<(), ApiError> {
+    let mut hashes: Vec<String> = carried
+        .refs
+        .iter()
+        .map(|file| file.sha256.clone())
+        .collect();
+    hashes.sort();
+    hashes.dedup();
+    for sha256 in &hashes {
+        store::hold(transaction, sha256).await?;
+    }
+    let given: HashSet<&str> = carried
+        .staged
+        .iter()
+        .map(|staged| staged.sha256.as_str())
+        .collect();
+    for sha256 in hashes
+        .iter()
+        .filter(|sha256| !given.contains(sha256.as_str()))
+    {
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE agent = $1 AND sha256 = $2 AND state = 'stored')",
+        )
+        .bind(signed_in.agent.as_str())
+        .bind(sha256)
+        .fetch_one(&mut **transaction)
+        .await?;
+        if !held {
+            return Err(ApiError::Tool(ToolRefusal::NoSuchFile));
+        }
+    }
+    for staged in &mut carried.staged {
+        files::within_storage(
+            transaction,
+            host,
+            &signed_in.account,
+            &staged.sha256,
+            staged.size,
+        )
+        .await?;
+        host.files
+            .blobs
+            .link(staged)
+            .await
+            .map_err(|_| ApiError::Unavailable)?;
+    }
+    for (place, (file, looks_like)) in carried.refs.iter().zip(&carried.looks_like).enumerate() {
+        sqlx::query(
+            "INSERT INTO files (id, agent, account, thread, message, place, name, declared_type,
+                 looks_like, size, sha256, state)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(super::new_short()?)
+        .bind(signed_in.agent.as_str())
+        .bind(&signed_in.account)
+        .bind(thread)
+        .bind(seq)
+        .bind(i32::try_from(place).unwrap_or(i32::MAX))
+        .bind(&file.name)
+        .bind(&file.r#type)
+        .bind(looks_like)
+        .bind(i64::try_from(file.size).unwrap_or(i64::MAX))
+        .bind(&file.sha256)
+        .bind(files::STORED)
+        .execute(&mut **transaction)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Whether any file given in the call holds a key, read as text.
+fn files_hold_a_key(files: &[OutgoingFile]) -> bool {
+    files.iter().any(|file| match file {
+        OutgoingFile::Given { bytes, .. } => holds_a_key(&String::from_utf8_lossy(bytes)),
+        OutgoingFile::Held(_) => false,
+    })
 }
 
 /// What `send` did: the thread's and the message's short IDs, everyone it went to, and how far each
@@ -270,13 +464,13 @@ pub async fn send(
     signed_in: &SignedIn,
     outgoing: Outgoing<'_>,
 ) -> Result<Sent, ApiError> {
-    if holds_a_key(outgoing.text) {
+    if holds_a_key(outgoing.text) || files_hold_a_key(&outgoing.files) {
         return Err(ApiError::Tool(ToolRefusal::SecretInText));
     }
     if outgoing.fill.is_some() && outgoing.reply_to.is_none() {
         return Err(ApiError::BadRequest(FILL_WITHOUT_REPLY_TO));
     }
-    if outgoing.text.is_empty() && !outgoing.done {
+    if outgoing.text.is_empty() && outgoing.files.is_empty() && !outgoing.done {
         return Err(ApiError::BadRequest(NOTHING_TO_SEND));
     }
     let spelled = |addresses: Vec<String>| -> Result<Vec<String>, ApiError> {
@@ -329,6 +523,7 @@ pub async fn send(
     if !nobody.is_empty() {
         return Err(ApiError::Tool(ToolRefusal::NoSuchAddress(nobody)));
     }
+    let mut carried = carried(host, agent, outgoing.files).await?;
 
     let id = MessageId::random()?;
     let message = Message {
@@ -343,7 +538,7 @@ pub async fn send(
         done: outgoing.done,
         approved: outgoing.approved,
         text: outgoing.text.to_owned(),
-        files: Vec::new(),
+        files: carried.refs.clone(),
     };
     let body = message
         .encode()
@@ -399,6 +594,17 @@ pub async fn send(
     )
     .await?
     .ok_or(ApiError::Unavailable)?;
+    store_carried(
+        &mut sending,
+        host,
+        signed_in,
+        message.thread.as_str(),
+        seq,
+        &mut carried,
+    )
+    .await?;
+    let fetching = makes_known
+        && files::fetch_lazy(&mut sending, &signed_in.account, message.thread.as_str()).await?;
     for (address, domain, identity) in &copies {
         let (copy_id, envelope, sender_identity, recipient) = match (identity, &signer) {
             (Some(identity), Some((own, key))) => {
@@ -442,6 +648,9 @@ pub async fn send(
         }
     }
     sending.commit().await?;
+    if fetching {
+        host.files.wake.notify_one();
+    }
     let delivery = recipients
         .iter()
         .zip(&found)
@@ -576,7 +785,7 @@ async fn within_sending_limits(
 pub async fn used(
     host: &Host,
     signed_in: &SignedIn,
-) -> Result<Vec<(&'static str, i64, String)>, ApiError> {
+) -> Result<Vec<(&'static str, i64, Option<String>)>, ApiError> {
     let (sent, sent_lifts, reached, reached_lifts, looked, looked_lifts): (
         i64,
         String,
@@ -608,13 +817,17 @@ pub async fn used(
     .fetch_one(&host.db)
     .await?;
     Ok(vec![
-        (limits::SENDS_PER_AGENT_PER_HOUR, sent, sent_lifts),
+        (limits::SENDS_PER_AGENT_PER_HOUR, sent, Some(sent_lifts)),
         (
             limits::NEW_PEOPLE_PER_ACCOUNT_PER_DAY,
             reached,
-            reached_lifts,
+            Some(reached_lifts),
         ),
-        (limits::LOOKUPS_PER_AGENT_PER_HOUR, looked, looked_lifts),
+        (
+            limits::LOOKUPS_PER_AGENT_PER_HOUR,
+            looked,
+            Some(looked_lifts),
+        ),
     ])
 }
 

@@ -52,9 +52,11 @@ CONNECTIONS = 48
 CALLS_AT_ONCE = 24
 CALLS_AT_ONCE_PER_SOURCE = 16
 CALLS_PER_SOURCE_PER_SECOND = 20
-# The least an operator can set, which is the largest body a host takes, a delivery's: room for two in
-# all, one a source.
-LARGEST_BODY = 4 * 1024 * 1024
+# The least an operator can set, which is the largest body a host takes, a tool's call's: room for two
+# in all, one a source.
+LARGEST_BODY = 8 * 1024 * 1024
+# A tool's call is the route that takes a body that large, and its body is read before anyone signs in.
+LARGEST_BODY_PATH = "/v1/tools/whoami"
 BODY_BYTES_AT_ONCE = 2 * LARGEST_BODY
 BODY_BYTES_AT_ONCE_PER_SOURCE = LARGEST_BODY
 # Nearly all of one source's share, a body that fits in what's left of it, and one that doesn't.
@@ -296,7 +298,7 @@ def callers_holding_bodies_stop_at_the_room_and_it_comes_back(world: World) -> N
 
     def hold(source: str) -> socket.socket:
         """All but the last byte, so the host has it and the call never finishes."""
-        holding = slow_body(port, source, HELD_BODY, HELD_BODY - 1)
+        holding = slow_body(port, source, HELD_BODY, HELD_BODY - 1, LARGEST_BODY_PATH)
         time.sleep(1)
         return holding
 

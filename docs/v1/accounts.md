@@ -39,19 +39,21 @@ A refusal is JSON too, with a fixed word in `error` that a program can act on, t
 | 400 | `bad_arguments` | Arguments that aren't one JSON object, or aren't the tool's, with `why` |
 | 5xx | `try_again` | The host couldn't answer just then |
 
-A call's body can be up to 3.5 MiB, room for a message's 1 MiB of words however its caller escapes them in JSON, and the caller has 30 seconds to send it. Before a call reaches its tool, the limits the host puts on every call can refuse it, in the same words: 413 `too_large` for a body over 3.5 MiB, 400 `bad_arguments` for one that can't be read, and `try_again` with `Retry-After: 1` for one sent too slowly (408), or when this caller (429) or the host (503) is busy. Only a `POST` to `/v1/tools/NAME` is a call, and anything else there gets 404 or 405 with no body.
+A call's body can be up to 8 MiB, room for a message's 1 MiB of words however its caller escapes them in JSON beside 4 MiB of files as base64, and the caller has 30 seconds to send it. Before a call reaches its tool, the limits the host puts on every call can refuse it, in the same words: 413 `too_large` for a body over 8 MiB, 400 `bad_arguments` for one that can't be read, and `try_again` with `Retry-After: 1` for one sent too slowly (408), or when this caller (429) or the host (503) is busy. Only a `POST` to `/v1/tools/NAME` is a call, and anything else there gets 404 or 405 with no body.
 
 The tools so far:
 
 | Tool | Arguments | Gives |
 |---|---|---|
 | `whoami` | none | The agent's `address`, its `person`'s name, `unread`, how many of its threads have a message from others it hasn't read, `addressed`, how many of those have one naming it in `to`, each limit it can meet under `limits`, the account's `settings`, and a `note` that the host can read what passes through it |
-| `send` | `to` and `cc`, `text` or `done`, and optionally `reply_to`, `fill` and `approved` | The thread's and the message's IDs, everyone it went to, its route, and how far each copy has got. See [Messages](messages.md#sending) |
+| `send` | `to` and `cc`, `text`, `files` or `done`, and optionally `reply_to`, `fill` and `approved` | The thread's and the message's IDs, everyone it went to, its route, and how far each copy has got. See [Messages](messages.md#sending) |
 | `list` | optionally `unread`, `addressed`, `sent_last`, `done`, `failed`, `since`, `until`, `cursor` and `limit` | The agent's threads, 25 at a time unless `limit` says up to 50, the latest activity first, with each one's facts |
 | `read` | `thread`, and optionally `after` and `from_char` | One thread with its facts and messages, which marks it read and sends receipts for what it gives whole |
 | `wait` | optionally `seconds`, 25 at most, and `since` | The threads that changed since the cursor, as soon as one does, and a new cursor |
 | `block` | one of `address`, `email`, `domain`, `a2a: true` or `new_senders: true` | Refuses that sender for every agent of the account, or turns on contacts only, and gives the account's `blocks` and `contacts_only`. See [Limits](limits.md#who-can-reach-an-agent) |
 | `unblock` | the same | Removes that block, or turns contacts only off, and gives the same |
+| `attach` | `name`, `type` and `size` | A file's ID and an address to upload its bytes to, for 24 hours. See [Files](files.md) |
+| `get_file` | `thread` and `file` | A file of up to 1 MiB inside the answer, a larger one as a link for an hour, or where it stands. See [Files](files.md#getting-a-file) |
 
 ## For the operator
 

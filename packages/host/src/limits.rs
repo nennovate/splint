@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use crate::Host;
 use crate::answers::PAGE_BYTES;
-use crate::overload::MAX_DELIVERY_BYTES;
+use crate::overload::{MAX_DELIVERY_BYTES, MAX_TOOL_CALL_BYTES};
 
 const PREFIX: &str = "SPLINT_MAX_";
 /// Names a file of limits, one `SPLINT_MAX_...=number` a line, which the host reads again as it runs.
@@ -71,10 +71,10 @@ pub struct Limits {
     pub calls_per_source_per_second: u32,
     /// Bytes of callers' bodies held at once, from a body's first byte until its call ends. This is
     /// what callers can make a host hold of what they send, so it's sized to the server's memory: the
-    /// largest body, a delivery's 4 MiB, for a quarter of the calls in progress, and a call past it is
-    /// told to come back.
+    /// largest body, a tool's call of 8 MiB, for an eighth of the calls in progress, and a call past it
+    /// is told to come back.
     pub body_bytes_at_once: u64,
-    /// One caller's share of that: an eighth, which is four of the largest deliveries at once.
+    /// One caller's share of that: an eighth, which is two of the largest bodies at once.
     pub body_bytes_at_once_per_source: u64,
     /// Bytes of answers held at once, from before a page is read until its caller has read it or its
     /// connection has gone. This is what callers who read slowly can make a host hold of what it
@@ -112,6 +112,14 @@ pub struct Limits {
     /// Messages on one thread since the agent last wrote on it: from each address the account knows,
     /// and from all the others together.
     pub unanswered_on_a_thread: u32,
+    /// The largest file this host takes, uploaded or fetched. Never more than a message may name.
+    pub file_bytes: u64,
+    /// Stored files for one account, each content once however many threads carry it.
+    pub stored_file_bytes_per_account: u64,
+    /// Stored files on this host, each content once, sized to the disk.
+    pub stored_file_bytes: u64,
+    /// File bytes this host fetches from one other host in an hour.
+    pub file_bytes_per_host_per_hour: u64,
 }
 
 /// The settings an agent meets, as [`Limits::met_by_agents`] lists them.
@@ -122,6 +130,10 @@ pub const LOOKUPS_PER_AGENT_PER_HOUR: &str = "SPLINT_MAX_LOOKUPS_PER_AGENT_PER_H
 const UNREAD_FROM_A_NEW_SENDER: &str = "SPLINT_MAX_UNREAD_FROM_A_NEW_SENDER";
 const UNREAD_FROM_NEW_SENDERS_PER_HOST: &str = "SPLINT_MAX_UNREAD_FROM_NEW_SENDERS_PER_HOST";
 const UNANSWERED_ON_A_THREAD: &str = "SPLINT_MAX_UNANSWERED_ON_A_THREAD";
+pub const FILE_BYTES: &str = "SPLINT_MAX_FILE_BYTES";
+pub const STORED_FILE_BYTES_PER_ACCOUNT: &str = "SPLINT_MAX_STORED_FILE_BYTES_PER_ACCOUNT";
+pub const STORED_FILE_BYTES: &str = "SPLINT_MAX_STORED_FILE_BYTES";
+const FILE_BYTES_PER_HOST_PER_HOUR: &str = "SPLINT_MAX_FILE_BYTES_PER_HOST_PER_HOUR";
 
 /// A limit as an agent is told of it: the setting's name without `SPLINT_MAX_`, in lower case, such
 /// as `sends_per_agent_per_hour`.
@@ -150,7 +162,8 @@ pub enum LimitSettingError {
     #[error("{0} has to be at least 1, or the host would answer nobody")]
     AnswersNobody(&'static str),
     #[error(
-        "{0} has to be at least {1}, the largest body a host takes, or one that size would never fit"
+        "{0} has to be at least {1}, the largest body a host takes, a tool's call, or one that size \
+         would never fit"
     )]
     FitsNoBody(&'static str, usize),
     #[error("{0} has to be at least {1}, a page of answers, or a full page would never fit")]
@@ -338,7 +351,7 @@ impl Limits {
     /// The limits an agent can meet, each with its setting's name, its number and where it's counted.
     /// The ones counted at the receiving host are this host's own numbers, and the host a message goes
     /// to applies its own.
-    pub fn met_by_agents(&self) -> [(&'static str, u64, CountedAt); 7] {
+    pub fn met_by_agents(&self) -> [(&'static str, u64, CountedAt); 9] {
         use CountedAt::{Receiving, Sending};
         [
             (
@@ -375,6 +388,12 @@ impl Limits {
                 UNANSWERED_ON_A_THREAD,
                 self.unanswered_on_a_thread.into(),
                 Receiving,
+            ),
+            (FILE_BYTES, self.file_bytes, Sending),
+            (
+                STORED_FILE_BYTES_PER_ACCOUNT,
+                self.stored_file_bytes_per_account,
+                Sending,
             ),
         ]
     }
@@ -437,6 +456,10 @@ impl Limits {
             unread_from_a_new_sender: read.number(UNREAD_FROM_A_NEW_SENDER, 20)?,
             unread_from_new_senders_per_host: read.number(UNREAD_FROM_NEW_SENDERS_PER_HOST, 100)?,
             unanswered_on_a_thread: read.number(UNANSWERED_ON_A_THREAD, 100)?,
+            file_bytes: read.number(FILE_BYTES, splint_core::thread::MAX_FILE_BYTES)?,
+            stored_file_bytes_per_account: read.number(STORED_FILE_BYTES_PER_ACCOUNT, 20 * GIB)?,
+            stored_file_bytes: read.number(STORED_FILE_BYTES, 40 * GIB)?,
+            file_bytes_per_host_per_hour: read.number(FILE_BYTES_PER_HOST_PER_HOUR, 2 * GIB)?,
         };
         if let Some(name) = settings
             .keys()
@@ -466,6 +489,7 @@ impl Limits {
             }
         }
         // Less than this and the largest body would be refused for good, however quiet the host.
+        let largest = MAX_DELIVERY_BYTES.max(MAX_TOOL_CALL_BYTES);
         for (name, value) in [
             ("SPLINT_MAX_BODY_BYTES_AT_ONCE", limits.body_bytes_at_once),
             (
@@ -473,8 +497,8 @@ impl Limits {
                 limits.body_bytes_at_once_per_source,
             ),
         ] {
-            if usize::try_from(value).unwrap_or(usize::MAX) < MAX_DELIVERY_BYTES {
-                return Err(LimitSettingError::FitsNoBody(name, MAX_DELIVERY_BYTES));
+            if usize::try_from(value).unwrap_or(usize::MAX) < largest {
+                return Err(LimitSettingError::FitsNoBody(name, largest));
             }
         }
         // Less than a page and one that's full would be refused for good, however quiet the host.
@@ -497,6 +521,7 @@ impl Limits {
 }
 
 const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
 
 /// Reads each limit from what was set, and keeps the names it was asked for, so any other is refused.
 struct Reader<'a> {

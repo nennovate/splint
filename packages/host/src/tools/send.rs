@@ -1,8 +1,14 @@
-//! `send`: one message, to the addresses in `to` and `cc`, with words, a done mark or both. Without
-//! `reply_to` it starts a thread, and with it, it goes on the thread of the message it names. `fill`
-//! takes recipients from that message. It answers with the thread's and the message's IDs, everyone it
-//! went to, and how far each copy has got.
+//! `send`: one message, to the addresses in `to` and `cc`, with words, files, a done mark or any of
+//! them. Without `reply_to` it starts a thread, and with it, it goes on the thread of the message it
+//! names. `fill` takes recipients from that message. It answers with the thread's and the message's
+//! IDs, everyone it went to, and how far each copy has got.
+//!
+//! A file is written in the call as `{name, type, text}`, encoded in it as `{name, type, data_base64}`
+//! of up to 4 MiB once decoded, or named as `{file}`: one this agent staged with `attach` and
+//! uploaded, or received.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use splint_core::thread::Approved;
@@ -10,8 +16,9 @@ use splint_core::thread::Approved;
 use super::{Answer, Caller, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
+use crate::files::INLINE_IN_BYTES;
 use crate::threads::SPLINT_ROUTE;
-use crate::threads::send::{self, Fill, Outgoing};
+use crate::threads::send::{self, Fill, Outgoing, OutgoingFile};
 
 pub const TOOL: Tool = Tool {
     name: "send",
@@ -36,6 +43,75 @@ impl Addresses {
     }
 }
 
+const NOT_BASE64: &str = "data_base64 is standard base64, of up to 4 MiB once decoded";
+
+/// A file written in the call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    name: String,
+    r#type: String,
+    text: String,
+}
+
+/// A file's bytes, encoded in the call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Encoded {
+    name: String,
+    r#type: String,
+    data_base64: String,
+}
+
+/// A file this agent holds, by its ID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FileArgument {
+    Written(Written),
+    Encoded(Encoded),
+    Named(Named),
+}
+
+impl FileArgument {
+    fn outgoing(self) -> Result<OutgoingFile, ApiError> {
+        Ok(match self {
+            Self::Written(Written { name, r#type, text }) => OutgoingFile::Given {
+                name,
+                r#type,
+                bytes: text.into_bytes(),
+            },
+            Self::Encoded(Encoded {
+                name,
+                r#type,
+                data_base64,
+            }) => {
+                // Checked before decoding, so a huge string isn't decoded only to be refused.
+                if data_base64.len() > INLINE_IN_BYTES.div_ceil(3) * 4 {
+                    return Err(ApiError::BadRequest(NOT_BASE64));
+                }
+                let bytes = STANDARD
+                    .decode(data_base64)
+                    .map_err(|_| ApiError::BadRequest(NOT_BASE64))?;
+                if bytes.len() > INLINE_IN_BYTES {
+                    return Err(ApiError::BadRequest(NOT_BASE64));
+                }
+                OutgoingFile::Given {
+                    name,
+                    r#type,
+                    bytes,
+                }
+            }
+            Self::Named(Named { file }) => OutgoingFile::Held(file),
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
@@ -48,6 +124,8 @@ struct Arguments {
     #[serde(default)]
     done: bool,
     approved: Option<Approved>,
+    #[serde(default)]
+    files: Vec<FileArgument>,
 }
 
 fn handler<'a>(host: &'a Host, caller: &'a Caller, arguments: Value) -> Answer<'a> {
@@ -63,7 +141,12 @@ async fn send(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         fill,
         done,
         approved,
+        files,
     } = super::arguments(arguments)?;
+    let files = files
+        .into_iter()
+        .map(FileArgument::outgoing)
+        .collect::<Result<Vec<_>, _>>()?;
     let outgoing = Outgoing {
         to: Addresses::listed(to),
         cc: Addresses::listed(cc),
@@ -72,6 +155,7 @@ async fn send(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
         fill,
         done,
         approved,
+        files,
     };
     let sent = send::send(host, &caller.signed_in, outgoing).await?;
     Ok(ToolResult {

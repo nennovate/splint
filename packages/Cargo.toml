@@ -16,6 +16,8 @@ axum = "0.8"
 # Splint's own decoding of hostile input names the plain engine, so it needs no `simd-unsafe`. hyper-util
 # still turns base64's default features on for itself, so the SIMD code is built in but not used here.
 base64 = { version = "0.23", default-features = false, features = ["std"] }
+# The body trait's frame type, so the host can stream a file it serves from disk without holding it.
+http-body = "1"
 # The pieces `axum::serve` is made of, already built for it, named so a host can set what that leaves out.
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "server", "service", "tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
@@ -24,7 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 

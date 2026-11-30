@@ -7,7 +7,9 @@
 //! Every call is signed in through [`authenticate`], which looks the key up each time, so a sign-in
 //! that's gone is refused at its next call.
 
+mod attach;
 mod block;
+mod get_file;
 mod list;
 mod read;
 mod send;
@@ -76,6 +78,8 @@ static TABLE: &[Tool] = &[
     wait::TOOL,
     block::TOOL,
     unblock::TOOL,
+    attach::TOOL,
+    get_file::TOOL,
 ];
 
 pub fn routes() -> Router<Arc<Host>> {
@@ -143,7 +147,8 @@ fn refused(status: StatusCode, error: &'static str, why: Option<&'static str>) -
     (status, Json(Refusal { error, why })).into_response()
 }
 
-fn refusal(error: ApiError) -> Response {
+/// A refusal in the words tools refuse with, which the routes that carry files' bytes answer in too.
+pub fn refusal(error: ApiError) -> Response {
     match error {
         ApiError::Unauthorized => refused(StatusCode::UNAUTHORIZED, "unauthorized", None),
         ApiError::BadRequest(why) => refused(StatusCode::BAD_REQUEST, "bad_arguments", Some(why)),

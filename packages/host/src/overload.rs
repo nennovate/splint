@@ -13,8 +13,9 @@
 //! callers can make a host hold before a route has seen anything. What a route answers with has room
 //! of its own, in `answers`.
 //!
-//! A delivery and a tool's call carry the most, a message of up to 1 MiB of words, so each has a cap
-//! of its own, and 30 seconds to send it. Every other route takes what it always did. A tool's caller
+//! A delivery and a tool's call carry the most, a message of up to 1 MiB of words and a call's files
+//! too, so each has a cap of its own, and 30 seconds to send it. The routes that carry a file's bytes
+//! stream them, and sit outside this, in `files::routes`. Every other route takes what it always did. A tool's caller
 //! is refused here in the words its tools refuse with.
 //!
 //! A call that only waits, once it's checked, gives its places back while it waits, through the
@@ -59,8 +60,8 @@ const BODY_DEADLINE: Duration = Duration::from_secs(10);
 /// A delivery: an envelope of up to 3 MiB, with the sender's identity and the sending host's proof.
 pub const MAX_DELIVERY_BYTES: usize = 4 * 1024 * 1024;
 /// A tool's call: up to 1 MiB of words, which JSON can triple, as a caller that writes each character
-/// outside ASCII as a `\u` escape does, and its other arguments.
-pub const MAX_TOOL_CALL_BYTES: usize = 3 * 1024 * 1024 + 512 * 1024;
+/// outside ASCII as a `\u` escape does, beside files given in the call, of up to 4 MiB as base64.
+pub const MAX_TOOL_CALL_BYTES: usize = 8 * 1024 * 1024;
 /// For a delivery or a tool's call, which can be large, on a slow line.
 const LARGE_BODY_DEADLINE: Duration = Duration::from_secs(30);
 const DELIVER_PATH: &str = "/v0/deliver";

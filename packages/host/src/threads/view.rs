@@ -60,6 +60,9 @@ const THREAD: &str = "
         mine.seq AS mine_seq, mine.short AS mine_id, mine.stored_at AS mine_at,
         coalesce(mine.failed, FALSE) AS failed,
         marked.marked_by, marked.stored_at AS marked_at, marked.after AS marked_after,
+        (SELECT count(*) FROM files AS f
+         WHERE f.agent = t.agent AND f.thread = t.id AND f.state IN ('fetching', 'lazy'))
+            AS files_not_ready,
         ARRAY(SELECT DISTINCT named.address FROM messages AS w,
                   unnest(array_append(w.addressed_to || w.copied_to, w.author)) AS named(address)
               WHERE w.agent = t.agent AND w.thread = t.id AND named.address <> $2
@@ -231,6 +234,13 @@ pub struct Facts {
     /// This agent's latest message failed for at least one recipient.
     #[serde(skip_serializing_if = "is_false")]
     failed: bool,
+    /// Files on it that are still to be fetched, or lazy.
+    #[serde(skip_serializing_if = "is_zero")]
+    files_not_ready: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 /// The latest message on a thread, as a list shows it.
@@ -349,6 +359,7 @@ impl ThreadRow {
                     sent_last: latest_from_me.unwrap_or(false),
                     done,
                     failed: row.try_get("failed")?,
+                    files_not_ready: row.try_get("files_not_ready")?,
                 },
                 latest,
                 your_latest,
@@ -548,13 +559,58 @@ struct Shown {
     delivery: Vec<Delivery>,
 }
 
-/// A file a message names, by what can be checked of it, with what its sender named it under
+/// A file a message names, by what can be checked of it: its ID here, which `get_file` takes, where it
+/// stands and what its bytes look like once they're here, with what its sender named it under
 /// `untrusted`.
 #[derive(Serialize)]
 struct ShownFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     size: u64,
     sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    looks_like: Option<String>,
     untrusted: UntrustedFile,
+}
+
+/// This host's row for a file on a message: its ID, state, why it failed and what it looks like.
+struct FileHere {
+    file: String,
+    state: String,
+    reason: Option<String>,
+    looks_like: Option<String>,
+}
+
+/// The rows for the files on these messages, by message and place.
+async fn files_here<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    agent: &SplintId,
+    messages: &[i64],
+) -> Result<HashMap<(i64, i32), FileHere>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT message, place, id, state, failure, looks_like FROM files
+         WHERE agent = $1 AND message = ANY($2)",
+    )
+    .bind(agent.as_str())
+    .bind(messages)
+    .fetch_all(db)
+    .await?;
+    let mut here = HashMap::new();
+    for row in &rows {
+        here.insert(
+            (row.try_get("message")?, row.try_get("place")?),
+            FileHere {
+                file: row.try_get("id")?,
+                state: row.try_get("state")?,
+                reason: row.try_get("failure")?,
+                looks_like: row.try_get("looks_like")?,
+            },
+        );
+    }
+    Ok(here)
 }
 
 /// A thread with its messages, as `read` gives it.
@@ -647,6 +703,11 @@ pub async fn read(
         }
     }
     let mut delivered = deliveries(&mut *reading, agent, &mine).await?;
+    let mut seqs = Vec::with_capacity(rows.len());
+    for row in &rows {
+        seqs.push(row.try_get::<i64, _>("seq")?);
+    }
+    let mut files_held = files_here(&mut *reading, agent, &seqs).await?;
 
     let mut messages = Vec::new();
     let mut room = answers::PAGE_BYTES;
@@ -667,7 +728,7 @@ pub async fn read(
         let (piece, ends) = cut_to_fit(&piece);
         let seq: i64 = row.try_get("seq")?;
         let delivery = delivered.remove(&seq).unwrap_or_default();
-        let message = shown(row, &me, piece, !ends, delivery)?;
+        let message = shown(row, &me, piece, !ends, delivery, &mut files_held)?;
         let bytes = serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len());
         // The first goes in however long, so a read always moves on.
         if bytes > room && place > 0 {
@@ -784,19 +845,31 @@ fn shown(
     piece: String,
     cut: bool,
     delivery: Vec<Delivery>,
+    files_held: &mut HashMap<(i64, i32), FileHere>,
 ) -> Result<Shown, ApiError> {
     let from_me: bool = row.try_get("from_me")?;
     let approved: Option<String> = row.try_get("approved")?;
     let text = (!piece.is_empty()).then(|| shown_text(&piece));
+    let seq: i64 = row.try_get("seq")?;
     let files = super::stored_files(row.try_get::<Option<String>, _>("files")?.as_deref())
         .into_iter()
-        .map(|file| ShownFile {
-            size: file.size,
-            sha256: file.sha256,
-            untrusted: UntrustedFile {
-                name: with_hidden_shown(&file.name),
-                r#type: file.r#type,
-            },
+        .enumerate()
+        .map(|(place, file)| {
+            let here = files_held.remove(&(seq, i32::try_from(place).unwrap_or(i32::MAX)));
+            ShownFile {
+                file: here.as_ref().map(|here| here.file.clone()),
+                state: here
+                    .as_ref()
+                    .map_or_else(|| crate::files::GONE.to_owned(), |here| here.state.clone()),
+                reason: here.as_ref().and_then(|here| here.reason.clone()),
+                size: file.size,
+                sha256: file.sha256,
+                looks_like: here.and_then(|here| here.looks_like),
+                untrusted: UntrustedFile {
+                    name: with_hidden_shown(&file.name),
+                    r#type: with_hidden_shown(&file.r#type),
+                },
+            }
         })
         .collect();
     let to: Vec<String> = row.try_get("addressed_to")?;

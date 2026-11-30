@@ -14,6 +14,7 @@ mod counts;
 mod database;
 mod delivery;
 mod destinations;
+mod files;
 mod front;
 mod host_identity;
 mod limits;
@@ -91,6 +92,8 @@ pub struct Host {
     pub kept_names: accounts::names::KeptNames,
     /// What the keys this host keeps for its accounts are sealed under.
     pub keeping: splint_core::KeepingKey,
+    /// Where file bytes are kept, and the transfers of them going on.
+    pub files: files::Files,
 }
 
 impl Host {
@@ -116,6 +119,7 @@ impl Host {
             waits: waits::Waits::new(1),
             kept_names: accounts::names::KeptNames::default(),
             keeping: splint_core::KeepingKey::generate()?,
+            files: files::Files::new(std::env::temp_dir(), Duration::from_secs(1)),
         })
     }
 }
@@ -151,6 +155,8 @@ pub struct Settings {
     cleanup_every: Duration,
     keep_threads: Duration,
     kept_names: accounts::names::KeptNames,
+    files_dir: PathBuf,
+    keep_files: Duration,
 }
 
 /// Reads them as a start does, and refuses the first that's wrong by its name. `splint-host check`
@@ -220,6 +226,8 @@ pub fn settings() -> Result<Settings, Stopped> {
     };
     let keep_threads =
         operator::keep_threads_from(env::var(operator::KEEP_THREADS_SETTING).ok().as_deref())?;
+    let key_file = PathBuf::from(required(own_id::KEY_FILE_SETTING)?);
+    let (files_dir, keep_files) = files::settings(&key_file)?;
     Ok(Settings {
         domain,
         peers,
@@ -230,11 +238,13 @@ pub fn settings() -> Result<Settings, Stopped> {
         limits,
         limits_file,
         database_url: required(database::SETTING)?,
-        key_file: PathBuf::from(required(own_id::KEY_FILE_SETTING)?),
+        key_file,
         new_host_key,
         cleanup_every,
         keep_threads,
         kept_names: accounts::names::KeptNames::at_start()?,
+        files_dir,
+        keep_files,
     })
 }
 
@@ -256,6 +266,8 @@ async fn serve() -> Result<(), Stopped> {
         cleanup_every,
         keep_threads,
         kept_names,
+        files_dir,
+        keep_files,
     } = settings()?;
     let connections = connections::within_file_limit(limits.connections);
     // Held calls take connections, so they never take more than half, whatever the setting.
@@ -271,6 +283,7 @@ async fn serve() -> Result<(), Stopped> {
     sqlx::raw_sql(accounts::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(threads::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(delivery::SCHEMA).execute(&db).await?;
+    sqlx::raw_sql(files::SCHEMA).execute(&db).await?;
     host_identity::accept_new_keys(&db, &env::var("SPLINT_REPIN_PEERS").unwrap_or_default())
         .await?;
     host_identity::accept_new_keys_named(&db, peers.repin()).await?;
@@ -287,6 +300,12 @@ async fn serve() -> Result<(), Stopped> {
     own_id::keep(&db, own.identity()).await?;
     own_id::warn_while_no_code(&own);
     let keeping = accounts::keeping_at_start(&db, &key_file).await?;
+    let files = files::Files::new(files_dir, keep_files);
+    files
+        .blobs
+        .ready()
+        .await
+        .map_err(|error| SettingError::CantUse(files::FILES_DIR_SETTING, error))?;
 
     let host = Arc::new(Host {
         clock: clock::CleanupClock::load(&db).await?,
@@ -303,6 +322,7 @@ async fn serve() -> Result<(), Stopped> {
         waits: waits::Waits::new(waits_at_once),
         kept_names,
         keeping,
+        files,
     });
 
     if let Some(file) = peers_file {
@@ -317,6 +337,8 @@ async fn serve() -> Result<(), Stopped> {
         cleanup_every,
         keep_threads,
     ));
+    tokio::spawn(files::run_cleanup(host.clone(), cleanup_every));
+    tokio::spawn(files::fetch::run_worker(host.clone()));
     tokio::spawn(clock::run_keeper(host.clone(), cleanup_every));
     tokio::spawn(waits::run_listener(host.clone()));
     match limits_file {
@@ -335,7 +357,7 @@ async fn serve() -> Result<(), Stopped> {
         ),
     }
 
-    let app = Router::new()
+    let buffered = Router::new()
         .merge(front::routes())
         .merge(host_identity::routes())
         .merge(delivery::routes())
@@ -343,7 +365,7 @@ async fn serve() -> Result<(), Stopped> {
         .merge(release::routes(release))
         .merge(tools::routes())
         // `overload` has read each body under its own route's cap by here, so this is only the largest.
-        .layer(DefaultBodyLimit::max(overload::MAX_DELIVERY_BYTES))
+        .layer(DefaultBodyLimit::max(overload::MAX_TOOL_CALL_BYTES))
         .layer(middleware::map_response(api_error::fixed_words_only))
         .layer(middleware::from_fn_with_state(
             host.answers.clone(),
@@ -352,7 +374,14 @@ async fn serve() -> Result<(), Stopped> {
         .layer(middleware::from_fn_with_state(
             Arc::new(overload::CallGuard::new(&limits, MAX_REQUEST_BYTES)),
             overload::limit_calls,
-        ))
+        ));
+    // A file's bytes stream through, so these routes are outside what holds a whole body or answer,
+    // and count their own transfers.
+    let streamed =
+        files::routes::routes().layer(middleware::map_response(api_error::fixed_words_only));
+    let app = Router::new()
+        .merge(buffered)
+        .merge(streamed)
         .layer(middleware::from_fn(release::one_protocol))
         .with_state(host);
     let listener = tokio::net::TcpListener::bind(&listen)
