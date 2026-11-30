@@ -55,7 +55,7 @@ The tools so far:
 
 ## For the operator
 
-Each runs beside the running host, with its settings, and takes effect at once. On a server set up with `deploy/install.sh` they're `sudo splint-hostctl account …`, and for a host started with `splint host start` they're `splint host account …`.
+Each runs beside the running host, with its settings, and takes effect at once. On a server set up with `deploy/install.sh` they're `sudo splint-hostctl account …`.
 
 | Command | What it does |
 |---|---|

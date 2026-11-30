@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Enforce the repo rules that compilers and linters can't: see AGENTS.md."""
 
-import json
 import re
 import subprocess
 import sys
@@ -41,7 +40,7 @@ OTHER_REPOSITORY = re.compile(
 )
 TEXT_SUFFIXES = {
     ".md", ".rs", ".py", ".ts", ".js", ".mjs", ".toml", ".json", ".yml", ".yaml", ".sh", ".mk",
-    ".txt", ".html", ".css", ".service", ".timer", ".env", ".ps1", ".mdc",
+    ".txt", ".html", ".css", ".service", ".timer", ".env",
 }
 # A group switches off what's in it, and `disallowed_methods` is warn-level, so it's in `warnings`,
 # `clippy::all` and `clippy::style`.
@@ -52,16 +51,8 @@ LINT_ESCAPE = re.compile(
 )
 # The one file that opens a database transaction directly, on a task no caller can cancel.
 OPENS_TRANSACTIONS = Path("packages/host/src/database.rs")
-# The two files allowed `unsafe`, each approved by Nenye as AGENTS.md requires: the Mac security
-# chip's two calls into Apple's Objective-C types (2026-11-14), and the Windows calls the standard
-# library lacks (PR 864, 2026-11-16).
-# The workspace denies `unsafe` rather than forbidding it, so this list is what keeps it out elsewhere:
-# a `deny` can be lifted by an attribute a macro builds, which no pattern can see, so the keyword
-# itself is refused, as no unsafe code can be written without it.
-UNSAFE_ALLOWED = {
-    Path("packages/owner-key/src/chip/bridge.rs"),
-    Path("packages/splint-core/src/private_files/windows.rs"),
-}
+# No file may use `unsafe`. The workspace forbids it, and the keyword itself is refused here too, as no
+# unsafe code can be written without it, so a lint lifted where no pattern sees it still lets none in.
 UNSAFE_KEYWORD = re.compile(r"\bunsafe\b")
 # Rust's literals, which `rust_code` blanks. Each starts where a token does, as words are taken whole.
 RAW_STRING = re.compile(r'[bc]?r(#*)"')
@@ -78,11 +69,6 @@ PLAIN_PATH = re.compile(r'#\s*\[\s*path\s*=\s*"(\d+)"\s*\]')
 # A meta item a macro fills in, as in `#[$attribute]`, can be a `path` no pattern sees.
 BUILT_META = re.compile(r"[\[(,]\s*\$")
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
-# Adapters hold no key and sign nothing, so they have no reason to reach for any of these.
-CRYPTO_IN_ADAPTER = re.compile(
-    r"node:crypto|require\(\s*['\"]crypto|from\s+['\"]crypto|\bwebcrypto\b|crypto\.subtle|\bopenssl\b|\bcreate(Sign|Verify|Hmac)\b"
-)
-EXACT_VERSION = re.compile(r"\d+\.\d+\.\d+")
 # AGENTS.md's first rule for wrong use: network bytes become one of these only by passing verification.
 # A struct literal can't get round private fields, but a new `pub fn` could, and no test would see it.
 VERIFIED_TYPES = {
@@ -105,7 +91,7 @@ def repo_files() -> list[Path]:
 def check_runtime_references(path: Path, text: str) -> list[str]:
     match = RUNTIME_NAMES.search(text) or RUNTIME_NAMES.search(str(path))
     if match:
-        return [f"{path}: names runtime or vendor '{match.group(0)}'; that belongs in adapters/"]
+        return [f"{path}: names runtime or vendor '{match.group(0)}', which nothing in packages/ may"]
     return []
 
 
@@ -203,17 +189,12 @@ def check_source_paths(path: Path, text: str, rust_files: set[Path]) -> list[str
 
 
 def check_unsafe(path: Path, code: str) -> list[str]:
-    if path in UNSAFE_ALLOWED or not UNSAFE_KEYWORD.search(code):
-        return []
-    allowed = ", ".join(sorted(map(str, UNSAFE_ALLOWED)))
-    return [f"{path}: uses unsafe, which only {allowed} may"]
+    return [f"{path}: uses unsafe, which nothing here may"] if UNSAFE_KEYWORD.search(code) else []
 
 
 def check_lint_escapes(path: Path, text: str) -> list[str]:
     problems = []
     for match in LINT_ESCAPE.finditer(rust_code(text)):
-        if match.group(2) == "unsafe_code" and path in UNSAFE_ALLOWED:
-            continue
         if match.group(2) == "clippy::disallowed_methods" and path == OPENS_TRANSACTIONS:
             continue
         problems.append(f"{path}: switches off a required lint: {match.group(0)}")
@@ -274,25 +255,6 @@ def check_workspace_in_scope(manifests: list[Path]) -> list[str]:
     ]
 
 
-def check_adapter_manifest(path: Path, allowed: set[str], files: list[Path]) -> list[str]:
-    manifest = json.loads(path.read_text())
-    named = {**manifest.get("dependencies", {}), **manifest.get("devDependencies", {})}
-    problems = []
-    for name, version in named.items():
-        if name not in allowed:
-            problems.append(f"{path}: dependency '{name}' isn't in {ALLOWED_DEPENDENCIES}")
-        if not EXACT_VERSION.fullmatch(version):
-            problems.append(f"{path}: dependency '{name}' must be pinned to an exact version")
-    if named and path.with_name("package-lock.json") not in files:
-        problems.append(f"{path}: needs a package-lock.json, or what's installed can change")
-    return problems
-
-
-def check_no_crypto_in_adapter(path: Path, text: str) -> list[str]:
-    match = CRYPTO_IN_ADAPTER.search(text)
-    return [f"{path}: adapters use no crypto, but this has '{match.group(0)}'"] if match else []
-
-
 def check_verified_types(path: Path, text: str) -> list[str]:
     if path not in VERIFIED_TYPES:
         return []
@@ -308,15 +270,14 @@ def check_verified_types(path: Path, text: str) -> list[str]:
     ]
 
 
-def allowed_dependencies() -> tuple[set[str], set[str], list[str]]:
-    tables = tomllib.loads(ALLOWED_DEPENDENCIES.read_text())
-    listed, adapter = tables.get("dependencies", {}), tables.get("adapter-dependencies", {})
+def allowed_dependencies() -> tuple[set[str], list[str]]:
+    listed = tomllib.loads(ALLOWED_DEPENDENCIES.read_text()).get("dependencies", {})
     problems = [
         f"{ALLOWED_DEPENDENCIES}: '{name}' needs a reason"
-        for name, reason in {**listed, **adapter}.items()
+        for name, reason in listed.items()
         if not (isinstance(reason, str) and reason.strip())
     ]
-    return set(listed), set(adapter), problems
+    return set(listed), problems
 
 
 def main() -> int:
@@ -326,7 +287,7 @@ def main() -> int:
     manifests = [path for path in crate_files if path.name == "Cargo.toml"]
     rust_files = {path for path in crate_files if path.suffix == ".rs"}
 
-    allowed, allowed_in_adapters, problems = allowed_dependencies()
+    allowed, problems = allowed_dependencies()
     problems += check_workspace_in_scope(manifests)
     internal = {tomllib.loads(path.read_text())["package"]["name"] for path in manifests}
 
@@ -348,12 +309,6 @@ def main() -> int:
             text = path.read_text(errors="replace")
             problems += check_private_places(path, text)
             problems += check_repository_name(path, text)
-    for path in files:
-        if path.parts[0] != "adapters" or path.name == "package-lock.json":
-            continue
-        problems += check_no_crypto_in_adapter(path, path.read_text(errors="replace"))
-        if path.name == "package.json":
-            problems += check_adapter_manifest(path, allowed_in_adapters, files)
 
     for problem in problems:
         print(problem, file=sys.stderr)

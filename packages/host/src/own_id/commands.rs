@@ -4,8 +4,8 @@
 //! Each runs beside a running host, as the user it runs as, with its `SPLINT_HOST_KEY_FILE`, and
 //! touches only the files: the running host takes the change within a few seconds, with no restart,
 //! and hosts that pinned its ID follow by themselves. None makes an ID: that's a start's, which also
-//! checks the database's copy. Like `owner-key`, these write to stdout because a person is reading,
-//! and a recovery code goes there once and nowhere else: no log, no file, no error.
+//! checks the database's copy. These write to stdout because a person is reading, and a recovery
+//! code goes there once and nowhere else: no log, no file, no error.
 
 use std::fs;
 use std::io::{self, BufRead, Write};

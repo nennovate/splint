@@ -14,14 +14,14 @@ CHECK = Path(__file__).with_name("check_repo_rules.py").resolve()
 
 CLEAN = {
     "README.md": "Vendor names are fine out here: Anthropic.\n",
-    "packages/Cargo.toml": '[workspace]\nmembers = ["host", "signet"]\n\n[workspace.package]\nlicense = "Apache-2.0"\n',
+    "packages/Cargo.toml": '[workspace]\nmembers = ["host", "splint-core"]\n\n[workspace.package]\nlicense = "Apache-2.0"\n',
     "packages/deny.toml": "# Shared files beside the packages aren't package code: Anthropic.\n",
     "packages/host/Cargo.toml": (
         '[package]\nname = "host"\nlicense = "AGPL-3.0-only"\n\n[lints]\nworkspace = true\n\n'
         '[dependencies]\nserde = "1"\n'
     ),
-    "packages/signet/Cargo.toml": (
-        '[package]\nname = "signet"\nlicense.workspace = true\n\n[lints]\nworkspace = true\n\n'
+    "packages/splint-core/Cargo.toml": (
+        '[package]\nname = "splint-core"\nlicense.workspace = true\n\n[lints]\nworkspace = true\n\n'
         '[dependencies]\nserde = "1"\n'
     ),
     "packages/host/src/delivery/mod.rs": "pub fn deliver() {}\n",
@@ -72,42 +72,13 @@ class RepoRules(unittest.TestCase):
         source = "impl Granted {\n    pub fn new() -> Granted { todo!() }\n}\n"
         self.assert_refused({"packages/splint-core/src/grants.rs": source}, "new makes a Granted")
 
-    def test_crypto_in_an_adapter_is_refused(self) -> None:
-        path = "adapters/mcp/src/main.ts"
-        self.assert_refused({path: 'import { sign } from "node:crypto";\n'}, "use no crypto")
-
-    def test_a_vendor_name_in_an_adapter_is_fine(self) -> None:
-        result = run_check({"adapters/mcp/src/main.ts": "// For Anthropic's MCP.\n"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_an_unlisted_adapter_dependency_is_refused(self) -> None:
-        manifest = '{"dependencies": {"left-pad": "1.3.0"}}'
-        self.assert_refused({"adapters/mcp/package.json": manifest}, "dependency 'left-pad'")
-
-    def test_an_unpinned_adapter_dependency_is_refused(self) -> None:
-        listed = '[dependencies]\nserde = "serialization"\n[adapter-dependencies]\nleft-pad = "padding"\n'
-        files = {
-            "tools/checks/allowed-dependencies.toml": listed,
-            "adapters/mcp/package.json": '{"dependencies": {"left-pad": "^1.3.0"}}',
-            "adapters/mcp/package-lock.json": "{}",
-        }
-        self.assert_refused(files, "exact version")
-
-    def test_an_adapter_dependency_with_no_lock_file_is_refused(self) -> None:
-        listed = '[dependencies]\nserde = "serialization"\n[adapter-dependencies]\nleft-pad = "padding"\n'
-        files = {
-            "tools/checks/allowed-dependencies.toml": listed,
-            "adapters/mcp/package.json": '{"dependencies": {"left-pad": "1.3.0"}}',
-        }
-        self.assert_refused(files, "package-lock.json")
-
     def test_a_clean_repo_passes(self) -> None:
         result = run_check({})
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_workspace_member_outside_the_scope_is_refused(self) -> None:
-        workspace = '[workspace]\nmembers = ["host", "signet", "owner-key"]\n'
-        self.assert_refused({"packages/Cargo.toml": workspace}, "workspace member 'owner-key'")
+        workspace = '[workspace]\nmembers = ["host", "splint-core", "verifier"]\n'
+        self.assert_refused({"packages/Cargo.toml": workspace}, "workspace member 'verifier'")
 
     def test_a_vendor_name_in_package_source_is_refused(self) -> None:
         self.assert_refused({"packages/host/src/main.rs": "// Uses Anthropic.\n"}, "names runtime")
@@ -117,7 +88,7 @@ class RepoRules(unittest.TestCase):
         self.assert_refused({path: "// Uses Anthropic.\n"}, path)
 
     def test_a_vendor_name_in_a_package_outside_the_rust_workspace_is_refused(self) -> None:
-        path = "packages/client/src/index.ts"
+        path = "packages/verifier/verify.go"
         self.assert_refused({path: "// Uses Anthropic.\n"}, path)
 
     def test_a_vendor_name_in_a_file_name_is_refused(self) -> None:
@@ -140,16 +111,16 @@ class RepoRules(unittest.TestCase):
         # signs the release, so every install fails its signature check or answers 404. Joined so this
         # file doesn't match the rule itself.
         for path, name in [
-            ("deploy/release/install.ps1", "https://github.com/nenye-a/" + "splint/releases/latest/download/install.sh"),
-            ("deploy/release/install.sh", "REPO=someone/" + "splint"),
-            ("adapters/cursor/splint.mdc", "git@github.com:someone/" + "splint.git"),
+            ("deploy/install.sh", "https://github.com/nenye-a/" + "splint/archive/main.tar.gz"),
+            ("deploy/install.sh", "REPO=someone/" + "splint"),
+            ("docs/run-a-host.md", "git@github.com:someone/" + "splint.git"),
             ("docs/guide.md", "gh release download --repo someone/" + "splint"),
             ("docs/guide.md", "https://raw.githubusercontent.com/someone/" + "splint/main/x"),
             ("docs/guide.md", "https://github.com/Nenye-A/" + "Splint"),
         ]:
             self.assert_refused({path: f"{name}\n"}, "nennovate/splint")
-        release = "https://github.com/nennovate/splint/releases/latest/download/install.sh"
-        result = run_check({"docs/guide.md": f"Install with {release}.\n"})
+        own = "git clone https://github.com/nennovate/splint"
+        result = run_check({"docs/guide.md": f"Start with {own}.\n"})
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_catch_all_module_is_refused(self) -> None:
@@ -172,18 +143,14 @@ class RepoRules(unittest.TestCase):
             grouped = f"#[allow({group})]\nfn f() {{}}\n"
             self.assert_refused({"packages/host/src/database.rs": grouped}, group)
 
-    def test_unsafe_is_allowed_in_the_approved_files_and_nowhere_else(self) -> None:
-        allowed = "packages/splint-core/src/private_files/windows.rs"
-        result = run_check({allowed: "#![allow(unsafe_code)]\n"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_refused({allowed: "#![allow(unsafe_code)]\n#[allow(clippy::unwrap_used)]\nfn f() {}\n"}, "unwrap_used")
-        self.assert_refused({"packages/splint-core/src/private_files/other.rs": "#![allow(unsafe_code)]\n"}, "unsafe_code")
-        result = run_check({allowed: "#![allow(unsafe_code)]\nfn f(p: *const u8) -> u8 { unsafe { *p } }\n"})
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_unsafe_is_refused_everywhere(self) -> None:
+        # Bug this catches: unsafe code let into a file that once had an exception for it.
+        path = "packages/splint-core/src/private_files.rs"
+        self.assert_refused({path: "#![allow(unsafe_code)]\n"}, "unsafe_code")
+        self.assert_refused({path: "fn f(p: *const u8) -> u8 { unsafe { *p } }\n"}, "uses unsafe")
 
     def test_unsafe_lifted_where_no_pattern_sees_it_is_refused(self) -> None:
-        # Bug this catches: with the workspace denying `unsafe` rather than forbidding it, an `allow`
-        # a macro builds let unsafe code in anywhere.
+        # Bug this catches: an `allow` a macro builds, which no pattern sees, letting unsafe code in.
         built = (
             "macro_rules! lifted { ($lint:ident) => { #[allow($lint)] pub fn f(p: *const u8) -> u8 "
             "{ unsafe { *p } } } }\nlifted!(unsafe_code);\n"
@@ -226,13 +193,13 @@ class RepoRules(unittest.TestCase):
         self.assert_refused({"packages/host/Cargo.toml": manifest}, "dependency 'unvetted'")
 
     def test_an_apache_crate_depending_on_the_host_is_refused(self) -> None:
-        # Builders ship Signet, so this would quietly put their products under the AGPL.
-        manifest = CLEAN["packages/signet/Cargo.toml"] + 'host = { path = "../host" }\n'
-        self.assert_refused({"packages/signet/Cargo.toml": manifest}, "depends on the host")
+        # Builders ship splint-core, so this would quietly put their products under the AGPL.
+        manifest = CLEAN["packages/splint-core/Cargo.toml"] + 'host = { path = "../host" }\n'
+        self.assert_refused({"packages/splint-core/Cargo.toml": manifest}, "depends on the host")
 
     def test_a_crate_with_no_licence_is_refused(self) -> None:
-        manifest = CLEAN["packages/signet/Cargo.toml"].replace("license.workspace = true\n", "")
-        self.assert_refused({"packages/signet/Cargo.toml": manifest}, "licence must be Apache-2.0")
+        manifest = CLEAN["packages/splint-core/Cargo.toml"].replace("license.workspace = true\n", "")
+        self.assert_refused({"packages/splint-core/Cargo.toml": manifest}, "licence must be Apache-2.0")
 
     def test_a_listed_dependency_without_a_reason_is_refused(self) -> None:
         listing = '[dependencies]\nserde = ""\n'

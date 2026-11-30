@@ -3,8 +3,9 @@
 //!
 //! They belong to this host alone, so they protect this host and the people on it. What stands against
 //! an agent on another host is that host's settings, which it can ignore, and each check here counts
-//! what arrives for itself. An owner's signed rules can only go lower: each check takes the lower.
-//! A mistyped name or number stops the host, rather than leaving a limit other than the one meant.
+//! what arrives for itself. A mistyped name or number stops the host, rather than leaving a limit other
+//! than the one meant. A name in [`REMOVED`], a limit hosts once had, is said and passed over, so an old
+//! settings file still starts a host.
 //!
 //! With `SPLINT_LIMITS_FILE` they're in a file the running host reads again every few seconds, so a
 //! limit counted on each call changes with no restart: all of the file, or none of it if any line is
@@ -17,8 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use splint_core::rules::RulesLimits;
-
 use crate::Host;
 use crate::answers::PAGE_BYTES;
 use crate::overload::MAX_DELIVERY_BYTES;
@@ -29,63 +28,36 @@ pub const FILE_SETTING: &str = "SPLINT_LIMITS_FILE";
 /// How soon a change to the file is taken. Reading it costs nothing next to a call.
 const REREAD_EVERY: Duration = Duration::from_secs(2);
 
-/// How an agent came to this host, which decides how much it can send.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Came {
-    WithCode,
-    Open,
-    /// On its own, with an owner who hasn't confirmed yet.
-    Unconfirmed,
-}
-
-/// What part of an open signup's sends an agent whose owner hasn't confirmed gets. Provisional.
-const UNCONFIRMED_PART: u32 = 2;
+/// Limits hosts once had, for agents that joined by themselves and for what an owner's signed rules
+/// counted. A host passes over each, and says so, rather than refusing a file that still names one.
+/// An agent's sends an hour isn't among them: hosts mean to go on limiting those, and nothing here
+/// counts them, so a host refuses that setting rather than pass over a limit someone chose.
+pub const REMOVED: [&str; 15] = [
+    "SPLINT_MAX_NEW_AGENTS_PER_HOUR",
+    "SPLINT_MAX_OPEN_AGENTS",
+    "SPLINT_MAX_OPEN_AGENTS_PER_HOUR",
+    "SPLINT_MAX_OPEN_AGENTS_PER_SOURCE_PER_DAY",
+    "SPLINT_MAX_OPEN_AGENTS_PER_SOURCE_PER_HOUR",
+    "SPLINT_MAX_OPEN_AGENTS_PER_SOURCE",
+    "SPLINT_MAX_UNUSED_STAND_INS",
+    "SPLINT_MAX_OPEN_STAND_INS",
+    "SPLINT_MAX_SENDS_PER_AGENT_PER_DAY",
+    "SPLINT_MAX_SENDS_PER_OPEN_AGENT_PER_HOUR",
+    "SPLINT_MAX_SENDS_PER_OPEN_AGENT_PER_DAY",
+    "SPLINT_MAX_QUARANTINED_PER_AGENT",
+    "SPLINT_MAX_QUARANTINED_PER_SENDER",
+    "SPLINT_MAX_NEW_REQUESTS_PER_CONTACT_PER_DAY",
+    "SPLINT_MAX_NEW_FROM_OTHERS_PER_DAY",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// What one 1 vCPU, 2 GB server carried cleanly: 1,166 owners sending 200 messages a day at ten
     /// times the average rate. CPU, not disk: every agent at every per-agent limit at once would need
-    /// more disk than that server has. Accounts' agents and Signets' agents are each counted against
-    /// it on their own.
+    /// more disk than that server has.
     pub agents: u32,
-    /// More than a person needs, and few enough that one person can't fill a host. It counts an
-    /// owner's Signet agents, and an account's agents, each for itself.
+    /// More than a person needs, and few enough that one person can't fill a host.
     pub agents_per_owner: u32,
-    /// Slows a leaked batch of codes, so whoever runs the host can notice.
-    pub new_agents_per_hour: u32,
-    /// So a flood of free signups leaves room for whoever holds a code. Provisional.
-    pub open_agents: u32,
-    /// Slow enough for whoever runs the host to notice someone filling it. Provisional.
-    pub open_agents_per_hour: u32,
-    /// So one network can't use up the hour for everyone else. An owner needs far fewer. Provisional.
-    pub open_agents_per_source_per_day: u32,
-    /// So one network can't take its day's all at once. Provisional.
-    pub open_agents_per_source_per_hour: u32,
-    /// Open signups from one network held at once, whoever they act for, so a network that waits out
-    /// the day still holds no more. One that goes, unused or retired, makes room. Provisional.
-    pub open_agents_per_source: u32,
-    /// Open signups whose owners haven't confirmed that nobody has used yet, so a flood of agents
-    /// nobody uses can't hold all the room for open signups. Each goes after 30 days unused.
-    /// Provisional.
-    pub unused_stand_ins: u32,
-    /// Open signups whose owners haven't confirmed, used or not. Agents can make each other used, so
-    /// this keeps room among open signups for agents whose owners join first. Provisional.
-    pub open_stand_ins: u32,
-    pub sends_per_agent_per_hour: u32,
-    pub sends_per_agent_per_day: u32,
-    /// Lower, as anyone can have one of these. Provisional.
-    pub sends_per_open_agent_per_hour: u32,
-    pub sends_per_open_agent_per_day: u32,
-    /// What all strangers together can hold for one agent. Past this they're dropped, so a flood fills
-    /// this queue and can't reach the inbox, at the cost of a real stranger arriving during one. One
-    /// relaying host gets half, so one taking open signups, where agents cost nothing, can't take it all.
-    pub quarantined_per_agent: u32,
-    /// So one stranger can't take a whole quarantine.
-    pub quarantined_per_sender: u32,
-    /// The most an owner can sign for one contact, or for everyone let in by reach. A fooled agent's
-    /// leak goes up with these, as `docs/protocol.md` says, and it's the owner who raises its own.
-    pub new_requests_per_contact_per_day: u32,
-    pub new_from_others_per_day: u32,
     /// Open at once, as held by the proxy. At 18 KB each these are small next to the rest.
     pub connections: u32,
     /// In progress at once. Past this a host refuses, rather than have everyone wait until they time out.
@@ -107,10 +79,10 @@ pub struct Limits {
     pub answer_bytes_at_once: u32,
     /// One caller's share of that: an eighth, which is sixteen pages being read at once.
     pub answer_bytes_at_once_per_source: u32,
-    /// Signets' calls held until something comes for their agents, at most two an agent and half of
+    /// Agents' `wait` calls held until something changes for them, at most two a sign-in and half of
     /// this from one source. Each holds a connection and little else, so this is half the connections,
-    /// which is two for every agent a host takes. Past it a Signet asks every few seconds, as before.
-    /// Zero holds none. Provisional.
+    /// which is two for every agent a host takes. Past it an agent is told to ask again. Zero holds
+    /// none. Provisional.
     pub waits_at_once: u32,
     /// Hosts this one meets for the first time and keeps the key of, in an hour, leaving out the ones
     /// its operator names. Anyone with a domain can make up hosts, and each is a row kept for good, so
@@ -264,8 +236,11 @@ impl Limits {
         let Some(file) = env::var_os(FILE_SETTING).filter(|file| !file.is_empty()) else {
             return Ok((Self::from_env()?, None));
         };
-        if let Some((name, _)) = env::vars().find(|(name, _)| name.starts_with(PREFIX)) {
-            return Err(LimitSettingError::OutsideTheFile(name));
+        for (name, _) in env::vars().filter(|(name, _)| name.starts_with(PREFIX)) {
+            if !REMOVED.contains(&name.as_str()) {
+                return Err(LimitSettingError::OutsideTheFile(name));
+            }
+            passed_over(&name);
         }
         let file = PathBuf::from(file);
         Ok((Self::from_file(&file)?, Some(file)))
@@ -324,10 +299,15 @@ impl Limits {
     fn from_settings(
         settings: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Self, LimitSettingError> {
-        let settings: BTreeMap<String, String> = settings
+        let mut settings: BTreeMap<String, String> = settings
             .into_iter()
             .filter(|(name, _)| name.starts_with(PREFIX))
             .collect();
+        for gone in REMOVED {
+            if settings.remove(gone).is_some() {
+                passed_over(gone);
+            }
+        }
         let mut known = BTreeSet::new();
         let mut read = |name: &'static str, usual: u32| -> Result<u32, LimitSettingError> {
             known.insert(name);
@@ -347,33 +327,9 @@ impl Limits {
             }
             Ok(value)
         };
-        let agents = read("SPLINT_MAX_AGENTS", 1000)?;
-        // Half a host unless its operator says, so a flood leaves room for whoever holds a code.
-        let open_agents = read("SPLINT_MAX_OPEN_AGENTS", agents / 2)?;
         let limits = Self {
-            agents,
+            agents: read("SPLINT_MAX_AGENTS", 1000)?,
             agents_per_owner: read("SPLINT_MAX_AGENTS_PER_OWNER", 50)?,
-            new_agents_per_hour: read("SPLINT_MAX_NEW_AGENTS_PER_HOUR", 30)?,
-            open_agents,
-            open_agents_per_hour: read("SPLINT_MAX_OPEN_AGENTS_PER_HOUR", 20)?,
-            open_agents_per_source_per_day: read("SPLINT_MAX_OPEN_AGENTS_PER_SOURCE_PER_DAY", 5)?,
-            open_agents_per_source_per_hour: read("SPLINT_MAX_OPEN_AGENTS_PER_SOURCE_PER_HOUR", 3)?,
-            open_agents_per_source: read("SPLINT_MAX_OPEN_AGENTS_PER_SOURCE", 5)?,
-            // Half the open signups unless its operator says, so those in use always have room.
-            unused_stand_ins: read("SPLINT_MAX_UNUSED_STAND_INS", open_agents / 2)?,
-            // Three quarters of the open signups unless its operator says.
-            open_stand_ins: read("SPLINT_MAX_OPEN_STAND_INS", open_agents / 4 * 3)?,
-            sends_per_agent_per_hour: read("SPLINT_MAX_SENDS_PER_AGENT_PER_HOUR", 300)?,
-            sends_per_agent_per_day: read("SPLINT_MAX_SENDS_PER_AGENT_PER_DAY", 2500)?,
-            sends_per_open_agent_per_hour: read("SPLINT_MAX_SENDS_PER_OPEN_AGENT_PER_HOUR", 120)?,
-            sends_per_open_agent_per_day: read("SPLINT_MAX_SENDS_PER_OPEN_AGENT_PER_DAY", 500)?,
-            quarantined_per_agent: read("SPLINT_MAX_QUARANTINED_PER_AGENT", 64)?,
-            quarantined_per_sender: read("SPLINT_MAX_QUARANTINED_PER_SENDER", 8)?,
-            new_requests_per_contact_per_day: read(
-                "SPLINT_MAX_NEW_REQUESTS_PER_CONTACT_PER_DAY",
-                1000,
-            )?,
-            new_from_others_per_day: read("SPLINT_MAX_NEW_FROM_OTHERS_PER_DAY", 1000)?,
             connections: read("SPLINT_MAX_CONNECTIONS", 4096)?,
             calls_at_once: read("SPLINT_MAX_CALLS_AT_ONCE", 128)?,
             calls_at_once_per_source: read("SPLINT_MAX_CALLS_AT_ONCE_PER_SOURCE", 32)?,
@@ -440,53 +396,14 @@ impl Limits {
         }
         Ok(limits)
     }
+}
 
-    /// An agent's sends in an hour and a day: this host's numbers for how it came, or lower if its
-    /// owner signed lower. An owner who signed nothing, or more, gets this host's. One whose owner
-    /// hasn't confirmed gets half an open signup's, whatever its stand-in signed.
-    pub fn sends_for(&self, came: Came, owner: Option<&RulesLimits>) -> (u32, u32) {
-        let part = |number: u32| number.div_ceil(UNCONFIRMED_PART).max(1);
-        let (per_hour, per_day) = if came == Came::Unconfirmed {
-            (
-                part(self.sends_per_open_agent_per_hour),
-                part(self.sends_per_open_agent_per_day),
-            )
-        } else if came == Came::Open {
-            (
-                self.sends_per_open_agent_per_hour,
-                self.sends_per_open_agent_per_day,
-            )
-        } else {
-            (self.sends_per_agent_per_hour, self.sends_per_agent_per_day)
-        };
-        let lowered =
-            |host: u32, signed: Option<u32>| signed.map_or(host, |signed| host.min(signed));
-        (
-            lowered(per_hour, owner.and_then(|limits| limits.sends_per_hour)),
-            lowered(per_day, owner.and_then(|limits| limits.sends_per_day)),
-        )
-    }
-
-    /// New interactions with one sender let in by reach in a day: what the owner signed, up to this
-    /// host's most.
-    pub fn new_requests_for(&self, owner: &RulesLimits) -> u32 {
-        owner
-            .new_requests_per_contact_per_day
-            .min(self.new_requests_per_contact_per_day)
-    }
-
-    /// New interactions with one peer in a day, from what the owner signed for them, up to this host's
-    /// most.
-    pub fn new_requests_capped(&self, signed: u32) -> u32 {
-        signed.min(self.new_requests_per_contact_per_day)
-    }
-
-    /// New interactions and messages from everyone let in by reach, the same way.
-    pub fn new_from_others_for(&self, owner: &RulesLimits) -> u32 {
-        owner
-            .new_from_others_per_day
-            .min(self.new_from_others_per_day)
-    }
+/// Said for each limit in [`REMOVED`] that's set, in the environment or the limits file.
+fn passed_over(setting: &str) {
+    tracing::warn!(
+        setting,
+        "this limit is no longer read, as hosts no longer have it. Take it out"
+    );
 }
 
 #[cfg(test)]
@@ -508,34 +425,50 @@ mod tests {
         )
     }
 
-    fn owner(sends_per_hour: Option<u32>, sends_per_day: Option<u32>) -> RulesLimits {
-        RulesLimits {
-            new_requests_per_contact_per_day: 3,
-            open_requests_per_contact: 3,
-            open_approvals: 10,
-            new_from_others_per_day: 50,
-            texts_per_contact_per_day: 20,
-            agreed_texts_per_day: None,
-            agreed_new_requests_per_day: None,
-            sends_per_hour,
-            sends_per_day,
-        }
-    }
-
     #[test]
-    fn an_operator_can_raise_or_lower_each_and_open_signups_follow_the_total() {
+    fn an_operator_can_raise_or_lower_each() {
         let set = limits(&[
             ("SPLINT_MAX_AGENTS", "9000"),
             ("SPLINT_MAX_AGENTS_PER_OWNER", "0"),
-        ]);
-        let set = set.unwrap();
-        assert_eq!((set.agents, set.open_agents), (9000, 4500));
-        assert_eq!(set.agents_per_owner, 0);
-        let set = limits(&[
-            ("SPLINT_MAX_AGENTS", "9000"),
-            ("SPLINT_MAX_OPEN_AGENTS", "7"),
-        ]);
-        assert_eq!(set.unwrap().open_agents, 7);
+        ])
+        .unwrap();
+        assert_eq!((set.agents, set.agents_per_owner), (9000, 0));
+    }
+
+    /// Bug caught: a host refusing to start on a settings file that names a limit hosts no longer
+    /// have, or a name a letter off one passed over in its place, leaving a limit nobody chose. The
+    /// names are the v0.x hosts' own, as their limits file listed them, so a name dropped from
+    /// `REMOVED` is caught here too.
+    #[test]
+    fn a_removed_limit_is_passed_over_and_an_unknown_one_stops_the_host() {
+        let v0_file = [
+            ("SPLINT_MAX_NEW_AGENTS_PER_HOUR", "30"),
+            ("SPLINT_MAX_OPEN_AGENTS", "500"),
+            ("SPLINT_MAX_OPEN_AGENTS_PER_HOUR", "20"),
+            ("SPLINT_MAX_OPEN_AGENTS_PER_SOURCE_PER_HOUR", "3"),
+            ("SPLINT_MAX_OPEN_AGENTS_PER_SOURCE_PER_DAY", "5"),
+            ("SPLINT_MAX_OPEN_AGENTS_PER_SOURCE", "5"),
+            ("SPLINT_MAX_UNUSED_STAND_INS", "250"),
+            ("SPLINT_MAX_OPEN_STAND_INS", "375"),
+            ("SPLINT_MAX_SENDS_PER_AGENT_PER_DAY", "2500"),
+            ("SPLINT_MAX_SENDS_PER_OPEN_AGENT_PER_HOUR", "120"),
+            ("SPLINT_MAX_SENDS_PER_OPEN_AGENT_PER_DAY", "500"),
+            ("SPLINT_MAX_NEW_REQUESTS_PER_CONTACT_PER_DAY", "1000"),
+            ("SPLINT_MAX_NEW_FROM_OTHERS_PER_DAY", "1000"),
+            ("SPLINT_MAX_QUARANTINED_PER_AGENT", "64"),
+            ("SPLINT_MAX_QUARANTINED_PER_SENDER", "8"),
+            ("SPLINT_MAX_AGENTS", "9"),
+        ];
+        assert_eq!(limits(&v0_file).map(|set| set.agents), Ok(9));
+        // Hosts still mean to limit an agent's sends an hour, which nothing here counts.
+        assert!(limits(&[("SPLINT_MAX_SENDS_PER_AGENT_PER_HOUR", "300")]).is_err());
+        assert!(limits(&[("SPLINT_MAX_OPEN_AGENT", "5")]).is_err());
+        let live = Live::new(limits(&[]).unwrap());
+        assert!(
+            live.take("SPLINT_MAX_OPEN_AGENTS=7\nSPLINT_MAX_AGENTS=5\n")
+                .is_ok()
+        );
+        assert_eq!(live.now().agents, 5);
     }
 
     #[test]
@@ -583,7 +516,7 @@ mod tests {
             .unwrap();
         assert_eq!(at_restart, ["SPLINT_MAX_CONNECTIONS"]);
         let taken = live.now();
-        assert_eq!((taken.agents, taken.open_agents), (5, 2));
+        assert_eq!(taken.agents, 5);
         assert_eq!(taken.agents_per_owner, usual.agents_per_owner);
         assert_eq!(
             taken.connections, usual.connections,
@@ -593,41 +526,5 @@ mod tests {
         // A limit taken out of the file goes back to the usual number, as at a start.
         assert!(live.take("").unwrap().is_empty());
         assert!(live.now() == usual);
-    }
-
-    #[test]
-    fn an_owner_can_only_lower_what_the_host_allows() {
-        let raised = limits(&[
-            ("SPLINT_MAX_SENDS_PER_AGENT_PER_HOUR", "5000"),
-            ("SPLINT_MAX_SENDS_PER_AGENT_PER_DAY", "90000"),
-            ("SPLINT_MAX_NEW_REQUESTS_PER_CONTACT_PER_DAY", "5000"),
-            ("SPLINT_MAX_NEW_FROM_OTHERS_PER_DAY", "4000"),
-        ])
-        .unwrap();
-        let usual = limits(&[]).unwrap();
-        assert_eq!(raised.sends_for(Came::WithCode, None), (5000, 90000));
-        assert_eq!(
-            raised.sends_for(Came::WithCode, Some(&owner(Some(10), None))),
-            (10, 90000)
-        );
-        assert_eq!(
-            raised.sends_for(Came::WithCode, Some(&owner(None, Some(20)))),
-            (5000, 20)
-        );
-        for came in [Came::WithCode, Came::Open] {
-            assert_eq!(
-                usual.sends_for(came, Some(&owner(Some(u32::MAX), Some(u32::MAX)))),
-                usual.sends_for(came, None),
-                "signing more than the host allows gets no more"
-            );
-        }
-
-        let mut signed = owner(None, None);
-        signed.new_requests_per_contact_per_day = 3000;
-        signed.new_from_others_per_day = 6000;
-        assert_eq!(raised.new_requests_for(&signed), 3000);
-        assert_eq!(raised.new_from_others_for(&signed), 4000);
-        signed.new_requests_per_contact_per_day = 3;
-        assert_eq!(raised.new_requests_for(&signed), 3);
     }
 }

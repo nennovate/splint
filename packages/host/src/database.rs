@@ -34,6 +34,13 @@ pub enum DatabaseError {
     Unsafe,
     #[error("couldn't reach the database {SETTING} names: {0}")]
     Unreachable(sqlx::Error),
+    #[error(
+        "the database {SETTING} names is a v0.x host's, and nothing a v0.x host stored is read now: \
+         stop the host and drop that database, as with `sudo systemctl stop splint-host && sudo -u \
+         postgres dropdb splint` on a server install.sh set up, then run install.sh again, which \
+         makes a new one. The host's key and ID files stay as they are, so other hosts still know it"
+    )]
+    FromV0,
 }
 
 /// A test setup that already talks plain HTTP only to names that can't leave the machine may reach
@@ -63,6 +70,20 @@ pub async fn connect(
         .connect_with(options)
         .await
         .map_err(DatabaseError::Unreachable)
+}
+
+/// Refuses a database a v0.x host made, which would otherwise pass for this host's own: each of its
+/// tables that shares a name with one here is left as it is, in its old shape, and the first write to
+/// it fails. Every v0.x host kept its agents in `agents`, and no later one has that table.
+pub async fn refuse_v0(db: &PgPool) -> Result<(), DatabaseError> {
+    let from_v0: bool = sqlx::query_scalar("SELECT to_regclass('agents') IS NOT NULL")
+        .fetch_one(db)
+        .await
+        .map_err(DatabaseError::Unreachable)?;
+    if from_v0 {
+        return Err(DatabaseError::FromV0);
+    }
+    Ok(())
 }
 
 /// Opens a transaction, the only way this host does. sqlx sends `BEGIN` and only counts the transaction

@@ -1,42 +1,29 @@
-//! A Splint host: registers agents, stores messages durably and delivers them to other hosts.
+//! A Splint host: keeps accounts for people and the agents they name, stores what those agents send
+//! durably, and delivers it to other hosts.
 //!
-//! It holds no key of a Signet's agent. It checks every signature itself and treats other hosts as
-//! hostile. For an account's agent it makes and keeps the keys, as `accounts` says, and the agent calls
-//! its tools with a key, as `tools` says.
+//! It makes and keeps its accounts' agents' keys, as `accounts` says, and an agent calls its tools with
+//! a key, as `tools` says. It checks every signature from another host itself and treats other hosts
+//! as hostile.
 
 mod accounts;
-mod admission;
 mod answers;
 mod api_error;
-mod changes;
 mod clock;
-mod closing;
 mod connections;
-mod contact_holds;
 mod counts;
 mod database;
 mod delivery;
 mod destinations;
-mod guest;
+mod front;
 mod host_identity;
-mod inbox;
-mod invites;
-mod join;
 mod limits;
 mod log_limit;
 mod lookup;
-mod note_receipts;
 mod operator;
 mod overload;
 mod own_id;
-mod owner_api;
-mod owner_keys;
-mod owner_relay;
 mod peering;
-mod refused;
-mod registry;
 mod release;
-mod requests;
 mod threads;
 mod tools;
 mod waits;
@@ -58,10 +45,24 @@ use crate::operator::{SettingError, Stopped, required, yes_or_unset};
 /// The most a host reads of a request's body, apart from a delivery and a tool's call, which have caps
 /// of their own in `overload`.
 const MAX_REQUEST_BYTES: usize = 512 * 1024;
-// Every body is read under its route's cap before any route sees it, so no route can take more, and a
-// Signet trims its owner's view to fit this one. A bigger view would be refused here, and only here.
-const _: () = assert!(splint_core::host_api::MAX_OWNER_VIEW_BYTES <= MAX_REQUEST_BYTES);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long each cleanup loop waits between passes, unless its operator says otherwise.
+const CLEANUP_EVERY: Duration = Duration::from_secs(60);
+/// Settings a host no longer reads, and why. An operator who set one hears so, rather than wondering
+/// where it went. Nenye decided on 2026-11-21 that hosts serve no page that makes or signs with a
+/// passkey, and on 2026-11-28 that agents join through a person's account, with no signup of their own.
+const NO_LONGER_READ: [(&str, &str); 4] = [
+    ("SPLINT_OWNER_PAGE", "hosts serve no owner page"),
+    ("SPLINT_OWNER_PAGE_RP_ID", "hosts serve no owner page"),
+    (
+        "SPLINT_OPEN_SIGNUP",
+        "an agent joins through its person's account, with no signup of its own",
+    ),
+    (
+        "SPLINT_SIGNUP_CODES",
+        "an agent joins through its person's account, with no signup code",
+    ),
+];
 
 pub struct Host {
     pub db: PgPool,
@@ -72,9 +73,7 @@ pub struct Host {
     /// Which hosts this one exchanges with: every host but those blocked, unless its operator keeps it
     /// private. The operator can change it while it runs.
     pub peers: peering::Peers,
-    /// Whether this host takes new agents with no signup code, as its operator chose.
-    pub open_signup: bool,
-    /// What its operator set, and what these numbers come to for an owner's rules.
+    /// What its operator set.
     pub limits: limits::Live,
     /// This host's ID and the key it counts now, which its operator can change while it runs.
     pub own: own_id::OwnId,
@@ -86,12 +85,10 @@ pub struct Host {
     pub known_peers: host_identity::KnownPeers,
     /// The room this host's answers take until their callers have read them.
     pub answers: Arc<answers::AnswerRoom>,
-    /// Signets' calls held until something comes for their agents.
+    /// Agents' `wait` calls held until something comes for them.
     pub waits: waits::Waits,
-    /// When its operator has said this host closes, which they can set or take back while it runs.
-    pub closing: closing::Closing,
     /// Names its operator keeps back, which nobody here has as a name of their own.
-    pub kept_names: registry::kept_names::KeptNames,
+    pub kept_names: accounts::names::KeptNames,
     /// What the keys this host keeps for its accounts are sealed under.
     pub keeping: splint_core::KeepingKey,
 }
@@ -110,7 +107,6 @@ impl Host {
             domain: domain.to_owned(),
             scheme: Scheme::PlainHttpForTests,
             peers: peering::Peers::new(peering::PeerList::naming_none(domain)),
-            open_signup: false,
             limits: limits::Live::new(limits::Limits::from_env()?),
             answers: answers::AnswerRoom::new(&limits::Limits::from_env()?),
             own: own_id::OwnId::new(own_id::Own::fresh(domain)?),
@@ -118,8 +114,7 @@ impl Host {
             first_contact: host_identity::FirstContact::default(),
             known_peers: host_identity::KnownPeers::default(),
             waits: waits::Waits::new(1),
-            closing: closing::Closing::default(),
-            kept_names: registry::kept_names::KeptNames::default(),
+            kept_names: accounts::names::KeptNames::default(),
             keeping: splint_core::KeepingKey::generate()?,
         })
     }
@@ -148,7 +143,6 @@ pub struct Settings {
     scheme: Scheme,
     internal_allowed: bool,
     listen: String,
-    open_signup: bool,
     limits: limits::Limits,
     limits_file: Option<PathBuf>,
     pub database_url: String,
@@ -156,7 +150,7 @@ pub struct Settings {
     pub new_host_key: bool,
     cleanup_every: Duration,
     keep_requests: Duration,
-    kept_names: registry::kept_names::KeptNames,
+    kept_names: accounts::names::KeptNames,
 }
 
 /// Reads them as a start does, and refuses the first that's wrong by its name. `splint-host check`
@@ -196,19 +190,11 @@ pub fn settings() -> Result<Settings, Stopped> {
         .check_listen_address(&listen)
         .map_err(|refused| SettingError::refused("SPLINT_LISTEN", refused))?;
 
-    let open_signup = registry::open_signup_from(env::var("SPLINT_OPEN_SIGNUP").ok().as_deref())?;
-    if open_signup {
-        tracing::warn!("anyone with an owner key can take an address here, within the limits");
-    }
-
-    // Nenye decided on 2026-11-21 that hosts serve no page that makes or signs with a passkey, so
-    // these do nothing now. An operator who set one hears so, rather than wondering where it went.
-    for gone in ["SPLINT_OWNER_PAGE", "SPLINT_OWNER_PAGE_RP_ID"] {
+    for (gone, why) in NO_LONGER_READ {
         if env::var_os(gone).is_some() {
             tracing::warn!(
                 setting = gone,
-                "this setting is no longer read: hosts serve no owner page, and owners sign on their \
-                 own computers. Take it out"
+                "this setting is no longer read, as {why}. Take it out"
             );
         }
     }
@@ -230,7 +216,7 @@ pub fn settings() -> Result<Settings, Stopped> {
                 .filter(|secs| *secs > 0)
                 .ok_or(SettingError::NotSeconds("SPLINT_CLEANUP_SECS"))?,
         ),
-        Err(_) => inbox::DEFAULT_CLEANUP_INTERVAL,
+        Err(_) => CLEANUP_EVERY,
     };
     let keep_requests =
         operator::keep_requests_from(env::var(operator::KEEP_REQUESTS_SETTING).ok().as_deref())?;
@@ -241,7 +227,6 @@ pub fn settings() -> Result<Settings, Stopped> {
         scheme,
         internal_allowed,
         listen,
-        open_signup,
         limits,
         limits_file,
         database_url: required(database::SETTING)?,
@@ -249,7 +234,7 @@ pub fn settings() -> Result<Settings, Stopped> {
         new_host_key,
         cleanup_every,
         keep_requests,
-        kept_names: registry::kept_names::KeptNames::at_start()?,
+        kept_names: accounts::names::KeptNames::at_start()?,
     })
 }
 
@@ -263,7 +248,6 @@ async fn serve() -> Result<(), Stopped> {
         scheme,
         internal_allowed,
         listen,
-        open_signup,
         limits,
         limits_file,
         database_url,
@@ -280,41 +264,16 @@ async fn serve() -> Result<(), Stopped> {
         .min(connections / 2);
 
     let db = database::connect(&database_url, scheme, database::HOST_PATIENCE).await?;
-    sqlx::raw_sql(registry::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(delivery::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(inbox::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(requests::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(admission::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(lookup::SCHEMA).execute(&db).await?;
+    database::refuse_v0(&db).await?;
     sqlx::raw_sql(host_identity::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(own_id::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(clock::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(changes::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(contact_holds::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(join::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(owner_relay::SCHEMA).execute(&db).await?;
-    owner_relay::seal_what_waited_in_plain(&db).await?;
-    sqlx::raw_sql(guest::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(refused::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(waits::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(invites::SCHEMA).execute(&db).await?;
-    sqlx::raw_sql(owner_api::agents::SCHEMA)
-        .execute(&db)
-        .await?;
-    sqlx::raw_sql(owner_api::RETIRED_SCHEMA)
-        .execute(&db)
-        .await?;
-    sqlx::raw_sql(closing::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(accounts::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(threads::SCHEMA).execute(&db).await?;
+    sqlx::raw_sql(delivery::SCHEMA).execute(&db).await?;
     host_identity::accept_new_keys(&db, &env::var("SPLINT_REPIN_PEERS").unwrap_or_default())
         .await?;
     host_identity::accept_new_keys_named(&db, peers.repin()).await?;
-    registry::add_signup_codes(
-        &db,
-        &env::var(registry::SIGNUP_CODES_SETTING).unwrap_or_default(),
-    )
-    .await?;
     let own_files = own_id::Files::beside(&key_file);
     let own = own_id::at_start(
         &own_files,
@@ -331,12 +290,10 @@ async fn serve() -> Result<(), Stopped> {
 
     let host = Arc::new(Host {
         clock: clock::CleanupClock::load(&db).await?,
-        closing: closing::at_start(&db).await?,
         db,
         domain,
         scheme,
         peers: peering::Peers::new(peers),
-        open_signup,
         limits: limits::Live::new(limits),
         answers: answers::AnswerRoom::new(&limits),
         own: own_id::OwnId::new(own),
@@ -352,27 +309,15 @@ async fn serve() -> Result<(), Stopped> {
         tokio::spawn(peering::run_rereading(host.clone(), file));
     }
     tokio::spawn(own_id::run_rereading(host.clone(), own_files));
-    tokio::spawn(closing::run_rereading(host.clone()));
     tokio::spawn(delivery::run_worker(host.clone()));
-    tokio::spawn(inbox::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(delivery::run_cleanup(host.clone(), cleanup_every));
-    tokio::spawn(requests::run_cleanup(host.clone(), cleanup_every));
-    tokio::spawn(admission::run_cleanup(host.clone(), cleanup_every));
-    tokio::spawn(lookup::run_cleanup(host.clone(), cleanup_every));
-    tokio::spawn(guest::run_cleanup(host.clone(), cleanup_every));
-    tokio::spawn(invites::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(accounts::run_cleanup(host.clone(), cleanup_every));
     tokio::spawn(threads::run_cleanup(
         host.clone(),
         cleanup_every,
         keep_requests,
     ));
-    tokio::spawn(registry::open_signup::run_cleanup(
-        host.clone(),
-        cleanup_every,
-    ));
     tokio::spawn(clock::run_keeper(host.clone(), cleanup_every));
-    tokio::spawn(changes::run_passing_on(host.clone()));
     tokio::spawn(waits::run_listener(host.clone()));
     match limits_file {
         Some(file) => {
@@ -391,22 +336,10 @@ async fn serve() -> Result<(), Stopped> {
     }
 
     let app = Router::new()
-        .merge(join::routes())
-        .merge(contact_holds::routes())
-        .merge(owner_relay::routes())
-        .merge(registry::routes())
+        .merge(front::routes())
         .merge(host_identity::routes())
         .merge(delivery::routes())
-        .merge(inbox::routes())
-        .merge(invites::routes())
-        .merge(owner_api::routes())
-        .merge(waits::routes())
-        .merge(requests::routes())
-        .merge(admission::routes())
         .merge(lookup::routes())
-        .merge(changes::routes())
-        .merge(guest::routes())
-        .merge(refused::routes())
         .merge(release::routes(release))
         .merge(tools::routes())
         // `overload` has read each body under its own route's cap by here, so this is only the largest.
@@ -421,11 +354,6 @@ async fn serve() -> Result<(), Stopped> {
             overload::limit_calls,
         ))
         .layer(middleware::from_fn(release::one_protocol))
-        .layer(middleware::from_fn_with_state(
-            host.clone(),
-            closing::say_on_answers,
-        ))
-        .layer(middleware::from_fn(owner_api::open_to_any_page))
         .with_state(host);
     let listener = tokio::net::TcpListener::bind(&listen)
         .await

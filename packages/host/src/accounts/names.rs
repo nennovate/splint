@@ -12,11 +12,20 @@
 //!
 //! Whether a name is taken is decided where it's claimed, in [`super`]: a person's name is unique in
 //! its domain, and held for a year after it's given up, and an agent's is unique among its person's.
+//!
+//! The operator's file holds words, such as a brand, one a line, and `#` starts a comment. It's read
+//! at each start, and a host started without it says so each time. Provisional.
 
-use splint_core::{RESERVED_HANDLES, RESERVED_PREFIX, name_fits};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::{env, fs};
+
+use splint_core::{RESERVED_HANDLES, RESERVED_PREFIX, is_valid_handle, name_fits};
 
 use crate::api_error::ApiError;
-use crate::registry::kept_names::KeptNames;
+use crate::operator::SettingError;
+
+pub const KEPT_NAMES_SETTING: &str = "SPLINT_RESERVED_NAMES";
 
 /// Below this many letters a kept word is refused only as itself, as one letter off a short word
 /// is a lot of other words.
@@ -40,6 +49,59 @@ impl From<NameRefused> for ApiError {
             NameRefused::Shape => Self::BadRequest(NOT_A_NAME),
             NameRefused::KeptBack => Self::Forbidden(KEPT_BACK),
         }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum KeptNamesError {
+    #[error("the file it names can't be read")]
+    Unreadable,
+    #[error("line {0} isn't one name of lowercase letters, digits and hyphens")]
+    NotAName(usize),
+}
+
+/// The words in the operator's file.
+#[derive(Clone, Default)]
+pub struct KeptNames(Arc<HashSet<String>>);
+
+impl KeptNames {
+    /// What the operator named, or nothing where they named no file. A file that's named and can't be
+    /// read, or holds a line that isn't a name, stops the start, so nothing is let through unseen.
+    pub fn at_start() -> Result<Self, SettingError> {
+        let Some(path) = env::var_os(KEPT_NAMES_SETTING) else {
+            tracing::warn!(
+                setting = KEPT_NAMES_SETTING,
+                "no file of reserved names is set, so people here can take the names of products \
+                 and companies, and only Splint's own role words are kept back"
+            );
+            return Ok(Self::default());
+        };
+        let text = fs::read_to_string(path)
+            .map_err(|_| SettingError::refused(KEPT_NAMES_SETTING, KeptNamesError::Unreadable))?;
+        Self::from_text(&text).map_err(|why| SettingError::refused(KEPT_NAMES_SETTING, why))
+    }
+
+    pub fn from_text(text: &str) -> Result<Self, KeptNamesError> {
+        let mut names = HashSet::new();
+        for (index, line) in text.lines().enumerate() {
+            let name = line.split('#').next().unwrap_or_default().trim();
+            if name.is_empty() {
+                continue;
+            }
+            if !is_valid_handle(name) {
+                return Err(KeptNamesError::NotAName(index.saturating_add(1)));
+            }
+            names.insert(name.to_owned());
+        }
+        Ok(Self(Arc::new(names)))
+    }
+
+    pub fn holds(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
     }
 }
 
@@ -119,6 +181,16 @@ fn one_edit_apart(one: &str, other: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bug caught: a line with a capital or a stray character read as some other name, so the name the
+    /// operator meant to keep back was given out.
+    #[test]
+    fn a_line_that_isnt_a_name_is_refused_rather_than_read_as_another() {
+        let kept = KeptNames::from_text("# brands\nacme\n\n  widget-co  # theirs\n").unwrap();
+        assert!(kept.holds("acme") && kept.holds("widget-co") && !kept.holds("ana"));
+        assert!(KeptNames::from_text("Acme\n").is_err());
+        assert!(KeptNames::from_text("acme corp\n").is_err());
+    }
 
     /// Bug caught: a kept word getting through with a character swapped in, a hyphen added, or one
     /// letter off, or a name refused for holding a kept word inside it or for being two letters off.

@@ -513,7 +513,10 @@ pub fn check(files: &Files, kept: Option<Identity>, new_key: NewKey) -> Result<(
 
 /// Each table that says this host has been used, and how to ask whether anything is in it.
 const USED_IF_ANY: [(&str, &str); 2] = [
-    ("agents", "SELECT EXISTS (SELECT 1 FROM agents)"),
+    (
+        "account_agents",
+        "SELECT EXISTS (SELECT 1 FROM account_agents)",
+    ),
     ("peer_keys", "SELECT EXISTS (SELECT 1 FROM peer_keys)"),
 ];
 

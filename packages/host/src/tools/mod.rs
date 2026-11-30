@@ -30,10 +30,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::Host;
 use crate::accounts::{self, SignedIn};
 use crate::api_error::ApiError;
-use crate::overload::CallPlace;
-use crate::{Host, registry};
+use crate::overload::{self, CallPlace};
 
 const BEARER: &str = "Bearer";
 const NOT_ITS_ARGUMENTS: &str = "those aren't this tool's arguments";
@@ -55,7 +55,7 @@ pub struct Tool {
 /// Who called a tool, and from where.
 pub struct Caller {
     pub signed_in: SignedIn,
-    /// The network the call came from, by the proxy's word, as `registry::source_of` reads it.
+    /// The network the call came from, by the proxy's word, as `overload::source_of` reads it.
     pub source: String,
     place: Option<CallPlace>,
 }
@@ -109,7 +109,7 @@ async fn call(
     };
     let caller = Caller {
         signed_in,
-        source: registry::source_of(&headers),
+        source: overload::source_of(&headers),
         place: place.map(|Extension(place)| place),
     };
     let Some(tool) = TABLE.iter().find(|tool| tool.name == name) else {

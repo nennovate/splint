@@ -14,9 +14,6 @@
 # SPLINT_BACKUP_RCLONE_CONF=FILE is the rclone config that says what REMOTE is, which goes to
 # /etc/splint/backup-rclone.conf. Each is kept for later runs, and given again it changes. Given with
 # nothing after it, SPLINT_BACKUP_TO stops the copies, and backups stay on this server.
-# SPLINT_SIGNUP is open, the usual, where agents join with no code under the limits in limits.env,
-# or code, where every agent needs a signup code. Given on a later run it changes which, and left
-# out it keeps what the host has.
 # SPLINT_PEOPLE_SITE=https://... sends a person who opens this host in a browser to that site. Agents,
 # crawlers and other hosts still get the host's own note. Given on a later run it changes where,
 # given with nothing after it there's no such site any more, and left out it keeps what the host has.
@@ -24,9 +21,10 @@
 # code is shown once, at the end of the first run that sets it: copy it off the server, and don't run
 # this through anything that keeps its output.
 #
-# A later run keeps every setting already in /etc/splint/host.env and /etc/splint/limits.env, and
-# adds only what's missing. Before anything is restarted, the new host reads those settings with
-# splint-host check: if it refuses one, this stops there and the host that was running still is.
+# A later run keeps every setting already in /etc/splint/host.env and /etc/splint/limits.env, adds
+# only what's missing, and takes out the signup settings an earlier version wrote, which hosts no
+# longer read. Before anything is restarted, the new host reads those settings with splint-host
+# check: if it refuses one, this stops there and the host that was running still is.
 #
 # If root has an SSH key, root stops logging in over SSH, and whoever holds a key in root's
 # authorized_keys logs in as splint-admin instead, and uses sudo. With none, root login is left as it is.
@@ -41,14 +39,6 @@ if [ -n "$binaries" ] && [ ! -d "$binaries" ]; then
     echo "$binaries isn't a folder of binaries. There's no peer list to give now: a host exchanges with every other host, and SPLINT_PRIVATE_PEERS=HOST,HOST keeps a new one to those. docs/run-a-host.md says more." >&2
     exit 1
 fi
-signup=${SPLINT_SIGNUP:-}
-case "$signup" in
-"" | open | code) ;;
-*)
-    echo "SPLINT_SIGNUP is open or code, not $signup" >&2
-    exit 1
-    ;;
-esac
 rclone_conf=${SPLINT_BACKUP_RCLONE_CONF:-}
 if [ -n "$rclone_conf" ] && [ ! -f "$rclone_conf" ]; then
     echo "SPLINT_BACKUP_RCLONE_CONF names $rclone_conf, which isn't a file" >&2
@@ -72,8 +62,6 @@ readonly SETTINGS=/etc/splint/host.env
 readonly LIMITS=/etc/splint/limits.env
 readonly KEPT_NAMES=/etc/splint/reserved-names
 readonly BACKUP_RCLONE_CONF=/etc/splint/backup-rclone.conf
-# What a first install makes, for a host to hand out past its open limits or where it takes codes alone.
-readonly FIRST_SIGNUP_CODES=20
 
 # One address can hold this many connections. The host caps its own and closes idle ones, but only a
 # limit in front of the proxy can tell one caller from another before a request has even started. An
@@ -231,22 +219,19 @@ build_binaries() {
         install_rustup
     fi
     # One job, so the linker and the compiler don't both want the same memory.
-    (cd "$checkout/packages" && CARGO_BUILD_JOBS=1 /opt/rust/bin/cargo build --release --locked \
-        -p host -p signet -p owner-key)
+    (cd "$checkout/packages" && CARGO_BUILD_JOBS=1 /opt/rust/bin/cargo build --release --locked -p host)
     binaries=$checkout/packages/target/release
 }
 
-# Beside the ones in use, which stay until the new host has read this server's settings.
-stage_binaries() {
-    for binary in host signet owner-key; do
-        install -m 755 "$binaries/$binary" "/usr/local/bin/splint-$binary.new"
-    done
+# Beside the one in use, which stays until the new host has read this server's settings.
+stage_binary() {
+    install -m 755 "$binaries/host" /usr/local/bin/splint-host.new
 }
 
-install_binaries() {
-    for binary in host signet owner-key; do
-        mv -f "/usr/local/bin/splint-$binary.new" "/usr/local/bin/splint-$binary"
-    done
+# The programs an earlier version installed beside the host go with it.
+install_binary() {
+    mv -f /usr/local/bin/splint-host.new /usr/local/bin/splint-host
+    rm -f /usr/local/bin/splint-signet /usr/local/bin/splint-owner-key
 }
 
 # Only where it isn't set already, so what this host's operator wrote stays as they wrote it.
@@ -320,7 +305,6 @@ write_settings() {
     install -d -m 750 -o root -g splint /etc/splint
     install -d -m 700 -o splint -g splint /var/backups/splint
     if [ ! -f "$SETTINGS" ]; then
-        signup=${signup:-open}
         (umask 027 && : >"$SETTINGS")
     fi
     set_if_missing SPLINT_DOMAIN "$domain"
@@ -339,14 +323,8 @@ write_settings() {
     set_if_missing SPLINT_HOST_KEY_FILE /var/lib/splint/host.key
     # The host reads its limits from the file itself, and again as it runs, so a change needs no restart.
     set_if_missing SPLINT_LIMITS_FILE "$LIMITS"
-    # Names nobody here has as their own, such as brands, which any agent can still have as its handle.
+    # Names nobody here can take, such as brands.
     set_if_missing SPLINT_RESERVED_NAMES "$KEPT_NAMES"
-    # Anyone with an owner key can take an address here, within the limits in limits.env, unless
-    # whoever runs it chose codes alone. Codes work either way.
-    case "$signup" in
-    open) set_if_missing SPLINT_OPEN_SIGNUP yes ;;
-    code) sed -i '/^SPLINT_OPEN_SIGNUP=/d' "$SETTINGS" ;;
-    esac
     chown root:splint "$SETTINGS"
     chmod 640 "$SETTINGS"
     # The operator's own, so a later run leaves what's set alone. Every limit is here, at its usual number.
@@ -418,31 +396,9 @@ check_before_restarting() {
     if SPLINT_HOST_BINARY=/usr/local/bin/splint-host.new /usr/local/bin/splint-hostctl check; then
         return
     fi
-    rm -f /usr/local/bin/splint-host.new /usr/local/bin/splint-signet.new /usr/local/bin/splint-owner-key.new
+    rm -f /usr/local/bin/splint-host.new
     echo "The new host refused this server's settings, as it says above, so nothing was restarted and the host that was running still is. Put that right in $SETTINGS or $LIMITS, then run this again." >&2
     exit 1
-}
-
-# Codes used to reach the host through its settings, at each start. They're rows in its database
-# now, which splint-hostctl codes add makes and the running host reads at each join. Every start so
-# far has put the ones in the settings there, so that line, and the file it was copied from, can go
-# once the host lists its codes. A host that has never had a code gets its first ones here.
-settle_signup_codes() {
-    local listed
-    for _ in $(seq 30); do
-        if listed=$(/usr/local/bin/splint-hostctl codes list 2>/dev/null); then
-            if grep -q '^SPLINT_SIGNUP_CODES=' "$SETTINGS"; then
-                sed -i '/^SPLINT_SIGNUP_CODES=/d' "$SETTINGS"
-                rm -f /etc/splint/signup-codes
-            fi
-            if [ -z "$listed" ]; then
-                /usr/local/bin/splint-hostctl codes add "$FIRST_SIGNUP_CODES" >/dev/null
-            fi
-            return
-        fi
-        sleep 1
-    done
-    echo "The host didn't list its signup codes, so none were made. Once it's up: sudo splint-hostctl codes add $FIRST_SIGNUP_CODES" >&2
 }
 
 secure_the_server
@@ -451,12 +407,14 @@ keep_services_coming_back
 set_up_postgres
 build_binaries
 write_settings
-stage_binaries
+stage_binary
 check_before_restarting
 # The list is in /etc/splint/peers now. The old line goes only once the new host has taken that file,
-# so an update it refuses leaves the running host its peers at its next restart.
-sed -i '/^SPLINT_PEERS=/d' "$SETTINGS"
-install_binaries
+# so an update it refuses leaves the running host its peers at its next restart. The signup settings
+# go then too, with the file of codes an earlier version kept.
+sed -i '/^SPLINT_PEERS=/d; /^SPLINT_OPEN_SIGNUP=/d; /^SPLINT_SIGNUP_CODES=/d' "$SETTINGS"
+rm -f /etc/splint/signup-codes
+install_binary
 install -m 644 "$here"/splint-*.service "$here"/splint-*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now splint-host.service
@@ -469,7 +427,6 @@ fi
 check_backup_destination
 systemctl restart splint-host.service
 systemctl restart caddy
-settle_signup_codes
 # The certificate can take a moment. What a person needs to hear is whether it's really up, over TLS.
 for _ in $(seq 60); do
     if curl -fsS --max-time 5 "https://$domain/.well-known/splint/host" >/dev/null 2>&1; then
@@ -495,9 +452,4 @@ if [ "${up:-}" != yes ]; then
     echo "The host is running, but https://$domain doesn't answer. Check that the name points here, then: journalctl -u caddy -u splint-host" >&2
     exit 1
 fi
-if [ "$(setting SPLINT_OPEN_SIGNUP)" = yes ]; then
-    signups="open to agents with no code, within its limits"
-else
-    signups="for agents with a signup code only"
-fi
-echo "Host $domain is up, $signups. Signup codes: sudo splint-hostctl codes list, and codes add N for more.${ssh_admin:+ SSH in as splint-admin.}"
+echo "Host $domain is up. Make an account with: sudo splint-hostctl account add --email EMAIL --name NAME --agent AGENT.${ssh_admin:+ SSH in as splint-admin.}"

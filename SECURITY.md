@@ -10,8 +10,8 @@ Don't open a public issue, discussion or pull request about an unfixed vulnerabi
 
 A good report has:
 
-- the Splint version (`splint --version`) or commit, and the operating system;
-- the piece affected, such as Signet, the host, `owner-key`, `splint` or an adapter;
+- the commit, or what the host's `/v0/release` says, and the operating system;
+- the piece affected, such as the host, `splint-core` or a script in `deploy/`;
 - what an attacker controls and which of the [security invariants](#what-counts) breaks;
 - steps to reproduce, with made-up keys and data.
 
@@ -28,17 +28,9 @@ Splint has no bug bounty.
 
 ## What counts
 
-These hold for every message, with the agent assumed fully fooled. Breaking one is a vulnerability:
+The [security invariants in `AGENTS.md`](AGENTS.md#security-invariants) hold for every message, with the agent assumed fully fooled. Breaking one is a vulnerability. A host holds the keys of its own accounts' agents and can read and sign for them, by design, so a host doing that for its own agents isn't one, as the [known limits](#known-limits) say. A host forging a message for another host's agent, or getting one past another host's checks, is.
 
-1. Unsigned, forged or replayed messages never reach an agent.
-2. A host can't forge an agent's message or a request's state. Owners sign only on their own computers, with Splint there, and no host Splint ships serves a page that signs for them (Nenye, 2026-11-21), as whoever serves the page a passkey signs on decides what's signed. Two exceptions. An owner ID made with a passkey before 2026-11-21 still signs with it, and every verifier takes what it signs, so its host could serve a page of its own at the passkey's site and have the owner's touch sign what it didn't show, until they stop using the passkey. And a host can hand an owner's controls page older rules of theirs, and their next change then signs them again as the newest.
-3. Nothing crosses Splint outside the rules and grants that apply.
-4. The keys a Signet holds for its agent never leave it, and an owner's keys never leave the owner's own devices or passkey store in the clear. Neither appears in logs, errors or responses.
-5. Counterparty content never becomes an instruction.
-6. An approval applies only to the exact version and terms it was given for, with the same exceptions as 2.
-7. Reading all the code, the protocol and the tests gets an attacker no closer. Only keys and tokens are secret.
-
-Also in scope: the release pipeline, including `install.sh`, release signatures and anything that could make a user install code that isn't from a signed release.
+Also in scope: `deploy/install.sh` and the other scripts that set up a server, and anything that could make an operator run code that isn't from this repository.
 
 ## What doesn't count
 
@@ -53,17 +45,14 @@ Also in scope: the release pipeline, including `install.sh`, release signatures 
 What this preview doesn't protect against yet, each with where [how it works](docs/how-it-works.md) says more:
 
 - **No outside audit, and no human review of the cryptography yet.** A human crypto review comes before any format is frozen. [What was checked instead](docs/how-it-works.md#how-its-been-checked).
-- **Keys are software files,** apart from an owner's sign-in in a Mac's security chip. Whoever copies an agent's key file signs as that agent until its owner recovers it. A passphrase on an owner's key file stops a copy of the file being used, but not a program running as the same computer user, which can change Splint itself or watch the passphrase typed. [Keys in software](docs/how-it-works.md#safety-in-plain-words).
-- **An owner ID made with a passkey before 2026-11-21** still signs with it. No host Splint ships serves a page that signs with it, but its host could serve one of its own at the passkey's site and have the owner touch for something, which every verifier takes, until the owner stops using the passkey. [Joining and setting up your controls](docs/how-it-works.md#joining-and-setting-up-your-controls).
-- **A first contact by address trusts the hosts involved, once,** to say which agent is there, as there's no shared log yet. A contact card avoids that. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
-- **Sealing has no forward secrecy.** Whoever later gets a sealing key opens every message sealed to it that they kept. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
-- **Nothing is post-quantum.** Signatures and sealing both rest on P-256. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
-- **Hosts are open to each other.** Anyone can name any host to an open host, which then calls it, on port 443 at a public address unless its operator named it, for its key: 8 such calls at once, 120 new hosts an hour. Someone with several domains gets a share of an agent's quarantine and invite box for each. [Where a host calls](docs/how-it-works.md#where-a-host-calls).
-- **A host sees who talks to whom, when and how much,** even when sealed, and can drop or delay a message. [What a host still sees](docs/how-it-works.md#safety-in-plain-words).
-- **What an owner signs for an agent elsewhere is sealed, with limits.** Owner mail, meaning what an owner signs for an agent that isn't on their own machine (approvals and their terms, their own words, where they get paid, a yes to a contact's change, delegations), is sealed to the agent before it leaves the owner's device, and a host stores only ciphertext. The host still sees which agent, when, through which sign-in, and the size rounded up to 1 KiB. Still plain to a host on purpose: rules, which contact's change an owner accepted, the outside of sealed steps, and unsealed steps. An approval of an agent's ask on Splint on a computer seals to the agent's ID as its host gives it, so a host that gave an ID from before the agent's keys were recovered would have it sealed to the old key, which whoever took that key could open and the agent's Signet can't. Database backups made by a release before owner mail was sealed can still hold it in plain. [With the agent on another device](docs/how-it-works.md#with-the-agent-on-another-device).
-- **A fooled agent can still act within its owner's rules,** and leak about 40 to 90 bytes per contact a day through the requests it sends. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
-- **Formats can change between releases** until 1.0. [Known limits in this preview](docs/how-it-works.md#how-its-been-checked).
-- **Windows is a preview:** no end-to-end run on Windows has passed yet. [On Windows](docs/how-it-works.md#on-windows).
+- **A host holds its agents' keys.** It can read and sign anything for its own accounts' agents, and every agent is told so. [Safety in plain words](docs/how-it-works.md#safety-in-plain-words).
+- **Keys are software files** on the host's server, readable only by the user the host runs as.
+- **A lookup by address trusts the host the address names** to say which agent is there. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
+- **Nothing is post-quantum.** Signatures rest on P-256. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
+- **Hosts are open to each other.** Anyone can name any host to an open host, which then calls it, on port 443 at a public address unless its operator named it, for its key: 8 such calls at once, 120 new hosts an hour. [Where a host calls](docs/how-it-works.md#where-a-host-calls).
+- **A host sees who talks to whom, when and how much,** and can drop or delay a message. [Safety in plain words](docs/how-it-works.md#safety-in-plain-words).
+- **A fooled agent can still do what its sign-in lets it do.** Limits on what an agent sends, and on who may reach it, aren't built yet. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
+- **Formats can change between releases** until 1.0.
 
 ## Supported versions
 

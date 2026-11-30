@@ -28,7 +28,7 @@ A PR is a unit of code that works well on its own: the work that was built and t
 - **Large is fine when it's cohesive and well described.** Contained is better, but not all work can be.
 - **Don't merge partial issues.** A PR finishes the issues it takes on, and `Closes #n` means fully done. If part of one has to wait, split that part into its own issue first.
 
-**Mistake:** three agents built Signet's inbox, its API and the test that proved them, and each branch became its own PR, though one run tested all three.
+**Mistake:** three agents built the host's outbound queue, its worker and the test that proved them, and each branch became its own PR, though one run tested all three.
 **Better:** three agents, three branches, one PR.
 
 Stack only when two groups depend on each other and still shouldn't be one PR. Use one chain, with each PR based on the previous one. Each base must be `main` or an open PR's branch, never a branch that's already merged or abandoned. When a base merges, retarget everything on it right away, and bring in `main`. Each PR still makes sense read alone and has its own before and after. Run the full tests at the top, review each PR at its tier in `AGENTS.md`, and put `agent: stack-top` on the top PR only.
@@ -123,12 +123,12 @@ any process could read the agent's key, and each one signed in its own way.
 
 ## After
 
-only Signet holds the key, and everything is signed in one place.
+only the host holds the key, and everything is signed in one place.
 
 | | Before | After |
 |---|---|---|
-| Where the key lives | a file the agent can read | inside Signet |
-| Who signs | each caller | Signet only |
+| Where the key lives | a file the agent can read | inside the host |
+| Who signs | each caller | the host only |
 | A leaked agent process | exposes the key | exposes nothing |
 ```
 

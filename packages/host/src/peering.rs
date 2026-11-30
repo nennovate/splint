@@ -425,8 +425,7 @@ mod tests {
         }
     }
 
-    /// A host that's both named and blocked must stay refused, whichever line comes first, and must
-    /// not be told of retirements either.
+    /// A host that's both named and blocked must stay refused, whichever line comes first.
     #[test]
     fn a_block_wins_over_a_peer_line() {
         for text in [

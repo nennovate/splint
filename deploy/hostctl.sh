@@ -4,17 +4,12 @@
 # running host isn't touched, and nothing restarts.
 #
 #   sudo splint-hostctl check           Says which setting a start would refuse, and why.
-#   sudo splint-hostctl codes add 5     Makes five signup codes, which the host takes at once.
-#   sudo splint-hostctl codes list      Every signup code, unused first, then those spent.
-#   sudo splint-hostctl counts          How many agents, owners and other hosts use this host, as
+#   sudo splint-hostctl counts          How many accounts, agents and other hosts use this host, as
 #                                       numbers under fixed labels. It only reads, and prints no names.
 #   sudo splint-hostctl key code        Sets the host's recovery code, once, and prints it.
 #   sudo splint-hostctl key rotate      Gives the host a new key, which other hosts follow.
 #   sudo splint-hostctl key recover     Replaces a lost or stolen key with the code, read from stdin.
 #   sudo splint-hostctl key restore     Puts a backup's key and ID back, which splint-restore runs.
-#   sudo splint-hostctl close DAY       Closes the host to new agents and tells its agents to move by
-#                                       DAY (YYYY-MM-DD). close alone says what's set, and close
-#                                       cancel takes it back.
 #   sudo splint-hostctl account add --email EMAIL --name NAME --agent AGENT
 #                                       Makes an account and its first agent, whose keys the host
 #                                       keeps, and prints the address and a key once. account agent

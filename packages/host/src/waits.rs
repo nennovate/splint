@@ -1,92 +1,33 @@
-//! Lets an agent's Signet hear as soon as something comes for it, instead of asking every few seconds.
+//! Lets an agent's `wait` hear as soon as something changes for it, instead of asking every few
+//! seconds.
 //!
-//! A Signet calls with the mark from its last answer. If anything has come for its agent since, the
-//! answer is at once. If not, the call is held until something does, a step it put off comes back, or
-//! 25 seconds pass, which is under every deadline between it and the Signet. A held call has done its
-//! work, so it gives back its place among the calls in progress, and has limits of its own instead:
-//! two for one agent, or for one sign-in of an account's agent, half the total for one source, and a
-//! total for the host. An account's agent's `wait` tool holds here too. Past those it's
-//! refused, and the Signet asks as before, so a flood of them can cost an agent its quick news and
-//! nothing else.
+//! A held `wait` has done its work, so it gives back its place among the calls in progress, and has
+//! limits of its own instead: two for one sign-in of an agent, half the total for one source, and a
+//! total for the host. Past those it's refused, and the agent asks again, so a flood of them can cost
+//! an agent its quick news and nothing else.
 //!
-//! The answer says only that there may be something to read. Signet goes by what it reads after, so a
-//! host that wakes it for nothing, or never, can make it slower and can't make it believe anything.
-//! Postgres says when something has come: a trigger on each table that takes something for an agent
-//! notifies once the row is committed, so no way of adding a row, now or later, can forget to wake
-//! anyone. Marks live in this process, which is the whole host. After a restart, or while it can't
-//! hear Postgres, every mark is new, and each Signet looks once.
-//!
-//! An agent's mark counts only what came for that agent, and steps its Signet put off coming back into
-//! sight, from a starting point picked at random, so the difference between two of its marks says
-//! nothing about anyone else's traffic, and a mark says nothing about when the host started.
+//! Postgres says when something has changed: a trigger on the table a thread's messages are kept in
+//! notifies once the row is committed, and so does whatever else changes a request for its agent, so no
+//! way of adding a row can forget to wake anyone. After a restart, or while this can't hear Postgres,
+//! every held wait is woken, and each looks once.
 
 use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::extract::{Extension, State};
-use axum::http::HeaderMap;
-use axum::routing::post;
-use axum::{Json, Router};
 use splint_core::SplintId;
-use splint_core::host_api::{WAIT_PATH, WaitAnswer, WaitRequest};
 use sqlx::postgres::PgListener;
 use tokio::sync::Notify;
-use tokio::time::Instant;
 
-use crate::api_error::ApiError;
-use crate::overload::CallPlace;
-use crate::{Host, inbox, registry};
+use crate::Host;
 
-/// Under the 30 seconds a call has here, the 40 the proxy waits for an answer and the 45 a connection
-/// has for a request, so a held call always ends with an answer. One a minute was the plan's sum, and
-/// this is a little over two, at about the cost of an empty look each.
-pub const HOLD: Duration = Duration::from_secs(25);
-/// A wait says one number. A held call keeps its body's room among those held for as long as it's
-/// held, so a padded one would take that room from everyone for the price of a call.
-const MAX_WAIT_BYTES: usize = 256;
-/// Room for a Signet that's restarting while its last call is still held, or an account's agent's
-/// sign-in whose last wait is still held. More would let a captured proof or a leaked key take more of
-/// the total.
+/// Room for a sign-in whose last wait is still held. More would let a leaked key take more of the
+/// total.
 pub const HELD_PER_HOLDER: usize = 2;
 
 const CHANNEL: &str = "splint_wake";
 /// Before trying Postgres again, after it couldn't be heard.
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(1);
-
-/// What comes for an agent: a message in its inbox, from a delivery or out of quarantine, what its
-/// owner left it, and a guest's step on one of its links. Each wakes it once the row is committed.
-pub const SCHEMA: &str = "
-    CREATE OR REPLACE FUNCTION splint_wake_inbox() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-        PERFORM pg_notify('splint_wake', NEW.recipient);
-        RETURN NULL;
-    END $$;
-    CREATE OR REPLACE FUNCTION splint_wake_owner_mail() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-        PERFORM pg_notify('splint_wake', NEW.agent_id);
-        RETURN NULL;
-    END $$;
-    CREATE OR REPLACE FUNCTION splint_wake_guest_step() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-        IF NEW.from_guest THEN
-            PERFORM pg_notify('splint_wake', agent) FROM guest_links WHERE request_id = NEW.request_id;
-        END IF;
-        RETURN NULL;
-    END $$;
-    DROP TRIGGER IF EXISTS splint_wake ON inbox;
-    CREATE TRIGGER splint_wake AFTER INSERT ON inbox
-        FOR EACH ROW EXECUTE FUNCTION splint_wake_inbox();
-    DROP TRIGGER IF EXISTS splint_wake ON owner_mail;
-    CREATE TRIGGER splint_wake AFTER INSERT ON owner_mail
-        FOR EACH ROW EXECUTE FUNCTION splint_wake_owner_mail();
-    DROP TRIGGER IF EXISTS splint_wake ON guest_steps;
-    CREATE TRIGGER splint_wake AFTER INSERT ON guest_steps
-        FOR EACH ROW EXECUTE FUNCTION splint_wake_guest_step();
-";
 
 /// Hears from Postgres what has come for whom, for as long as the host runs.
 pub async fn run_listener(host: Arc<Host>) {
@@ -123,10 +64,6 @@ async fn hear(host: &Host, listener: &mut PgListener) {
     }
 }
 
-pub fn routes() -> Router<Arc<Host>> {
-    Router::new().route(WAIT_PATH, post(wait))
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Full {
     Agent,
@@ -140,34 +77,20 @@ pub struct Waits {
 }
 
 struct Inner {
-    /// What an agent nothing has come for is at. It's picked afresh at start and whenever every mark
-    /// moves, so a mark from before is almost never one that's still current.
-    first: u64,
-    /// Only agents something came for, which only an agent here can be. Each counts up from `first`
-    /// by what came for it alone.
-    latest: HashMap<SplintId, u64>,
     held: HashMap<SplintId, Vec<(u64, Arc<Notify>)>>,
-    /// How many each holder holds now: a Signet's agent, or one sign-in of an account's agent, so one
-    /// sign-in can't take the places the agent's others need.
+    /// How many each holder holds now, one sign-in of an agent, so one sign-in can't take the places
+    /// the agent's others need.
     by_holder: HashMap<String, usize>,
     holding: usize,
-    /// Only sources holding a call now, by what `registry::source_of` reads.
+    /// Only sources holding a call now, by what `overload::source_of` reads.
     from_source: HashMap<String, usize>,
     next_hold: u64,
-}
-
-/// Not a secret: a mark only has to say nothing about the host and not come round again. Below 2^52,
-/// so counting up from it can't wrap and any JSON reader keeps it exact.
-fn fresh_first() -> u64 {
-    RandomState::new().hash_one(()) >> 12
 }
 
 impl Waits {
     pub fn new(most: usize) -> Self {
         Self {
             inner: Mutex::new(Inner {
-                first: fresh_first(),
-                latest: HashMap::new(),
                 held: HashMap::new(),
                 by_holder: HashMap::new(),
                 holding: 0,
@@ -182,43 +105,19 @@ impl Waits {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Where this agent is now. It changes each time something comes for it.
-    pub fn mark(&self, agent: &SplintId) -> u64 {
-        let inner = self.lock();
-        inner.latest.get(agent).copied().unwrap_or(inner.first)
-    }
-
-    /// Something came for this agent: anything held for it answers, and the next call sees a new mark.
-    /// Postgres says so only once what came is committed, so a Signet that looks then finds it.
+    /// Something changed for this agent: anything held for it answers. Postgres says so only once the
+    /// change is committed, so a wait that looks then finds it.
     pub fn wake(&self, agent: &SplintId) {
-        let mut inner = self.lock();
-        let mark = inner
-            .latest
-            .get(agent)
-            .copied()
-            .unwrap_or(inner.first)
-            .wrapping_add(1);
-        inner.latest.insert(agent.clone(), mark);
+        let inner = self.lock();
         for (_, woken) in inner.held.get(agent).into_iter().flatten() {
             // Kept for one that hasn't started waiting yet, so a wake in between isn't lost.
             woken.notify_one();
         }
     }
 
-    /// What this agent's Signet put off changed, so a call held for it works out again when to end,
-    /// and nothing has come, so its mark stays.
-    pub fn rehold(&self, agent: &SplintId) {
-        let inner = self.lock();
-        for (_, woken) in inner.held.get(agent).into_iter().flatten() {
-            woken.notify_one();
-        }
-    }
-
-    /// For when something may have come unheard: every mark moves, so each Signet looks once.
+    /// For when something may have changed unheard: everything held answers, and looks once.
     pub fn wake_everyone(&self) {
-        let mut inner = self.lock();
-        inner.first = fresh_first();
-        inner.latest.clear();
+        let inner = self.lock();
         for (_, woken) in inner.held.values().flatten() {
             woken.notify_one();
         }
@@ -236,7 +135,7 @@ impl Waits {
         if inner.holding >= self.most {
             return Err(Full::Host);
         }
-        // One source with many agents could otherwise take every place, and every other Signet would
+        // One source with many agents could otherwise take every place, and every other agent would
         // be back to asking every few seconds.
         let share = (self.most / 2).max(1);
         if !source.is_empty() {
@@ -313,102 +212,36 @@ impl Drop for Held<'_> {
     }
 }
 
-/// How long to hold a wait, and whether it ends with something to see, given when the next step put
-/// off comes back into sight and how much of the hold is `left`. One due just as the hold ends is in
-/// sight then, and the next wait won't count it, as it's no longer put off.
-fn hold_for(due: Option<Duration>, left: Duration) -> (Duration, bool) {
-    match due {
-        Some(due) if due <= left => (due, true),
-        _ => (left, false),
-    }
-}
-
-async fn wait(
-    State(host): State<Arc<Host>>,
-    place: Option<Extension<CallPlace>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<WaitAnswer>, ApiError> {
-    if body.len() > MAX_WAIT_BYTES {
-        return Err(ApiError::BadRequest("bad body"));
-    }
-    let agent = inbox::authenticated_agent(&host, &headers, "POST", WAIT_PATH, &body).await?;
-    let asked: WaitRequest =
-        serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest("bad body"))?;
-    // Taken before the mark is read, so whatever comes after the read wakes this.
-    let source = registry::source_of(&headers);
-    let held = host
-        .waits
-        .hold(&agent, agent.as_str(), &source)
-        .map_err(|full| match full {
-            Full::Agent => ApiError::TooMany("this agent is already waiting"),
-            Full::Source => ApiError::TooMany("too many waits from here"),
-            Full::Host => ApiError::Unavailable,
-        })?;
-    let mark = host.waits.mark(&agent);
-    if asked.since != Some(mark) {
-        return Ok(Json(WaitAnswer {
-            since: mark,
-            new: true,
-        }));
-    }
-    let ends = Instant::now() + HOLD;
-    let mut due = inbox::next_put_off_due(&host, &agent).await?;
-    if let Some(Extension(place)) = place {
-        place.give_back();
-    }
-    let new = loop {
-        let (hold, comes_due) = hold_for(due, ends.saturating_duration_since(Instant::now()));
-        if tokio::time::timeout(hold, held.woken()).await.is_err() {
-            break comes_due;
-        }
-        if host.waits.mark(&agent) != mark {
-            break true;
-        }
-        // Only what Signet put off changed, which it may have done while this was held.
-        due = inbox::next_put_off_due(&host, &agent).await?;
-    };
-    Ok(Json(WaitAnswer {
-        since: host.waits.mark(&agent),
-        new,
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
 
+    use axum::Router;
+    use axum::extract::Extension;
     use axum::middleware::from_fn_with_state;
     use axum::routing::get;
     use tokio::net::TcpListener;
 
     use super::*;
     use crate::limits::Limits;
-    use crate::overload::{CallGuard, limit_calls};
+    use crate::overload::{CallGuard, CallPlace, limit_calls};
 
     fn agent(name: &str) -> SplintId {
         serde_json::from_value(serde_json::Value::String(format!("splint1{name}"))).unwrap()
     }
 
     #[tokio::test]
-    async fn a_wake_reaches_what_is_held_and_moves_the_mark() {
+    async fn a_wake_reaches_only_what_is_held_for_its_agent() {
         let waits = Waits::new(8);
         let ana = agent("ana");
-        let before = waits.mark(&ana);
         let held = waits.hold(&ana, ana.as_str(), "").unwrap();
         waits.wake(&agent("ben"));
-        assert_eq!(
-            waits.mark(&ana),
-            before,
-            "only ana's own news moves her mark"
-        );
         assert!(
             tokio::time::timeout(Duration::from_millis(50), held.woken())
                 .await
                 .is_err()
         );
         waits.wake(&ana);
-        assert_ne!(waits.mark(&ana), before);
         assert!(
             tokio::time::timeout(Duration::from_secs(1), held.woken())
                 .await
@@ -418,15 +251,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn after_a_gap_in_what_was_heard_every_mark_moves_and_everything_held_answers() {
+    async fn after_a_gap_in_what_was_heard_everything_held_answers() {
         let waits = Waits::new(8);
-        let (ana, ben) = (agent("ana"), agent("ben"));
-        waits.wake(&ana);
-        let before = (waits.mark(&ana), waits.mark(&ben));
+        let ben = agent("ben");
         let held = waits.hold(&ben, ben.as_str(), "").unwrap();
         waits.wake_everyone();
-        assert_ne!(waits.mark(&ana), before.0);
-        assert_ne!(waits.mark(&ben), before.1, "even one nothing came for");
         assert!(
             tokio::time::timeout(Duration::from_secs(1), held.woken())
                 .await
@@ -470,19 +299,6 @@ mod tests {
                 .await
                 .is_ok()
         );
-    }
-
-    /// Review of PR 593: one due exactly as the hold ended was answered as nothing new, and the
-    /// next wait no longer counted it, so it waited for a look up to 5 minutes later.
-    #[test]
-    fn a_step_due_just_as_a_hold_ends_still_says_there_is_something() {
-        assert_eq!(hold_for(Some(HOLD), HOLD), (HOLD, true));
-        assert!(hold_for(Some(Duration::from_secs(2)), HOLD).1);
-        assert_eq!(
-            hold_for(Some(HOLD + Duration::from_secs(1)), HOLD),
-            (HOLD, false)
-        );
-        assert_eq!(hold_for(None, HOLD), (HOLD, false));
     }
 
     /// A real server with the real guard in front, and a route that holds as the wait does.

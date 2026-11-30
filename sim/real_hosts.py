@@ -3,22 +3,26 @@
 
 A sim makes a Run, which builds the host, starts Postgres in a container of its own and gives each
 host its own database, port and folder. A Host starts and stops the real program, runs its operator's
-one-shots with its own settings, makes an account with `account()`, and calls a tool over /v1/tools
-with `tool()`. Every check prints one line, and the run fails if any did. Whatever the run started, it
-stops at the end, on a failure, or on SIGTERM or SIGHUP, and nothing it didn't start.
+one-shots with its own settings or changes to them, makes an account with `account()`, and calls a
+tool over /v1/tools with `tool()`. A host can listen at an address of its own apart from the name its
+agents' addresses carry, for a sim that puts something in front of it. What an agent reads of its
+requests is here too (`listed`, `word`, `arrived`, `messages`), and what a host holds of them. Every
+check prints one line, and the run fails if any did. Whatever the run started, it stops at the end, on
+a failure, or on SIGTERM or SIGHUP, and nothing it didn't start, a start that fails halfway included.
 
 A host's peers file holds deliveries with nothing stopped: `block()` names another host in it, which
 this host then neither calls nor takes deliveries from, and `unblock()` empties it again. Each returns
 once the running host says it goes by the new file.
 
-What a forger can make is here too: a key of its own (`new_key`, `new_identity`), an envelope signed
-with any key (`signed_envelope`), and a host's delivery proof signed with any host's key file
-(`delivery_proof`), posted straight to a host with `deliver()`. A sim that holds a host's key file
-forges as that host would, and one with a key of its own as anyone could.
+What a forger can make is here too: a key of its own (`new_key`, `new_identity`, padded if asked), an
+envelope signed with any key (`signed_envelope`, its header respelled if asked), and a host's delivery
+proof signed with any host's key file (`delivery_proof`), posted straight to a host with `deliver()`,
+from any network a proxy could name. A sim that holds a host's key file forges as that host would, and
+one with a key of its own as anyone could. sim/other_hosts.py has a whole host of a forger's own.
 
 The run times each tool call, and whatever else a sim times with `timed()`, and prints them at the
 end. Every message's words a sim sends go in `words`, and with every key in `secrets` they're what the
-leak check looks for in the logs.
+leak check looks for in the logs, beside any envelope at all (`envelope_in`).
 
 Needs Docker and openssl. Everything is on 127.0.0.1 over plain HTTP, which a real host refuses.
 """
@@ -54,6 +58,8 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 # The tools whose `text` goes out in a message.
 WORDS_GO_OUT = ("ask", "reply", "close")
 WAIT_SECONDS = 30
+# How long a message between two running hosts takes, at most, on a busy machine.
+ARRIVES_WITHIN = 10
 ONE_SHOT_SECONDS = 60
 # A host that won't start stops within this.
 REFUSED_WITHIN = 20
@@ -63,6 +69,8 @@ SECRET_WINDOW = 16
 KEY_SHAPE = re.compile(r"spl_[A-Za-z0-9_-]{43}")
 # Where a log could hold something encoded, as an envelope's payload is.
 BASE64_RUN = re.compile(rb"[A-Za-z0-9_+/-]{16,}")
+# What any envelope's payload holds, however short its words, so one in a log is found whatever it says.
+ENVELOPE_PAYLOAD = re.compile(rb'"body"\s*:')
 REFUSAL_HEADER = "Splint-Refusal"
 # What a running host logs once a new peers file is in force.
 PEERS_IN_FORCE = b"the peers file changed, and this host goes by it from now"
@@ -120,10 +128,13 @@ def http(method: str, url: str, body: object = None, token: str | None = None, t
             return error.code, {"raw": content.decode(errors="replace")}
 
 
-def posted(url: str, body: object) -> tuple[int, dict, str | None]:
-    """A POST as another host makes one, and the refusal word, if the answer has one."""
+def posted(url: str, body: object, source: str | None = None) -> tuple[int, dict, str | None]:
+    """A POST as another host makes one, and the refusal word, if the answer has one. A `source` is
+    the network a proxy in front of the host would say the call came from."""
     request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST")
     request.add_header("Content-Type", "application/json")
+    if source:
+        request.add_header("X-Forwarded-For", source)
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return response.status, json.loads(response.read() or b"{}"), response.headers.get(REFUSAL_HEADER)
@@ -165,6 +176,12 @@ def content_in(logs: bytes, secrets: set[str]) -> list[str]:
     return found
 
 
+def envelope_in(logs: bytes) -> bool:
+    """Whether the logs hold any envelope's payload, as written or base64 encoded, whatever its words,
+    so one whose words are too short to search for is found too."""
+    return bool(ENVELOPE_PAYLOAD.search(logs + b"\n" + decoded_base64_runs(logs)))
+
+
 def encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
@@ -197,13 +214,14 @@ def public_of(key_path: Path) -> str:
     return encode(public[-65:])
 
 
-def new_identity(key_path: Path) -> tuple[str, str]:
+def new_identity(key_path: Path, padding: int = 0) -> tuple[str, str]:
     """An ID of a forger's own, with its key at `key_path` and a backup and a sealing key beside it:
-    the encoded identity, and the ID it gives."""
+    the encoded identity, and the ID it gives. With `padding`, the identity is that many spaces longer
+    than its one encoding, and its ID is the hash of all of it, as a forger could make one."""
     backup = decode(new_key(key_path.with_name(f"{key_path.stem}-backup.key")))
     seal = new_key(key_path.with_name(f"{key_path.stem}-seal.key"))
     recovery = {"rule": "backup_key", "commitment": hashlib.sha256(backup).hexdigest()}
-    event = compact_json({"v": 4, "alg": "ES256", "key": new_key(key_path), "seal": seal, "recovery": recovery})
+    event = compact_json({"v": 4, "alg": "ES256", "key": new_key(key_path), "seal": seal, "recovery": recovery}) + b" " * padding
     return encode(event), f"splint1{hashlib.sha256(event).hexdigest()}"
 
 
@@ -228,19 +246,23 @@ def es256(key_path: Path, message: bytes) -> bytes:
     return r.to_bytes(32, "big") + s.to_bytes(32, "big")
 
 
-def sign_jws(key_path: Path, typ: str, payload: bytes) -> str:
-    signing_input = f"{encode(compact_json({'alg': 'ES256', 'typ': typ}))}.{encode(payload)}"
+def sign_jws(key_path: Path, typ: str, payload: bytes, header_spaces: int = 0) -> str:
+    """A JWS signed with whatever key is at `key_path`. With `header_spaces`, its header is spelled
+    with that many spaces more than its one encoding has, and signed so."""
+    header = compact_json({"alg": "ES256", "typ": typ}) + b" " * header_spaces
+    signing_input = f"{encode(header)}.{encode(payload)}"
     return f"{signing_input}.{encode(es256(key_path, signing_input.encode()))}"
 
 
-def signed_envelope(key_path: Path, sender_id: str, recipient_id: str, body: str, lifetime: int = 3600) -> str:
+def signed_envelope(key_path: Path, sender_id: str, recipient_id: str, body: str, lifetime: int = 3600,
+                    header_spaces: int = 0) -> str:
     """An unsealed envelope, signed with whatever key is at `key_path`, saying whatever it's told."""
     now = int(time.time())
     payload = {
         "v": 1, "sender": sender_id, "recipient": recipient_id, "body": body,
         "created_at": now, "expires_at": now + lifetime, "nonce": encode(os.urandom(16)),
     }
-    return sign_jws(key_path, "splint-envelope", compact_json(payload))
+    return sign_jws(key_path, "splint-envelope", compact_json(payload), header_spaces)
 
 
 def payload_of(envelope: str) -> dict:
@@ -257,14 +279,15 @@ def delivery_proof(host_key: Path, envelope: str, from_host: str, to_host: str) 
     return sign_jws(host_key, "splint-delivery", compact_json(proof))
 
 
-def deliver(to_domain: str, envelope: str, sender_identity: str, from_host: str, host_key: Path) -> tuple[int, str | None]:
+def deliver(to_domain: str, envelope: str, sender_identity: str, from_host: str, host_key: Path,
+            source: str | None = None) -> tuple[int, str | None]:
     """Posts a delivery to the host at `to_domain`, as `from_host` with a proof signed by `host_key`,
     and gives the status and the refusal word."""
     fields = {
         "envelope": envelope, "sender_identity": sender_identity, "from_host": from_host,
         "proof": delivery_proof(host_key, envelope, from_host, to_domain),
     }
-    status, _, refusal = posted(f"http://{to_domain}/v0/deliver", fields)
+    status, _, refusal = posted(f"http://{to_domain}/v0/deliver", fields, source)
     return status, refusal
 
 
@@ -274,6 +297,75 @@ def said(done: subprocess.CompletedProcess, label: str) -> str:
         if line.startswith(f"{label}: "):
             return line.removeprefix(f"{label}: ")
     return ""
+
+
+def listed(agent: "Agent", request: str) -> dict:
+    """The request as the agent's `list` gives it, or nothing."""
+    status, answer = agent.tool("list", {})
+    if status != 200:
+        return {}
+    return next((each for each in answer.get("requests", []) if each["request"] == request), {})
+
+
+def word(agent: "Agent", request: str) -> tuple:
+    """The request's word as its agent's `list` reads it: its state, who closed it, whether it's the
+    agent's to do, and why it failed."""
+    found = listed(agent, request)
+    return found.get("state"), found.get("closed_by"), found.get("to_do"), found.get("reason")
+
+
+def arrived(agent: "Agent", words: str, within: float = ARRIVES_WITHIN) -> str:
+    """The agent's request whose latest message is the other side's with these words, once it's there,
+    or nothing."""
+    def find() -> str:
+        for each in agent.tool("list", {})[1].get("requests", []):
+            if each.get("latest", {}).get("untrusted", {}).get("text") == words:
+                return each["request"]
+        return ""
+
+    wait_until(lambda: bool(find()), within)
+    return find()
+
+
+def messages(agent: "Agent", request: str) -> list[dict]:
+    return agent.tool("get_request", {"request": request})[1].get("messages", [])
+
+
+def texts_here(agent: "Agent") -> list[str]:
+    """The latest words of each of the agent's requests, as its list shows them."""
+    found = []
+    for each in agent.tool("list", {})[1].get("requests", []):
+        latest = each.get("latest", {})
+        found.append(latest.get("text") or latest.get("untrusted", {}).get("text"))
+    return found
+
+
+def stored(host: "Host", message_id: str) -> int:
+    return int(host.sql(f"SELECT count(*) FROM messages WHERE id = '{message_id}'"))
+
+
+def thread_messages(host: "Host", thread_id: str) -> int:
+    return int(host.sql(
+        f"SELECT count(*) FROM messages JOIN threads ON threads.agent = messages.agent AND threads.id = messages.thread "
+        f"WHERE threads.thread_id = '{thread_id}'"))
+
+
+def envelope_of(host: "Host", text: str) -> tuple[str, str]:
+    """A real message one of this host's agents sent, by its words: its ID and its envelope, as anyone
+    who saw it pass could keep it."""
+    found = host.sql(f"SELECT id || ' ' || envelope FROM messages WHERE from_me AND text = '{text}'")
+    message_id, _, envelope = found.partition(" ")
+    return message_id, envelope
+
+
+def thread_id_of(host: "Host", request: str) -> str:
+    return host.sql(f"SELECT thread_id FROM threads WHERE id = '{request}'")
+
+
+def body(**fields) -> str:
+    """A thread body in its one encoding: its keys in the order the protocol gives them."""
+    order = ("on", "from", "follows", "approved", "close", "picked_up", "text", "files")
+    return json.dumps({key: fields[key] for key in order if key in fields}, separators=(",", ":"), ensure_ascii=False)
 
 
 class Postgres:
@@ -367,10 +459,12 @@ class Agent:
 class Host:
     """One real host, on its own database, port and folder."""
 
-    def __init__(self, run: "Run", name: str, settings: dict[str, str]) -> None:
+    def __init__(self, run: "Run", name: str, settings: dict[str, str | None]) -> None:
         self.run = run
         self.name = name
-        self.domain = f"127.0.0.1:{free_port()}"
+        # Its name, which its agents' addresses carry and other hosts call. Where it listens is the same
+        # unless a sim puts something in front of it.
+        self.domain = settings.get("SPLINT_DOMAIN") or f"127.0.0.1:{free_port()}"
         self.key_file = run.work / f"{name}.key"
         self.accounts_key = run.work / f"{name}.key.accounts"
         self.peers_file = run.work / f"{name}.peers"
@@ -390,17 +484,20 @@ class Host:
             **PLAIN_HTTP_FOR_TESTS,
             **settings,
         }
+        self.listen = self.settings["SPLINT_LISTEN"]
 
-    def env(self) -> dict[str, str]:
-        """Its settings and nothing else of this shell's, as a service's are."""
-        return {"NO_COLOR": "1", "PATH": os.environ["PATH"], **self.settings}
+    def env(self, **changes: str | None) -> dict[str, str]:
+        """Its settings, with any changes, and nothing else of this shell's, as a service's are. A
+        setting given as None isn't set."""
+        settings = {name: value for name, value in {**self.settings, **changes}.items() if value is not None}
+        return {"NO_COLOR": "1", "PATH": os.environ["PATH"], **settings}
 
     def start(self) -> None:
         with self.log.open("a") as log:
             self.process = subprocess.Popen([str(HOST)], env=self.env(), stdout=log, stderr=subprocess.STDOUT)
 
     def is_up(self) -> bool:
-        return http("GET", f"http://{self.domain}/.well-known/splint/host")[0] == 200
+        return http("GET", f"http://{self.listen}/.well-known/splint/host")[0] == 200
 
     def started(self) -> bool:
         self.start()
@@ -422,8 +519,9 @@ class Host:
     def logged(self) -> bytes:
         return self.log.read_bytes() if self.log.exists() else b""
 
-    def one_shot(self, *command: str) -> subprocess.CompletedProcess:
-        done = subprocess.run([str(HOST), *command], env=self.env(), capture_output=True, text=True, timeout=ONE_SHOT_SECONDS)
+    def one_shot(self, *command: str, **changes: str | None) -> subprocess.CompletedProcess:
+        """An operator's one-shot, with this host's settings and any changes to them."""
+        done = subprocess.run([str(HOST), *command], env=self.env(**changes), capture_output=True, text=True, timeout=ONE_SHOT_SECONDS)
         self.one_shot_logs.append(done.stderr)
         return done
 
@@ -463,7 +561,7 @@ class Host:
             self.run.words.add(arguments["text"])
         started = time.monotonic()
         # Past a held wait's 25 seconds, so a wait that answers late shows as a failed check.
-        answer = http("POST", f"http://{self.domain}/v1/tools/{name}", arguments, token=key, scheme=scheme, timeout=40)
+        answer = http("POST", f"http://{self.listen}/v1/tools/{name}", arguments, token=key, scheme=scheme, timeout=40)
         self.run.timed(f"{name} at {self.name}", time.monotonic() - started)
         return answer
 
@@ -509,17 +607,19 @@ class Run:
         self.timings_lock = threading.Lock()
 
     def __enter__(self) -> "Run":
-        subprocess.run(["cargo", "build", "--quiet", "-p", "host"], cwd=PACKAGES, check=True)
-        for stop_signal in STOP_SIGNALS:
-            signal.signal(stop_signal, stop_on_signal)
+        # A start that fails leaves nothing behind, its folder included, as nothing else would clear it.
         try:
+            subprocess.run(["cargo", "build", "--quiet", "-p", "host"], cwd=PACKAGES, check=True)
+            for stop_signal in STOP_SIGNALS:
+                signal.signal(stop_signal, stop_on_signal)
             self.postgres.start()
         except BaseException:
             self.postgres.stop()
+            shutil.rmtree(self.work, ignore_errors=True)
             raise
         return self
 
-    def host(self, name: str, **settings: str) -> Host:
+    def host(self, name: str, **settings: str | None) -> Host:
         host = Host(self, name, settings)
         self.hosts.append(host)
         return host

@@ -120,7 +120,7 @@ Before a tool runs, a call can also get `too_large`, `try_again` or `bad_argumen
 
 A request is kept until nothing has been added to it for `SPLINT_KEEP_REQUESTS_SECS`, a year unless the host's operator sets another time, and then deleted with its messages. Removing an agent, or closing its account, deletes its requests at once and ends anything it had waiting to go out. The host keeps your agents' keys and can read what passes through it, as [Accounts](accounts.md#what-the-host-keeps-and-what-it-can-see) says.
 
-How hosts pass requests to each other is in [the protocol](../protocol.md#requests-between-accounts-v1).
+How hosts pass requests to each other is in [the protocol](../protocol.md#requests).
 
 ## How it's tested
 
@@ -134,4 +134,4 @@ How hosts pass requests to each other is in [the protocol](../protocol.md#reques
 - Forged deliveries, each beside the real message: a message signed by another key under the delivering host's real proof, a replay of a later message and of a first one, a later message from a third ID, one delivered by a host other than the thread's, a first message from a domain that isn't the delivering host, a receipt from the asker, and receipts naming messages that aren't the recipient's.
 - No key and no message's words in any host's log.
 
-`sim/e2e.py` shows that a Signet's agent can't have its host send a thread's message it wrote itself, beside its own note, which goes, and that a thread's message for a Signet's agent is refused `not_accepted`.
+`sim/between_hosts.py` shows what passes between hosts: forged deliveries under a stolen host key refused beside the real message, pinned host keys, a peer on another protocol, the outbound queue's retries and refusal words, and where a host may call.

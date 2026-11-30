@@ -9,12 +9,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "ci"))
 
+import check_ci_shards  # noqa: E402
 import shards  # noqa: E402
 
 # A sim folder in small: `shared` is imported by two sims, one of them through `helper`, `script.sh` is
-# read by one, `runner` starts another as a program, `guided` reads a connector's guide from adapters/,
-# `walker` follows a doc, `borrower` imports both of those for their helpers and reads neither guide,
-# `connectors` isn't a sim and reads a guide for `connects`, and `alone` touches nothing.
+# read by one, `runner` starts another as a program, and `alone` touches nothing.
 FILES = {
     "shared.py": "",
     "helper.py": "import shared\n",
@@ -22,15 +21,10 @@ FILES = {
     "second.py": "import shared\n",
     "reader.py": 'SCRIPT = HERE / "script.sh"\n',
     "runner.py": 'subprocess.run([sys.executable, str(HERE / "alone.py")])\n',
-    "guided.py": 'GUIDES = ("skill/SKILL.md",)\n',
-    "walker.py": 'DOC = ROOT / "docs" / "getting-started.md"\n',
-    "borrower.py": "from walker import Person\nfrom guided import GUIDES\n",
-    "connectors.py": 'SERVERS = ADAPTERS / "cursor" / "mcp.json"\n',
-    "connects.py": "import connectors\n",
     "alone.py": '"""Says shared.py and script.sh in its docstring, and runs neither."""\n',
     "script.sh": "",
 }
-EVERY = ["first", "second", "reader", "runner", "guided", "walker", "borrower", "connects", "alone"]
+EVERY = ["first", "second", "reader", "runner", "alone"]
 SIMS = tuple(f"python3 sim/{name}.py" for name in EVERY)
 
 
@@ -47,9 +41,8 @@ class WhichSimsAChangeNeeds(unittest.TestCase):
 
     def test_product_code_and_ci_itself_run_every_sim(self) -> None:
         # Bug caught: a change to product code, or to what picks the sims, running only some of them.
-        for path in ("packages/host/src/main.rs", "spec/vectors/requests.json", "deploy/install.sh", "adapters/mcp/src/a.ts",
-                     "adapters/http/watch.sh", "make/core.mk", "Makefile", "tools/ci/shards.py",
-                     ".github/workflows/check.yml", "sim/load/load.py"):
+        for path in ("packages/host/src/main.rs", "spec/vectors/envelope.json", "deploy/install.sh",
+                     "make/core.mk", "Makefile", "tools/ci/shards.py", ".github/workflows/check.yml"):
             self.assertEqual(self.needed(path), EVERY, path)
 
     def test_a_sim_file_runs_every_sim_that_could_run_it(self) -> None:
@@ -60,36 +53,31 @@ class WhichSimsAChangeNeeds(unittest.TestCase):
         self.assertEqual(self.needed("sim/alone.py"), ["runner", "alone"])
         self.assertEqual(self.needed("sim/first.py", "README.md"), ["first"])
 
-    def test_what_a_runtime_reads_to_connect_runs_the_sims_that_read_it(self) -> None:
-        # Bug caught: a change to a connector's guide, which no program here runs, running every sim, or
-        # every sim importing the one that reads it for its helpers, or none though a helper reads it.
-        self.assertEqual(self.needed("adapters/skill/SKILL.md"), ["guided"])
-        self.assertEqual(self.needed("adapters/claude-code/skills/splint/SKILL.md"), ["guided"])
-        self.assertEqual(self.needed("adapters/cursor/mcp.json"), ["connects"])
-        self.assertEqual(self.needed("adapters/claude-code/.claude-plugin/plugin.json"), [])
-
-    def test_a_doc_runs_only_the_sims_that_read_it(self) -> None:
-        # Bug caught: a change to a doc running every sim, or every sim importing the one that follows it
-        # for its helpers. The sim that follows it still runs, as it runs the doc's commands as written.
-        self.assertEqual(self.needed("docs/getting-started.md"), ["walker"])
-        self.assertEqual(self.needed("docs/getting-started.md", "adapters/skill/SKILL.md"), ["guided", "walker"])
-        self.assertEqual(self.needed("sim/walker.py"), ["walker", "borrower"])
-        self.assertEqual(self.needed("sim/guided.py"), ["guided", "borrower"])
-
-    def test_a_doc_followed_only_on_demand_runs_no_sim_on_a_change(self) -> None:
-        # Bug caught: a sim moved to the on-demand suite counting as a helper, so that a change to the doc
-        # it follows ran every sim importing it, though none of them reads the doc.
-        on_a_change = tuple(sim for sim in SIMS if shards.name_of(sim) != "walker")
-        needed = shards.sims_for(["docs/getting-started.md"], on_a_change, Path(self.kept.name), ("python3 sim/walker.py",))
-        self.assertEqual(needed, ())
-        self.assertEqual([shards.name_of(sim) for sim in shards.sims_for(["sim/walker.py"], on_a_change, Path(self.kept.name))], ["borrower"])
-
     def test_product_code_beside_a_sim_still_runs_every_sim(self) -> None:
         # Bug caught: one sim file in a change narrowing what the product code in it needs.
-        self.assertEqual(len(self.needed("sim/first.py", "packages/signet/src/main.rs")), len(SIMS))
+        self.assertEqual(len(self.needed("sim/first.py", "packages/host/src/delivery.rs")), len(SIMS))
 
     def test_what_no_sim_runs_needs_none(self) -> None:
-        self.assertEqual(self.needed("README.md", "docs/how-it-works.md", ".github/workflows/release.yml"), [])
+        self.assertEqual(self.needed("README.md", "docs/how-it-works.md", ".github/workflows/scorecard.yml"), [])
+
+    def test_a_sim_no_make_target_runs_is_named(self) -> None:
+        # Bug caught: a sim left out of every make target, or never given a time, passing `make rules`
+        # though nothing runs its checks, one that another sim imports included, as host_limits.py
+        # imports tls_rules.py. A file sims share isn't a sim.
+        program = 'if __name__ == "__main__":\n    sys.exit(main())\n'
+        files = {"shared.py": "", "imported.py": "import shared\n" + program,
+                 "importer.py": "import imported\n" + program, "alone.py": program}
+        made = {"every-change": ["python3 sim/importer.py"], "on-demand": []}
+        with tempfile.TemporaryDirectory() as folder:
+            for name, source in files.items():
+                (Path(folder) / name).write_text(source)
+
+            def unrun(outside: list[str]) -> list[str]:
+                found = check_ci_shards.check_suites(made, outside, Path(folder))
+                return sorted(problem.split()[0] for problem in found if "no make target" in problem)
+
+            self.assertEqual(unrun([]), ["sim/alone.py", "sim/imported.py"])
+            self.assertEqual(unrun(["python3 sim/alone.py", "python3 sim/imported.py"]), [])
 
     def test_as_few_shards_as_hold_the_sims(self) -> None:
         # Bug caught: one changed sim spread over nine machines, or every sim given to one.
@@ -102,8 +90,8 @@ class WhichSimsAChangeNeeds(unittest.TestCase):
         # Bug caught: the sims that run only on demand running on every change, or the other way round.
         on_a_change = set(shards.classify(shards.make_commands(shards.EVERY_CHANGE)).sims)
         on_demand = set(shards.classify(shards.make_commands(shards.ON_DEMAND)).sims)
-        self.assertIn("python3 sim/e2e.py", on_a_change)
-        self.assertIn("python3 sim/host_gone.py", on_demand)
+        self.assertIn("python3 sim/between_hosts.py", on_a_change)
+        self.assertIn("python3 sim/host_limits.py", on_demand)
         self.assertFalse(on_a_change & on_demand)
 
 
