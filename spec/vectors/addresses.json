@@ -636,6 +636,64 @@
     "ok": false,
     "reason": "malformed"
    }
+  },
+  {
+   "name": "a_63_character_label",
+   "status": "checked",
+   "case": "valid",
+   "check": "address.parse",
+   "why": "A label of 63 characters is a DNS name's longest.",
+   "input": {
+    "address": "ana~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+   },
+   "expect": {
+    "ok": true,
+    "name": "ana",
+    "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+   }
+  },
+  {
+   "name": "a_64_character_label",
+   "status": "checked",
+   "case": "hostile",
+   "check": "address.parse",
+   "why": "So one of 64 is refused.",
+   "input": {
+    "address": "ana~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  },
+  {
+   "name": "a_255_character_domain",
+   "status": "checked",
+   "case": "valid",
+   "check": "address.parse",
+   "why": "A domain of 255 characters is a DNS name's longest.",
+   "input": {
+    "address": "ana~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+   },
+   "expect": {
+    "ok": true,
+    "name": "ana",
+    "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+   }
+  },
+  {
+   "name": "a_256_character_domain",
+   "status": "checked",
+   "case": "hostile",
+   "check": "address.parse",
+   "why": "So one of 256 is refused.",
+   "input": {
+    "address": "ana~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
   }
  ]
 }

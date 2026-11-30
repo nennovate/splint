@@ -11,7 +11,12 @@ import (
 	"strings"
 )
 
-const maxCompact = 256 * 1024
+// A signed object is at most 256 KiB, apart from an envelope, which is at most 3 MiB so it can carry a
+// thread body of 1 MiB. The cap is the one for the type the reader expects.
+const (
+	maxCompact  = 256 * 1024
+	maxEnvelope = 3 * 1024 * 1024
+)
 
 // b64 decodes base64url with no padding, in its one spelling.
 func b64(s string) ([]byte, error) {
@@ -70,7 +75,11 @@ func (s Signed) ID() string { return hashHex(s.Payload) }
 func (s Signed) InputHash() string { return hashHex([]byte(s.Input)) }
 
 func readSigned(compact, typ string) (Signed, error) {
-	if len(compact) > maxCompact {
+	limit := maxCompact
+	if typ == "splint-envelope" {
+		limit = maxEnvelope
+	}
+	if len(compact) > limit {
 		return Signed{}, Malformed
 	}
 	parts := strings.Split(compact, ".")

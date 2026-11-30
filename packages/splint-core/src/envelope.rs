@@ -326,4 +326,27 @@ mod tests {
         assert_eq!(&claimed_message_id(&signed.compact).unwrap(), verified.id());
         assert_eq!(verified.id(), &signed.id);
     }
+
+    /// Bug caught: text holding a `~`, which no compact form does, refused one way or another depending
+    /// on whose ID it's checked under, or a claim made from it naming another message or sender than
+    /// the compact form before the `~`, which a sending host's proof is checked against.
+    #[test]
+    fn text_after_a_tilde_is_refused_alike_and_claims_read_the_compact_form_before_it() {
+        let (key, ana) = agent();
+        let (_, ben) = agent();
+        let signed = signed(&key, &ana, &ben);
+        let with_tilde = format!("{}~more", signed.compact);
+        assert_eq!(claimed_message_id(&with_tilde).unwrap(), signed.id);
+        assert_eq!(&claimed_sender(&with_tilde).unwrap(), ana.id());
+        // Under an ID that added a key, anything else would be WrongSigner before the text is read.
+        let added = ana
+            .add_key(&key, &SigningKey::generate().unwrap(), NOW)
+            .unwrap();
+        for sender in [&ana, &added] {
+            assert_eq!(
+                VerifiedEnvelope::verify(&with_tilde, sender, NOW).err(),
+                Some(Error::Malformed)
+            );
+        }
+    }
 }

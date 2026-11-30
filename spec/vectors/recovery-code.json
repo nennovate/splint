@@ -36,6 +36,40 @@
    }
   },
   {
+   "name": "recovery_code_from_a_to_y",
+   "status": "checked",
+   "case": "valid",
+   "check": "recovery_code.backup",
+   "why": "With the next code, every one of base32's 32 characters in its place, so a reader whose alphabet is out of order makes another backup key.",
+   "input": {
+    "bytes": "00443214c74254b635cf84653a56d7c0",
+    "code": "abcd-efgh-ijkl-mnop-qrst-uvwx-ya",
+    "scalar": "861e2a6ad17317083b8800f544d1cbe79f5119c7d3f73f2e49e556d4a886d1fb"
+   },
+   "expect": {
+    "ok": true,
+    "backup": "BAHpeiUZOPQGdmTokKlCmgehVJ4HLoDcXp_Wn3EMP7N5ygp_2luT0fblsGBCTrVIik2vwvZkxlA1vAchqQuQzCw",
+    "commitment": "58af607304e82d0f8ee4d0195ff6cacda5191ac1888a2a8f09cf997d0ea32e33"
+   }
+  },
+  {
+   "name": "recovery_code_with_z_and_2_to_7",
+   "status": "checked",
+   "case": "valid",
+   "check": "recovery_code.backup",
+   "why": "The rest of them.",
+   "input": {
+    "bytes": "ceb7cefbe00000000000000000000000",
+    "code": "z234-567a-aaaa-aaaa-aaaa-aaaa-aa",
+    "scalar": "cb68dd8269b13d9ea14eb8000183bbc1b772ae99ff4c95458a9e8e3733ff6eb7"
+   },
+   "expect": {
+    "ok": true,
+    "backup": "BMgwQL4cAJ5eHuJWakAUNw-B3X37GiBpLLEnf7KtCBBJo7sSFxOkxIhAh0q2MKYfrGFaY16a7feWDv85FTPMal4",
+    "commitment": "91644f1955828df4e1cb6f42d95445d21f8f5604c919228cbc26132ccd349270"
+   }
+  },
+  {
    "name": "recovery_code_typed_by_hand",
    "status": "checked",
    "case": "valid",
@@ -86,6 +120,20 @@
    "why": "Only base32's letters and digits 2 to 7, so a 1 or a 0 is a typo, not an l or an o.",
    "input": {
     "code": "1ckkrmkp26wtqkgo6tb6xhwm4u"
+   },
+   "expect": {
+    "ok": false,
+    "reason": "malformed"
+   }
+  },
+  {
+   "name": "recovery_code_with_an_underscore",
+   "status": "checked",
+   "case": "hostile",
+   "check": "recovery_code.backup",
+   "why": "Spaces, line breaks and dashes are left out, and nothing else is.",
+   "input": {
+    "code": "nckk_rmkp26wtqkgo6tb6xhwm4u"
    },
    "expect": {
     "ok": false,

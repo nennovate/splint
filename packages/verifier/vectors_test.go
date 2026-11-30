@@ -13,6 +13,7 @@ import (
 type vector struct {
 	Name   string         `json:"name"`
 	Check  string         `json:"check"`
+	Case   string         `json:"case"`
 	Status string         `json:"status"`
 	Input  map[string]any `json:"input"`
 	Expect map[string]any `json:"expect"`
@@ -25,13 +26,15 @@ var checks = map[string]check{}
 
 func register(name string, c check) { checks[name] = c }
 
-// TestVectors runs every vector whose check this verifier has, and names the rest.
+// TestVectors runs every vector whose check this verifier has, and names the rest. Each check it has
+// must run a valid and a hostile vector, so one whose vectors moved or were renamed isn't skipped
+// without a word.
 func TestVectors(t *testing.T) {
 	files, err := filepath.Glob("../../spec/vectors/*.json")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no vectors found: %v", err)
 	}
-	ran, skipped := map[string]int{}, map[string]int{}
+	ran, skipped, cases := map[string]int{}, map[string]int{}, map[string]map[string]bool{}
 	for _, file := range files {
 		raw, err := os.ReadFile(file)
 		if err != nil {
@@ -50,6 +53,10 @@ func TestVectors(t *testing.T) {
 				continue
 			}
 			ran[v.Check]++
+			if cases[v.Check] == nil {
+				cases[v.Check] = map[string]bool{}
+			}
+			cases[v.Check][v.Case] = true
 			t.Run(filepath.Base(file)+"/"+v.Name, func(t *testing.T) {
 				got, err := c(input(v.Input))
 				if problem := compare(v.Expect, got, err); problem != "" {
@@ -60,6 +67,11 @@ func TestVectors(t *testing.T) {
 	}
 	t.Logf("ran: %v", summary(ran))
 	t.Logf("not covered: %v", summary(skipped))
+	for name := range checks {
+		if !cases[name]["valid"] || !cases[name]["hostile"] {
+			t.Errorf("%s ran no valid vector or no hostile one: %v", name, cases[name])
+		}
+	}
 }
 
 func summary(m map[string]int) []string {

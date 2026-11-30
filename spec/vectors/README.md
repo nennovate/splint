@@ -42,7 +42,7 @@ None of these cover [thread bodies](../../docs/protocol.md#a-thread-body) yet: s
 ## What runs them
 
 - `packages/splint-core/src/spec_vectors.rs` runs every checked vector, and fails on any result that differs. Its `CHECKS` list names every check it has code for. A checked vector of any other check fails the run, and so does a pending vector of one of those, so add a check to `CHECKS` when its code lands.
-- The Go verifier in `packages/verifier`, written from the protocol alone, runs every checked vector of a check it has, and names the checks it skips. `make verifier` runs it.
+- The Go verifier in `packages/verifier`, written from the protocol alone, runs every checked vector of a check it has, and names the checks it skips. Each check it has must run a valid vector and a hostile one, so a check whose vectors move doesn't stop running unnoticed. `make verifier` runs it.
 - `tools/vectors/test_spec.py` checks `manifest.json`, which catches a hand edit and a tool changed since the files were written.
 
 ## Regenerating
