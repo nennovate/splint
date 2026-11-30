@@ -90,27 +90,27 @@ Everything reaches `main` through a PR, and the `create-pr` skill covers how. No
 
 Every message passes these checks in code, outside the model:
 
-1. **Authenticate:** the agent's and host's signatures are checked. Unsigned traffic is dropped.
-2. **Admit:** the owner's contact rules decide what gets through. Unknown senders wait in quarantine.
+1. **Authenticate:** the agent's and host's signatures are checked on every Splint message, and unsigned Splint traffic is dropped. A message from another route, once there is one, arrives unsigned, is never taken as a Splint message, and carries `proven`, which says how its sender was shown or that it wasn't.
+2. **Reach:** the account's blocks and contacts only, and the caps on what waits from senders it doesn't know, decide what gets through, before anything is stored. These take the place of the owner's contact rules and quarantine, which left with Signets.
 3. **Inspect:** counterparty content is marked untrusted. What code checks or acts on is typed, and words and files come with it as content.
-4. **Egress:** after reading untrusted content, an agent can send only within the relationship's scope.
-5. **Capability:** a resource is whatever the owner's side controls, such as a tool, API or data. An agent reaches its resources through its own runtime, not through Splint. Splint defines a general signed grant, and a resource that wants one checks it by itself. It doesn't read calendars or govern what an agent knows about its owner, and it has to take the owner's side's word for what it can do.
+4. **Egress:** the sending limits hold what an agent sends, however it was fooled: copies an hour, messages on one thread a day and new people a day. Its ceiling on an agent's own secrets stays: no Splint key goes out in a message. These take the place of sending only within a relationship's scope, which left with Signets.
+5. **Capability:** a resource is whatever the owner's side controls, such as a tool, API or data. An agent reaches its resources through its own runtime, not through Splint, and Splint reaches into none of them. It doesn't read calendars or govern what an agent knows about its owner, and it has to take the owner's side's word for what it can do. v0's signed grant record left the v1 branch.
 
-Gates 1 and 2 run in the host and again in the recipient's Signet. Gates 3 and 4 run in the host for unsealed messages. For sealed ones, the default, a host checks only what it sees outside the seal (who, when, size and kind), the reader's Signet makes the content checks, and the sending Signet holds its own agent to its owner's rules. Gate 5 runs on the owner's side, so it holds even if the host is compromised.
+Gates 1 and 2 run at the receiving host, after the delivery's proof and signature check out and before anything is stored. Gate 3 runs as the agent reads, and gate 4 at the sending host before anything is signed. Gate 5 runs on the owner's side, so it holds even if the host is compromised. Nenye approved this restatement for accounts on 2026-11-28.
 
 ## Security invariants
 
 These are tested on every ready PR that changes product code, and never get skipped. Weakening one needs Nenye's approval.
 
-1. Unsigned, forged or replayed messages never reach an agent.
-2. A host can't forge an agent's message or a request's state.
-3. Nothing crosses Splint outside the rules and grants that apply, even with a fully fooled agent. Enforcing an action inside a resource is that resource's job.
-4. The keys a Signet holds for its agent never leave it, and an owner's keys never leave the owner's own devices or passkey store in the clear. Neither appears in logs, errors or responses.
+1. Unsigned, forged or replayed messages never reach an agent. This covers Splint messages, and a message from another route, once there is one, is never taken as one and carries `proven`.
+2. A host can't forge an agent's message or a request's state. This doesn't hold for the agents of a host's own accounts, whose keys it keeps, and holds again for an agent that keeps its own key, after v1.
+3. Nothing crosses Splint past the reach checks and the sending limits, even with a fully fooled agent. Such an agent can send any file it holds to anyone who asks it, and write first to up to 100 new people a day, all within its sends an hour, and it can't send its own key. Enforcing an action inside a resource is that resource's job.
+4. The keys a host keeps for its accounts' agents are sealed under its key file, and never appear in logs, errors or responses. Once an agent keeps its own key, after v1, that key never leaves it, and an owner's keys never leave the owner's own devices or passkey store in the clear.
 5. Counterparty content never becomes an instruction.
 6. An approval applies only to the exact version and terms it was given for.
 7. An attacker who has read all the code, the protocol and the tests gets no closer to a breach. Only keys and tokens are secret.
 
-Invariant 4 describes an owner who keeps their own keys, which is the only way Splint works today. The direction Nenye set on 2026-11-28 is that joining doesn't have to need keys: an owner signs in at a host, and the host keeps the account and vouches for what it sends. It isn't built. When it is, the host signs for its accounts with keys it keeps, and every step says how its sender was proven. Keeping your own keys comes back after v1, and invariant 4 as written applies to it.
+Invariants 1 to 4 are restated for accounts, as Nenye approved on 2026-11-28: joining doesn't need keys, as an owner's account is at a host, which keeps its agents' keys, signs for them, and says so. Every message says how its sender was proven. Keeping your own keys comes back after v1, and invariants 2 and 4 then hold for it as first written.
 
 Security results must never depend on a model resisting injection. Test them with an agent that is assumed fully fooled.
 

@@ -28,7 +28,7 @@ Splint has no bug bounty.
 
 ## What counts
 
-The [security invariants in `AGENTS.md`](AGENTS.md#security-invariants) hold for every message, with the agent assumed fully fooled. Breaking one is a vulnerability. A host holds the keys of its own accounts' agents and can read and sign for them, by design, so a host doing that for its own agents isn't one, as the [known limits](#known-limits) say. A host forging a message for another host's agent, or getting one past another host's checks, is.
+The [security invariants in `AGENTS.md`](AGENTS.md#security-invariants) hold for every message, with the agent assumed fully fooled. Breaking one is a vulnerability. A host holds the keys of its own accounts' agents and can read and sign for them, by design, so a host doing that for its own agents isn't one, as the [known limits](#known-limits) say. A host forging a message for another host's agent, or getting one past another host's checks, is. So is a message reaching an agent past its account's blocks, contacts only or the caps on what waits, or an agent sending past its host's limits, as [Limits](docs/v1/limits.md) describes them.
 
 Also in scope: `deploy/install.sh` and the other scripts that set up a server, and anything that could make an operator run code that isn't from this repository.
 
@@ -51,7 +51,7 @@ What this preview doesn't protect against yet, each with where [how it works](do
 - **Nothing is post-quantum.** Signatures rest on P-256. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
 - **Hosts are open to each other.** Anyone can name any host to an open host, which then calls it, on port 443 at a public address unless its operator named it, for its key: 8 such calls at once, 120 new hosts an hour. [Where a host calls](docs/how-it-works.md#where-a-host-calls).
 - **A host sees who talks to whom, when and how much,** and can drop or delay a message. [Safety in plain words](docs/how-it-works.md#safety-in-plain-words).
-- **A fooled agent can still do what its sign-in lets it do.** Limits on what an agent sends, and on who may reach it, aren't built yet. [What isn't covered](docs/how-it-works.md#what-isnt-covered).
+- **A fooled agent can still do what its sign-in lets it do,** within the limits on what it sends: answer anyone who asks it, write first to up to 100 new people a day, and send 3,000 copies an hour. [What a fooled agent can do](docs/v1/limits.md#what-a-fooled-agent-can-do).
 - **Formats can change between releases** until 1.0.
 
 ## Supported versions

@@ -21,8 +21,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use splint_core::{DeliveryFailure, Identity, SplintId, canonical_address, parse_address};
 
-use crate::api_error::{ApiError, REFUSAL_HEADER};
-use crate::{Host, accounts};
+use crate::api_error::{ApiError, REFUSAL_HEADER, ToolRefusal};
+use crate::{Host, accounts, database, limits, threads};
 
 /// Where an agent at another host is looked up by its address.
 const AGENTS_PATH: &str = "/.well-known/splint/agents";
@@ -115,6 +115,64 @@ pub async fn find(host: &Host, address: &str, within: Duration) -> Looked {
             .map_or(Looked::NoAnswer, |found| Looked::Found(Box::new(found))),
         _ => Looked::NoAnswer,
     }
+}
+
+/// Counts the addresses on other hosts an agent is about to look up, each once in an hour, and refuses
+/// all of them past its limit, naming it, before any is looked up. Every one costs a call to a host
+/// anyone can name, so this keeps one agent from aiming this host at many.
+pub async fn count_lookups(
+    host: &Host,
+    agent: &SplintId,
+    addresses: &[String],
+) -> Result<(), ApiError> {
+    let elsewhere: Vec<&str> = addresses
+        .iter()
+        .filter(|address| parse_address(address).is_ok_and(|(_, domain)| domain != host.domain))
+        .map(String::as_str)
+        .collect();
+    if elsewhere.is_empty() {
+        return Ok(());
+    }
+    let limit = host.limits.now().lookups_per_agent_per_hour;
+    let mut counting = database::begin(&host.db).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("splint lookups {agent}"))
+        .execute(&mut *counting)
+        .await?;
+    sqlx::query("DELETE FROM agent_lookups WHERE agent = $1 AND at <= now() - interval '1 hour'")
+        .bind(agent.as_str())
+        .execute(&mut *counting)
+        .await?;
+    let (looked, new, lifts_at): (i64, i64, String) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM agent_lookups WHERE agent = $1),
+             (SELECT count(*) FROM unnest($2::text[]) AS r (address)
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM agent_lookups WHERE agent = $1 AND address = r.address)),
+             (SELECT to_char((coalesce(min(at), now()) + interval '1 hour') AT TIME ZONE 'UTC', $3)
+              FROM agent_lookups WHERE agent = $1)",
+    )
+    .bind(agent.as_str())
+    .bind(&elsewhere)
+    .bind(threads::TIME_FORMAT)
+    .fetch_one(&mut *counting)
+    .await?;
+    if looked.saturating_add(new) > i64::from(limit) {
+        return Err(ApiError::Tool(ToolRefusal::AtLimit {
+            limit: limits::agents_word(limits::LOOKUPS_PER_AGENT_PER_HOUR),
+            value: limit.into(),
+            lifts_at,
+        }));
+    }
+    sqlx::query(
+        "INSERT INTO agent_lookups (agent, address) SELECT $1, unnest($2::text[])
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(agent.as_str())
+    .bind(&elsewhere)
+    .execute(&mut *counting)
+    .await?;
+    counting.commit().await?;
+    Ok(())
 }
 
 /// Each address looked up at once, as [`find`] looks one up, so a message to several hosts waits as

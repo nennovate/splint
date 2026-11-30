@@ -35,6 +35,11 @@ use crate::{Host, database, delivery, threads};
 
 // The tables an account was kept in before, with an owner ID and its keys, go: no host kept accounts
 // that way outside a test, and those keys were sealed for a shape nothing reads now.
+//
+// Who may reach an account is its own: `contacts_only`, and its `blocks`, each an address, an email
+// address, a domain or every A2A caller. `reached` is each person the account's messages went to while
+// it didn't know them, first, for its new people a day, and `agent_lookups` each address on another
+// host an agent looked up in the last hour, for its lookups an hour.
 pub const SCHEMA: &str = "
     DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM information_schema.columns
@@ -79,6 +84,27 @@ pub const SCHEMA: &str = "
         last_used_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS sign_ins_agent ON sign_ins (agent);
+    ALTER TABLE accounts ADD COLUMN IF NOT EXISTS contacts_only BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE TABLE IF NOT EXISTS blocks (
+        account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        value TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (account, kind, value)
+    );
+    CREATE TABLE IF NOT EXISTS reached (
+        account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        address TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (account, address)
+    );
+    CREATE INDEX IF NOT EXISTS reached_at ON reached (account, at);
+    CREATE TABLE IF NOT EXISTS agent_lookups (
+        agent TEXT NOT NULL REFERENCES account_agents (id) ON DELETE CASCADE,
+        address TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (agent, address)
+    );
 ";
 
 /// After the host key file's name, for the file this host keeps its accounts' keys under.
@@ -233,7 +259,7 @@ fn hash_of(token: &str) -> String {
 
 /// One spelling of an email address, or `None` for text that can't be one. Nothing sends to it yet,
 /// so this only keeps out what would read wrong.
-fn email_of(typed: &str) -> Option<String> {
+pub fn email_of(typed: &str) -> Option<String> {
     let email = typed.trim().to_lowercase();
     let (local, domain) = email.split_once('@')?;
     let fits = !local.is_empty()

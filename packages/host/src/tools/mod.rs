@@ -7,9 +7,11 @@
 //! Every call is signed in through [`authenticate`], which looks the key up each time, so a sign-in
 //! that's gone is refused at its next call.
 
+mod block;
 mod list;
 mod read;
 mod send;
+mod unblock;
 mod wait;
 mod whoami;
 
@@ -19,7 +21,6 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
-use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -33,7 +34,6 @@ use crate::accounts::{self, SignedIn};
 use crate::api_error::ApiError;
 use crate::overload::{self, CallPlace};
 
-const BEARER: &str = "Bearer";
 const NOT_ITS_ARGUMENTS: &str = "those aren't this tool's arguments";
 const NOT_AN_OBJECT: &str = "a tool's arguments are one JSON object, such as {}";
 
@@ -68,7 +68,15 @@ impl Caller {
 }
 
 /// Every tool there is.
-static TABLE: &[Tool] = &[whoami::TOOL, send::TOOL, list::TOOL, read::TOOL, wait::TOOL];
+static TABLE: &[Tool] = &[
+    whoami::TOOL,
+    send::TOOL,
+    list::TOOL,
+    read::TOOL,
+    wait::TOOL,
+    block::TOOL,
+    unblock::TOOL,
+];
 
 pub fn routes() -> Router<Arc<Host>> {
     Router::new().route("/v1/tools/{name}", post(call))
@@ -76,13 +84,7 @@ pub fn routes() -> Router<Arc<Host>> {
 
 /// The one way a call is signed in: a key as `Authorization: Bearer`, looked up as it is now.
 pub async fn authenticate(host: &Host, headers: &HeaderMap) -> Result<SignedIn, ApiError> {
-    let token = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(BEARER))
-        .map(|(_, token)| token.trim())
-        .ok_or(ApiError::Unauthorized)?;
+    let token = overload::bearer_of(headers).ok_or(ApiError::Unauthorized)?;
     accounts::signed_in(host, token).await
 }
 

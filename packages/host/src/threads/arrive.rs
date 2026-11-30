@@ -9,10 +9,14 @@
 //! and the host one of this agent's copies on that thread was sent to, and name only such copies. One
 //! that breaks any of these is refused as malformed, which is final. A repeat stores nothing, and is
 //! answered as delivered, so its host stops sending it.
+//!
+//! A message that passes is then checked against who may reach the agent, in [`super::reach`],
+//! before anything of it is stored.
 
 use splint_core::thread::{Body, Message, Receipt};
 use splint_core::{CopyId, Identity, VerifiedEnvelope, parse_address};
 
+use super::reach::{self, Arriving};
 use super::{Arrived, PROVEN_BY_HOST, Stored};
 use crate::api_error::ApiError;
 use crate::{Host, accounts, database};
@@ -77,6 +81,27 @@ async fn message_arrived(
     let sender = envelope.sender().as_str();
     let mut taking = database::begin(&host.db).await?;
     super::open_thread(&mut taking, agent.as_str(), message.thread.as_str()).await?;
+    // A repeat is answered as delivered whatever has changed since, as its host has to stop sending it.
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE agent = $1 AND author_id = $2 AND id = $3)",
+    )
+    .bind(agent.as_str())
+    .bind(sender)
+    .bind(message.id.as_str())
+    .fetch_one(&mut *taking)
+    .await?;
+    if held {
+        return Ok(());
+    }
+    let arriving = Arriving {
+        account,
+        agent: agent.as_str(),
+        thread: message.thread.as_str(),
+        from: &message.from,
+        from_host,
+        from_new,
+    };
+    reach::check(&mut taking, host, &arriving).await?;
     let address_changed = super::deal_with(
         &mut taking,
         agent.as_str(),

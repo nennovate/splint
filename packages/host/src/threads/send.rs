@@ -5,6 +5,12 @@
 //!
 //! No key an agent signs in with goes out in a message, however the agent was asked to send it: text
 //! that holds one is refused before anything is signed, and the refusal says nothing of the text.
+//!
+//! Before anything is signed, a message has to fit the limits on what an agent sends: copies an hour,
+//! messages on one thread a day, and new people its account reaches a day, each refused by name with
+//! when it lifts. A message counts each recipient its account doesn't know the first time one of its
+//! messages goes to them, apart from someone answering who wrote to the agent on that thread, so an
+//! agent can always answer whoever asks it, within its sends an hour.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -22,7 +28,7 @@ use super::{DELIVERY_WINDOW_SECS, PROVEN_SELF, Stored};
 use crate::accounts::{self, SignedIn};
 use crate::api_error::{ApiError, ToolRefusal};
 use crate::lookup::{self, Looked};
-use crate::{Host, database, delivery};
+use crate::{Host, database, delivery, limits};
 
 /// How long each recipient's lookup has before its copy is kept to be looked up again by the delivery
 /// worker. All of a message's recipients are looked up at once.
@@ -306,6 +312,7 @@ pub async fn send(
     if !unreachable.is_empty() {
         return Err(ApiError::Tool(ToolRefusal::CantReach(unreachable)));
     }
+    lookup::count_lookups(host, agent, &recipients).await?;
     let looked = lookup::find_all(host, &recipients, LOOKUP_WITHIN).await;
     let mut nobody = Vec::new();
     let mut found = Vec::with_capacity(looked.len());
@@ -356,6 +363,14 @@ pub async fn send(
     let mut sending = database::begin(&host.db).await?;
     hold_agent(&mut sending, agent).await?;
     let thread = super::open_thread(&mut sending, agent.as_str(), message.thread.as_str()).await?;
+    within_sending_limits(
+        &mut sending,
+        host,
+        signed_in,
+        message.thread.as_str(),
+        &recipients,
+    )
+    .await?;
     let mut address_changed = false;
     for (address, _, identity) in &copies {
         let known = makes_known && picked.named.iter().any(|named| named == address);
@@ -439,6 +454,168 @@ pub async fn send(
         cc: message.cc,
         delivery,
     })
+}
+
+/// A refusal at a limit, naming it as agents read it, with its number and when it lifts.
+fn at_limit(setting: &str, value: u32, lifts_at: String) -> ApiError {
+    ApiError::Tool(ToolRefusal::AtLimit {
+        limit: limits::agents_word(setting),
+        value: value.into(),
+        lifts_at,
+    })
+}
+
+/// Refuses a message past the limits on what an agent sends, in the caller's transaction, which holds
+/// the thread's row lock, and keeps the new people it reaches. An account's sends take turns from here,
+/// so two at once can't both take the last place. A limit lifts when its oldest use leaves its window.
+async fn within_sending_limits(
+    transaction: &mut Transaction<'_, Postgres>,
+    host: &Host,
+    signed_in: &SignedIn,
+    thread: &str,
+    recipients: &[String],
+) -> Result<(), ApiError> {
+    let limits = host.limits.now();
+    let (agent, account) = (signed_in.agent.as_str(), signed_in.account.as_str());
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("splint sends {account}"))
+        .execute(&mut **transaction)
+        .await?;
+    let (sent, lifts_at): (i64, String) = sqlx::query_as(
+        "SELECT coalesce(sum(cardinality(addressed_to) + cardinality(copied_to)), 0)::bigint,
+             to_char((coalesce(min(created_at), now()) + interval '1 hour') AT TIME ZONE 'UTC', $2)
+         FROM messages WHERE agent = $1 AND from_me AND created_at > now() - interval '1 hour'",
+    )
+    .bind(agent)
+    .bind(super::TIME_FORMAT)
+    .fetch_one(&mut **transaction)
+    .await?;
+    let copies = i64::try_from(recipients.len()).unwrap_or(i64::MAX);
+    if sent.saturating_add(copies) > i64::from(limits.sends_per_agent_per_hour) {
+        return Err(at_limit(
+            limits::SENDS_PER_AGENT_PER_HOUR,
+            limits.sends_per_agent_per_hour,
+            lifts_at,
+        ));
+    }
+    let (on_thread, lifts_at): (i64, String) = sqlx::query_as(
+        "SELECT count(*),
+             to_char((coalesce(min(created_at), now()) + interval '1 day') AT TIME ZONE 'UTC', $3)
+         FROM messages
+         WHERE agent = $1 AND thread = $2 AND from_me AND created_at > now() - interval '1 day'",
+    )
+    .bind(agent)
+    .bind(thread)
+    .bind(super::TIME_FORMAT)
+    .fetch_one(&mut **transaction)
+    .await?;
+    if on_thread >= i64::from(limits.sends_per_thread_per_day) {
+        return Err(at_limit(
+            limits::SENDS_PER_THREAD_PER_DAY,
+            limits.sends_per_thread_per_day,
+            lifts_at,
+        ));
+    }
+    // Known to the account, wrote to this agent on this thread, or reached before: none of them new.
+    let new: Vec<String> = sqlx::query_scalar(
+        "SELECT r.address FROM unnest($3::text[]) AS r (address)
+         WHERE NOT EXISTS (
+                 SELECT 1 FROM account_agents JOIN accounts ON accounts.id = account_agents.account
+                 WHERE account_agents.account = $1
+                     AND account_agents.name || '.' || accounts.name || '~' || account_agents.domain
+                         = r.address)
+             AND NOT EXISTS (
+                 SELECT 1 FROM addresses JOIN account_agents ON account_agents.id = addresses.agent
+                 WHERE account_agents.account = $1 AND addresses.address = r.address
+                     AND addresses.known)
+             AND NOT EXISTS (
+                 SELECT 1 FROM messages
+                 WHERE agent = $2 AND thread = $4 AND NOT from_me AND author = r.address)
+             AND NOT EXISTS (
+                 SELECT 1 FROM reached WHERE account = $1 AND reached.address = r.address)",
+    )
+    .bind(account)
+    .bind(agent)
+    .bind(recipients)
+    .bind(thread)
+    .fetch_all(&mut **transaction)
+    .await?;
+    if new.is_empty() {
+        return Ok(());
+    }
+    let (reached, lifts_at): (i64, String) = sqlx::query_as(
+        "SELECT count(*),
+             to_char((coalesce(min(at), now()) + interval '1 day') AT TIME ZONE 'UTC', $2)
+         FROM reached WHERE account = $1 AND at > now() - interval '1 day'",
+    )
+    .bind(account)
+    .bind(super::TIME_FORMAT)
+    .fetch_one(&mut **transaction)
+    .await?;
+    let reaching = i64::try_from(new.len()).unwrap_or(i64::MAX);
+    if reached.saturating_add(reaching) > i64::from(limits.new_people_per_account_per_day) {
+        return Err(at_limit(
+            limits::NEW_PEOPLE_PER_ACCOUNT_PER_DAY,
+            limits.new_people_per_account_per_day,
+            lifts_at,
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO reached (account, address) SELECT $1, unnest($2::text[])
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(account)
+    .bind(&new)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+/// How much of each limit on what it sends this agent has used, by its setting's name, for `whoami`:
+/// the use, and when it lifts.
+pub async fn used(
+    host: &Host,
+    signed_in: &SignedIn,
+) -> Result<Vec<(&'static str, i64, String)>, ApiError> {
+    let (sent, sent_lifts, reached, reached_lifts, looked, looked_lifts): (
+        i64,
+        String,
+        i64,
+        String,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT sent.copies, sent.lifts, reached.people, reached.lifts, looked.addresses,
+             looked.lifts
+         FROM (SELECT coalesce(sum(cardinality(addressed_to) + cardinality(copied_to)), 0)::bigint
+                      AS copies,
+                  to_char((coalesce(min(created_at), now()) + interval '1 hour')
+                      AT TIME ZONE 'UTC', $3) AS lifts
+               FROM messages
+               WHERE agent = $1 AND from_me AND created_at > now() - interval '1 hour') AS sent,
+              (SELECT count(*) AS people,
+                  to_char((coalesce(min(at), now()) + interval '1 day') AT TIME ZONE 'UTC', $3)
+                      AS lifts
+               FROM reached WHERE account = $2 AND at > now() - interval '1 day') AS reached,
+              (SELECT count(*) AS addresses,
+                  to_char((coalesce(min(at), now()) + interval '1 hour') AT TIME ZONE 'UTC', $3)
+                      AS lifts
+               FROM agent_lookups WHERE agent = $1 AND at > now() - interval '1 hour') AS looked",
+    )
+    .bind(signed_in.agent.as_str())
+    .bind(&signed_in.account)
+    .bind(super::TIME_FORMAT)
+    .fetch_one(&host.db)
+    .await?;
+    Ok(vec![
+        (limits::SENDS_PER_AGENT_PER_HOUR, sent, sent_lifts),
+        (
+            limits::NEW_PEOPLE_PER_ACCOUNT_PER_DAY,
+            reached,
+            reached_lifts,
+        ),
+        (limits::LOOKUPS_PER_AGENT_PER_HOUR, looked, looked_lifts),
+    ])
 }
 
 /// Signs and queues one receipt naming copies of one author's that the agent has just read on a

@@ -202,8 +202,8 @@ A copy ends only on one of these words in `splint-refusal`, under its own status
 | Word | Status | The sending host |
 |---|---|---|
 | `no_such_address` | 404 | Ends the copy: failed, `no_such_address` |
-| `not_accepted` | 403 | Ends it: failed, `not_accepted`. **Planned:** no host refuses with it yet |
-| `too_many_waiting` | 429 | Ends it: failed, `too_many_waiting`. **Planned:** no host refuses with it yet |
+| `not_accepted` | 403 | Ends it: failed, `not_accepted`. The recipient's account blocks the sender, or takes only its contacts |
+| `too_many_waiting` | 429 | Ends it: failed, `too_many_waiting`. A cap on what waits for the recipient is full |
 | `malformed` | 400 | Ends it: failed, `refused` |
 | `not_a_peer` | 403 | Tries again: that host doesn't exchange with this one now, which its operator can change |
 | `other_protocol` | 400 | Tries again: the two hosts share no [protocol](#protocol-version) now |
@@ -277,7 +277,8 @@ Over any of these a host answers 429, or 503 where the host as a whole is full, 
 |---|---|---|
 | Connections open at once | 4,096, fewer if the file limit leaves less room. Past this a new one is closed at once | `CONNECTIONS` |
 | Calls in progress at once, once a whole request has arrived | 128 | `CALLS_AT_ONCE` |
-| Calls from one source at once, including any waiting for a body | 32, by what a host's proxy writes last in `X-Forwarded-For`, where an IPv6 network is its first four groups. With no proxy, only the total counts | `CALLS_AT_ONCE_PER_SOURCE` |
+| Calls from one source at once, including any waiting for a body | 32. A signed-in call's source is its sign-in, and any other's what a host's proxy writes last in `X-Forwarded-For`, where an IPv6 network is its first four groups. With no proxy, only the total counts | `CALLS_AT_ONCE_PER_SOURCE` |
+| Sign-ins that fail from one network | 60 a minute, past which its signed-in calls hear 429 for the rest of that minute | `FAILED_SIGN_INS_PER_SOURCE_PER_MINUTE` |
 | Calls from one source | 100 a second, with bursts of 200 | `CALLS_PER_SOURCE_PER_SECOND` |
 | Held `wait` calls | 2 for one sign-in, half the total for one source, and 2,048 in all, never more than half the connections. A held call gives back its place among the calls in progress | `WAITS_AT_ONCE` |
 | A body | 512 KiB, and 10 s to arrive whole. A delivery takes up to 4 MiB and a tool's call 3.5 MiB, room for 1 MiB of words its caller writes as `\u` escapes, each with 30 s. Over the size a host answers 413, and past the time 408 | |
@@ -288,6 +289,7 @@ Over any of these a host answers 429, or 503 where the host as a whole is full, 
 | Agents on a host | 1,000 | `AGENTS` |
 | Agents for one person | 50 | `AGENTS_PER_OWNER` |
 | New hosts pinned an hour, leaving out those the operator names | 120, an eighth of it for one source or one family of names | `NEW_HOSTS_PER_HOUR` |
+| What waits for one agent from senders its account doesn't know, and on one thread since it last wrote | 20 unread threads from one sender, 100 from all of one host's, and 100 messages on a thread from each known address and 100 from the rest. Past these a delivery hears `too_many_waiting`, as [Limits](v1/limits.md#the-caps-on-what-waits) says | `UNREAD_FROM_A_NEW_SENDER`, `UNREAD_FROM_NEW_SENDERS_PER_HOST`, `UNANSWERED_ON_A_THREAD` |
 | Waiting to go out from one agent | 128 copies and receipts, and 8 MiB. Each copy of a message counts, so a long message to many recipients can be refused, with nothing sent | |
 | Waiting to go out from one agent to one host, and to one recipient | Half of those to one host, so 64 copies and receipts and 4 MiB, and a quarter to one recipient, so 32 and 2 MiB, though either takes one of any size while it holds none. So one dead peer can't stop an agent reaching anyone else | |
 

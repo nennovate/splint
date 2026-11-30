@@ -37,7 +37,8 @@ pub struct AnswerRoom {
     in_all: Arc<Semaphore>,
     most: usize,
     per_source: usize,
-    /// Only sources holding an answer now, by what `overload::source_of` reads.
+    /// Only callers holding an answer now, by what `overload::caller_of` reads, so each sign-in has
+    /// a share of its own.
     held_by: Mutex<HashMap<String, usize>>,
 }
 
@@ -56,7 +57,7 @@ impl IntoResponse for Full {
     }
 }
 
-fn as_count(limit: u32) -> usize {
+fn as_count(limit: u64) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
@@ -175,7 +176,7 @@ fn held(bytes: Bytes, room: Taken) -> Body {
 /// Takes room for an answer once it's built, or tells its caller to come back.
 /// What's refused here is dropped at once, so it's held no longer than it took to build.
 pub async fn count(State(room): State<Arc<AnswerRoom>>, request: Request, next: Next) -> Response {
-    let source = overload::source_of(request.headers());
+    let source = overload::caller_of(request.headers());
     let response = next.run(request).await;
     let small = |most: Option<u64>| {
         most.is_some_and(|most| usize::try_from(most).unwrap_or(usize::MAX) <= UNCOUNTED_BYTES)
@@ -201,7 +202,7 @@ mod tests {
     use super::*;
 
     fn room_for_two_pages() -> Arc<AnswerRoom> {
-        let two_pages = u32::try_from(2 * PAGE_BYTES).unwrap();
+        let two_pages = u64::try_from(2 * PAGE_BYTES).unwrap();
         AnswerRoom::new(&Limits {
             answer_bytes_at_once: two_pages,
             answer_bytes_at_once_per_source: two_pages / 2,

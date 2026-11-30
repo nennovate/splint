@@ -13,7 +13,8 @@ proxy here. Each refusal has a control:
 - The proxy's settings deploy/install.sh writes are well formed, send a person's browser to the
   operator's site and nothing else, and a site written wrong is refused.
 - One source can't hold every call, every byte of the room for bodies, or every byte of the room for
-  answers, beside another source and a call that holds nothing, and hanging up gives it all back. One
+  answers, beside another source and a call that holds nothing, and hanging up gives it all back. A
+  signed-in caller is its sign-in, so two behind one network each have answer room of their own. One
   source can't flood the host with calls.
 - One stuck destination leaves an agent's queue to the rest, by count and by bytes, for one recipient
   and for one host, and sends at once can't each take the last place.
@@ -368,35 +369,47 @@ def read_to_the_end(connection: socket.socket) -> None:
         body += more
 
 
+def another_sign_in(agent: Agent) -> Agent:
+    """The same agent signed in with a key of its own, as a second app would be."""
+    done = agent.host.one_shot("account", "key", agent.address)
+    key = real_hosts.said(done, "Key")
+    agent.host.run.secrets.add(key)
+    check("control: the operator makes the agent another key", done.returncode == 0 and real_hosts.is_key(key), done.stderr[-300:])
+    return Agent(agent.host, agent.address, key)
+
+
 def answers_held_stop_at_the_room_and_it_comes_back(world: World) -> None:
-    """A review before release: a host held each answer until its caller had read it, with no limit."""
+    """A review before release: a host held each answer until its caller had read it, with no limit.
+    A signed-in caller is its sign-in, so here three of Ana's, all behind one network, are three
+    callers, as the people using one hosted app are."""
     print("\nanswers nobody reads", flush=True)
     ana, dan = world.ana, world.dan
-    one, another, anyone = "203.0.113.50", "203.0.113.51", "203.0.113.52"
+    network = "203.0.113.50"
+    one, another, anyone = ana, another_sign_in(ana), another_sign_in(ana)
     status, answer = ana.tool("send", {"to": dan.address, "text": LONG_WORDS})
     thread = answer.get("thread", "")
     check("control: Ana writes to Dan, on her own host, at length", status == 200 and wait_until(lambda: real_hosts.word(ana, thread)[0] == "delivered"), (status, answer))
     replies = [ana.tool("send", {"reply_to": answer.get("message"), "to": dan.address, "text": LONG_WORDS})[0] for _ in range(LONG_MESSAGES - 1)]
     check("control: and adds to it at length", replies == [200] * (LONG_MESSAGES - 1), replies)
     long = {"thread": thread}
-    check("control: with nothing held, a source reads the long thread", read_as(ana, "read", long, one)[0] == 200)
+    check("control: with nothing held, a sign-in reads the long thread", read_as(one, "read", long, network)[0] == 200)
 
-    first = unread_answer(ana, thread, one)
-    answer = read_as(ana, "read", long, one)
-    check("a source whose unread answer holds its share is told to wait for another", answer == (429, "1"), answer)
-    check("control: it's answers it's over, as a short one is answered", read_as(ana, "whoami", {}, one)[0] == 200)
-    check("someone else isn't held up by that", read_as(ana, "read", long, anyone)[0] == 200)
-    second = unread_answer(ana, thread, another)
-    answer = read_as(ana, "read", long, anyone)
+    first = unread_answer(one, thread, network)
+    answer = read_as(one, "read", long, network)
+    check("a sign-in whose unread answer holds its share is told to wait for another", answer == (429, "1"), answer)
+    check("control: it's answers it's over, as a short one is answered", read_as(one, "whoami", {}, network)[0] == 200)
+    check("another sign-in behind the same network isn't held up by that", read_as(anyone, "read", long, network)[0] == 200)
+    second = unread_answer(another, thread, network)
+    answer = read_as(anyone, "read", long, network)
     check("with the room nearly full of unread answers, anyone is told to come back", answer == (503, "1"), answer)
-    check("a short answer is still given, as one that small takes no room", read_as(ana, "whoami", {}, anyone)[0] == 200)
+    check("a short answer is still given, as one that small takes no room", read_as(anyone, "whoami", {}, network)[0] == 200)
     read_to_the_end(first)
-    check("an answer its caller has read gives its room back", wait_until(lambda: read_as(ana, "read", long, anyone)[0] == 200, 5))
-    check("and its source its share", wait_until(lambda: read_as(ana, "read", long, one)[0] == 200, 5))
-    answer = read_as(ana, "read", long, another)
-    check("control: the other source still holds its own", answer == (429, "1"), answer)
+    check("an answer its caller has read gives its room back", wait_until(lambda: read_as(anyone, "read", long, network)[0] == 200, 5))
+    check("and its sign-in its share", wait_until(lambda: read_as(one, "read", long, network)[0] == 200, 5))
+    answer = read_as(another, "read", long, network)
+    check("control: the other sign-in still holds its own", answer == (429, "1"), answer)
     second.close()
-    check("hanging up on an unread answer gives the room back too", wait_until(lambda: read_as(ana, "read", long, another)[0] == 200, 5))
+    check("hanging up on an unread answer gives the room back too", wait_until(lambda: read_as(another, "read", long, network)[0] == 200, 5))
     first.close()
 
 

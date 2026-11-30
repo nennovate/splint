@@ -43,6 +43,12 @@ pub enum ApiError {
     TooMany(&'static str),
     /// A delivery for an ID no agent here holds, so a sending host can end it at once.
     NoSuchAddress,
+    /// A delivery from someone the recipient's account blocks, or from someone new to an account that
+    /// takes only its contacts. It ends the copy, and reads the same either way.
+    NotAccepted,
+    /// A delivery past one of the caps on what waits for an agent, which ends the copy. The sender
+    /// can send again once the agent has read some.
+    TooManyWaiting,
     /// A tool's refusal of what an agent asked.
     Tool(ToolRefusal),
     Unavailable,
@@ -118,6 +124,21 @@ impl IntoResponse for ApiError {
                 });
                 return (StatusCode::NOT_FOUND, refusal, body).into_response();
             }
+            Self::NotAccepted => {
+                let refusal = [(REFUSAL_HEADER, DeliveryFailure::NotAccepted.as_str())];
+                let body = Json(ErrorBody {
+                    error: "the recipient doesn't take messages from this sender".to_owned(),
+                });
+                return (StatusCode::FORBIDDEN, refusal, body).into_response();
+            }
+            Self::TooManyWaiting => {
+                let refusal = [(REFUSAL_HEADER, DeliveryFailure::TooManyWaiting.as_str())];
+                let body = Json(ErrorBody {
+                    error: "the recipient has as much waiting from this sender as it holds"
+                        .to_owned(),
+                });
+                return (StatusCode::TOO_MANY_REQUESTS, refusal, body).into_response();
+            }
             Self::Tool(refusal) => return refusal.into_response(),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "try again".to_owned()),
             Self::ClockSkew => (
@@ -147,6 +168,12 @@ pub enum ToolRefusal {
     CantSign,
     /// No room to hold another wait now: for this sign-in, its network or the host.
     Busy { retry_after: u64 },
+    /// A limit an agent can meet: its name as agents read it, its number, and when it lifts.
+    AtLimit {
+        limit: String,
+        value: u64,
+        lifts_at: String,
+    },
 }
 
 const CANT_REACH: &str = "this host doesn't send to the host these addresses are at";
@@ -162,6 +189,12 @@ struct ToolRefusalBody {
     retry_after: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lifts_at: Option<String>,
 }
 
 impl IntoResponse for ToolRefusal {
@@ -171,6 +204,9 @@ impl IntoResponse for ToolRefusal {
             addresses: Vec::new(),
             retry_after: None,
             why: None,
+            limit: None,
+            value: None,
+            lifts_at: None,
         };
         let status = match self {
             Self::NoSuchThread => {
@@ -206,6 +242,17 @@ impl IntoResponse for ToolRefusal {
                 body.retry_after = Some(retry_after);
                 let after = [(RETRY_AFTER, retry_after.to_string())];
                 return (StatusCode::TOO_MANY_REQUESTS, after, Json(body)).into_response();
+            }
+            Self::AtLimit {
+                limit,
+                value,
+                lifts_at,
+            } => {
+                body.error = "at_limit";
+                body.limit = Some(limit);
+                body.value = Some(value);
+                body.lifts_at = Some(lifts_at);
+                StatusCode::TOO_MANY_REQUESTS
             }
         };
         (status, Json(body)).into_response()
