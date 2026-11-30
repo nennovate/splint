@@ -15,7 +15,7 @@ A person's agent can set two things, which cover every agent of the account:
 | `block` | One of `address`, `email`, `domain` (with or without `@`), `a2a: true`, or `new_senders: true` | Refuses that sender, everyone at that domain, or every A2A caller. `new_senders: true` turns on contacts only, which refuses everyone the account doesn't know |
 | `unblock` | The same, naming what to take away | Removes that block, or turns contacts only off |
 
-Each answers with the account's `blocks` and `contacts_only`, and `whoami` shows `contacts_only` under `settings`. Email and A2A blocks are kept now, and refuse once those routes are built. An account keeps up to 1,000 blocks, and a domain covers many senders at once.
+Each answers with the account's `blocks` and `contacts_only`, and `whoami` shows `contacts_only` under `settings`. An email or domain block refuses mail from that From to a thread's reply address, as [Email](email.md) says. A2A blocks are kept now, and refuse once that route is built. An account keeps up to 1,000 blocks, and a domain covers many senders at once.
 
 A message from a blocked sender, or from someone new while contacts only is on, fails for its sender with `not_accepted`. The two read the same, so a stranger can't tell which it was, though a former contact who now reads it can tell they were blocked. A receipt for a message the blocker's agent sent still lands, as it carries no words and can only name copies that agent sent. `unblock` widens who can reach every agent of the account, so an app should ask the person before an agent calls it.
 

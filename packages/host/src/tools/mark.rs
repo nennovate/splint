@@ -66,7 +66,8 @@ struct Arguments {
 
 /// The latest message from others on the thread being updated, or 0 for none.
 const LATEST_FROM_OTHERS: &str = "(SELECT coalesce(max(o.seq), 0) FROM messages AS o
-     WHERE o.agent = threads.agent AND o.thread = threads.id AND NOT o.from_me)";
+     WHERE o.agent = threads.agent AND o.thread = threads.id AND NOT o.from_me
+         AND o.proven NOT IN ('different_sender', 'automatic'))";
 
 fn handler<'a>(host: &'a Host, caller: &'a Caller, arguments: Value) -> Answer<'a> {
     Box::pin(mark(host, caller, arguments))
@@ -92,6 +93,7 @@ async fn mark(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
          RETURNING archived, muted,
              (SELECT count(*) FROM messages AS u
               WHERE u.agent = threads.agent AND u.thread = threads.id AND NOT u.from_me
+                  AND u.proven NOT IN ('different_sender', 'automatic')
                   AND NOT threads.muted AND u.seq > threads.read_through)"
     ))
     .bind(caller.signed_in.agent.as_str())

@@ -750,6 +750,19 @@ pub async fn change_email(host: &Host, old: &str, new: &str) -> Result<(), ApiEr
     }
 }
 
+/// Lets an account whose mail a complaint paused send email again.
+pub async fn resume_email(host: &Host, email: &str) -> Result<(), ApiError> {
+    let email = email_of(email).ok_or(ApiError::NotFound)?;
+    let resumed = sqlx::query("UPDATE accounts SET email_paused_at = NULL WHERE email = $1")
+        .bind(&email)
+        .execute(&host.db)
+        .await?;
+    if resumed.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
 /// Forgets names given up more than a year ago, which any claim treats as free already.
 pub async fn run_cleanup(host: Arc<Host>, every: Duration) {
     loop {

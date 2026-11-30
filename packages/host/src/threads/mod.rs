@@ -27,12 +27,13 @@
 
 pub mod arrive;
 pub mod notify;
+pub mod outside;
 mod reach;
 pub mod rules;
 pub mod send;
 pub mod view;
 
-pub use reach::{BLOCKS_ADDRESS, BLOCKS_DOMAIN};
+pub use reach::{BLOCKS_ADDRESS, BLOCKS_DOMAIN, BLOCKS_EMAIL};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,9 +149,11 @@ pub const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS messages_search ON messages USING GIN (search);
     CREATE OR REPLACE FUNCTION splint_wake_message() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
-        IF NOT NEW.from_me AND NOT EXISTS (
-            SELECT 1 FROM threads WHERE agent = NEW.agent AND id = NEW.thread AND muted
-        ) THEN
+        IF NOT NEW.from_me AND NEW.proven NOT IN ('different_sender', 'automatic')
+            AND NOT EXISTS (
+                SELECT 1 FROM threads WHERE agent = NEW.agent AND id = NEW.thread AND muted
+            )
+        THEN
             PERFORM pg_notify('splint_wake', NEW.agent);
         END IF;
         RETURN NULL;
@@ -160,8 +163,10 @@ pub const SCHEMA: &str = "
         FOR EACH ROW EXECUTE FUNCTION splint_wake_message();
 ";
 
-/// The only route so far: another Splint host, or this one.
+/// The routes a thread can be on: another Splint host or this one, or email to people outside, and a
+/// thread stays on the one it started on.
 pub const SPLINT_ROUTE: &str = "splint";
+pub const EMAIL_ROUTE: &str = "email";
 /// The most labels one thread keeps, and the most characters in one, and in a note. Provisional.
 pub const MOST_LABELS: usize = 50;
 const LABEL_CHARS: usize = 40;
@@ -173,6 +178,15 @@ pub const TIME_FORMAT: &str = "YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"";
 /// author and delivered with that host's proof, both checked here.
 const PROVEN_SELF: &str = "self";
 const PROVEN_BY_HOST: &str = "host";
+/// How a message by email was proven: from an address the agent's messages on the thread went to,
+/// with its mailbox shown by the receiving server's checks or not, from another address, or sent by a
+/// machine. Mail of the last two kinds is kept and shown, and counts as nothing: it isn't unread, wakes
+/// nobody and moves no thread on, as `QUIET` says wherever messages are counted.
+pub const PROVEN_MAILBOX: &str = "mailbox";
+pub const PROVEN_MAIL_UNCHECKED: &str = "mail_unchecked";
+pub const PROVEN_DIFFERENT_SENDER: &str = "different_sender";
+pub const PROVEN_AUTOMATIC: &str = "automatic";
+const QUIET: [&str; 2] = [PROVEN_DIFFERENT_SENDER, PROVEN_AUTOMATIC];
 /// How long a copy or a receipt is tried before it fails, from when it's sent.
 const DELIVERY_WINDOW_SECS: u64 = 7 * 24 * 60 * 60;
 
@@ -237,7 +251,7 @@ fn stand_in_copy_id() -> Result<String, ApiError> {
 }
 
 /// One of the fixed words splint-core's types serialize to, as it's stored.
-fn word_of<T: Serialize>(value: T) -> Option<String> {
+pub(crate) fn word_of<T: Serialize>(value: T) -> Option<String> {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(word)) => Some(word),
         _ => None,
@@ -299,12 +313,13 @@ async fn deal_with(
     Ok(matches!((id, pinned), (Some(id), Some(pinned)) if pinned != id))
 }
 
-/// The agent's row for a thread, made if nothing on it is held here yet, and locked until the caller's
-/// transaction ends. It gives the thread's short ID.
+/// The agent's row for a thread, made on `route` if nothing on it is held here yet, and locked until
+/// the caller's transaction ends. It gives the thread's short ID.
 async fn open_thread(
     transaction: &mut Transaction<'_, Postgres>,
     agent: &str,
     thread: &str,
+    route: &str,
 ) -> Result<String, ApiError> {
     sqlx::query(
         "INSERT INTO threads (agent, id, short, route) VALUES ($1, $2, $3, $4)
@@ -313,7 +328,7 @@ async fn open_thread(
     .bind(agent)
     .bind(thread)
     .bind(new_short()?)
-    .bind(SPLINT_ROUTE)
+    .bind(route)
     .execute(&mut **transaction)
     .await?;
     Ok(
@@ -343,6 +358,8 @@ struct Stored<'a> {
     from_new: bool,
     address_changed: bool,
     arrived: Option<Arrived<'a>>,
+    /// The Message-ID of the email it came in, which a later email answering it names.
+    mail_id: Option<&'a str>,
 }
 
 /// The file references a message carries, as they're stored.
@@ -391,8 +408,8 @@ fn stored_files(stored: Option<&str>) -> Vec<FileRef> {
 
 /// Stores a message on its thread, in the caller's transaction, which holds the thread's row lock from
 /// [`open_thread`]. Another's message moves `changed_seq`, and any message moves the thread's latest
-/// activity. It gives the message's place in this host's order and its short ID, or nothing for one
-/// held already, which a repeat is.
+/// activity, apart from a quiet one. It gives the message's place in this host's order and its short
+/// ID, or nothing for one held already, which a repeat is.
 async fn store_message(
     transaction: &mut Transaction<'_, Postgres>,
     agent: &str,
@@ -404,9 +421,9 @@ async fn store_message(
     let seq: Option<i64> = sqlx::query_scalar(
         "INSERT INTO messages (agent, thread, short, id, reply_to, from_me, author, author_id,
              addressed_to, copied_to, done, approved, text, files, proven, proven_by, from_new,
-             address_changed, copy_id, envelope, sender_identity)
+             address_changed, copy_id, envelope, sender_identity, mail_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17,
-             $18, $19, $20, $21)
+             $18, $19, $20, $21, $22)
          ON CONFLICT (agent, author_id, id) DO NOTHING
          RETURNING seq",
     )
@@ -436,11 +453,15 @@ async fn store_message(
             .as_ref()
             .map(|arrived| arrived.sender_identity),
     )
+    .bind(stored.mail_id)
     .fetch_optional(&mut **transaction)
     .await?;
     let Some(seq) = seq else {
         return Ok(None);
     };
+    if QUIET.contains(&stored.proven) {
+        return Ok(Some((seq, short)));
+    }
     // The agent's own message changes nothing it waits for, and leaves the thread where it put it.
     // Someone else's brings the thread back from the archive, unless a rule sends it there again.
     let (changed, sorted) = if stored.from_me {
@@ -551,6 +572,22 @@ pub async fn failed(
     copy_id: &str,
     reason: Reason,
 ) -> Result<(), sqlx::Error> {
+    fail(db, agent, copy_id, reason, false).await
+}
+
+/// One of the agent's copies by email bounced after its mail server took it. It fails `bounced` for
+/// its recipient as if it had never been delivered, and the agent hears.
+pub async fn bounced(db: &PgPool, agent: &str, copy_id: &str) -> Result<(), sqlx::Error> {
+    fail(db, agent, copy_id, Reason::Bounced, true).await
+}
+
+async fn fail(
+    db: &PgPool,
+    agent: &str,
+    copy_id: &str,
+    reason: Reason,
+    after_delivery: bool,
+) -> Result<(), sqlx::Error> {
     let mut failing = database::begin(db).await?;
     // The thread's row first, as everything else that changes a thread takes it before its messages.
     let thread: Option<String> = sqlx::query_scalar(
@@ -568,11 +605,12 @@ pub async fn failed(
         return Ok(());
     };
     let failed = sqlx::query(
-        "UPDATE copies SET failed = $2
-         WHERE copy_id = $1 AND failed IS NULL AND delivered_at IS NULL AND read_at IS NULL",
+        "UPDATE copies SET failed = $2, delivered_at = NULL
+         WHERE copy_id = $1 AND failed IS NULL AND (delivered_at IS NULL OR $3) AND read_at IS NULL",
     )
     .bind(copy_id)
     .bind(word_of(reason))
+    .bind(after_delivery)
     .execute(&mut *failing)
     .await?;
     if failed.rows_affected() == 0 {

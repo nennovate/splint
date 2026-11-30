@@ -45,14 +45,17 @@ const NOT_HELD: &str = "not held";
 
 /// One thread as `list`, `wait` and `read` show it, for agent `$1` at address `$2`, with `$3` characters
 /// of the latest message's words. The rest of the query starts at `$4`. Nothing on a muted thread
-/// counts as unread.
+/// counts as unread. Quiet mail, from a different sender or a machine, is in `read` alone: it isn't
+/// unread, and it isn't the latest.
 const THREAD: &str = "
     SELECT t.id, t.short, t.route, t.changed_seq, t.last_at, t.labels, t.note, t.archived, t.muted,
         (SELECT count(*) FROM messages AS u
          WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me AND NOT t.muted
+             AND u.proven NOT IN ('different_sender', 'automatic')
              AND u.seq > t.read_through) AS unread,
         (SELECT count(*) FROM messages AS u
          WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me AND NOT t.muted
+             AND u.proven NOT IN ('different_sender', 'automatic')
              AND u.seq > t.read_through AND $2 = ANY(u.addressed_to)) AS addressed,
         latest.short AS latest_id, latest.from_me AS latest_from_me,
         latest.author AS latest_author, latest.named_in AS latest_named_in,
@@ -76,6 +79,7 @@ const THREAD: &str = "
             to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS stored_at,
             left(m.text, $3) AS preview
         FROM messages AS m WHERE m.agent = t.agent AND m.thread = t.id
+            AND m.proven NOT IN ('different_sender', 'automatic')
         ORDER BY m.seq DESC LIMIT 1
     ) AS latest ON TRUE
     LEFT JOIN LATERAL (
@@ -191,7 +195,8 @@ async fn deliveries<'e>(
              EXISTS (SELECT 1 FROM outbound AS o
                      WHERE o.message_id = c.copy_id AND o.sender = m.agent
                          AND o.status IN ('pending', 'peer_removed')
-                         AND (o.envelope = '' OR o.last_failure IS NOT NULL)) AS waiting
+                         AND ((o.envelope = '' AND o.route = 'splint')
+                              OR o.last_failure IS NOT NULL)) AS waiting
          FROM copies AS c JOIN messages AS m ON m.seq = c.message
          WHERE m.agent = $1 AND c.message = ANY($2)
          ORDER BY c.message, array_position(m.addressed_to || m.copied_to, c.recipient)",
@@ -556,10 +561,12 @@ pub async fn counts(host: &Host, agent: &SplintId) -> Result<(i64, i64), ApiErro
              count(*) FILTER (WHERE EXISTS (
                  SELECT 1 FROM messages AS u
                  WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me
+                     AND u.proven NOT IN ('different_sender', 'automatic')
                      AND u.seq > t.read_through)),
              count(*) FILTER (WHERE EXISTS (
                  SELECT 1 FROM messages AS u
                  WHERE u.agent = t.agent AND u.thread = t.id AND NOT u.from_me
+                     AND u.proven NOT IN ('different_sender', 'automatic')
                      AND u.seq > t.read_through AND $2 = ANY(u.addressed_to)))
          FROM threads AS t WHERE t.agent = $1 AND NOT t.muted AND NOT t.archived",
     )

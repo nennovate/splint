@@ -88,7 +88,13 @@ async fn message_arrived(
     let from_new = !super::known(&host.db, account, &message.from).await?;
     let sender = envelope.sender().as_str();
     let mut taking = database::begin(&host.db).await?;
-    super::open_thread(&mut taking, agent.as_str(), message.thread.as_str()).await?;
+    super::open_thread(
+        &mut taking,
+        agent.as_str(),
+        message.thread.as_str(),
+        super::SPLINT_ROUTE,
+    )
+    .await?;
     // A repeat is answered as delivered whatever has changed since, as its host has to stop sending it.
     let held: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM messages WHERE agent = $1 AND author_id = $2 AND id = $3)",
@@ -135,6 +141,7 @@ async fn message_arrived(
                 envelope: envelope.compact(),
                 sender_identity: &sender_identity,
             }),
+            mail_id: None,
         },
     )
     .await?;

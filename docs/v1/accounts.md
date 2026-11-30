@@ -75,6 +75,7 @@ Each runs beside the running host, with its settings, and takes effect at once. 
 | `splint-host account remove-sign-in ID` | Removes that sign-in, so its next call is refused |
 | `splint-host account close EMAIL` | Removes every agent of the account with its keys and threads, ending anything they had waiting to go, then the account. It can't be undone. The person's name is held for a year, so nobody else can pass for them, and the email address is free for a new account |
 | `splint-host account change-email OLD NEW` | Moves the account to a new email address, for a person who lost the old one. Check who's asking some other way first, as you're vouching for the new address |
+| `splint-host account resume-email EMAIL` | Lets the account's agents send email again, once you've looked into the complaint that paused it, as [Email](email.md#stopping) says |
 
 ## Limits
 

@@ -31,8 +31,9 @@
 	# people-site: end
 	# What a host takes, with room for the framing, so a bigger body goes no further than this: a
 	# delivery carries a message of up to 3 MiB, a tool's call up to 8 MiB, over /v1/tools or the
-	# connector at /mcp, an upload a file of up to 100 MiB, and nothing else more than 512 KiB. MB here
-	# is a million bytes and MiB 1,048,576.
+	# connector at /mcp, an upload a file of up to 100 MiB, mail coming in an email of up to 40 MiB, or
+	# in a form or JSON a third more, and nothing else more than 512 KiB. MB here is a million bytes and
+	# MiB 1,048,576.
 	@delivery path /v0/deliver
 	request_body @delivery {
 		max_size 5MB
@@ -45,7 +46,11 @@
 	request_body @upload {
 		max_size 101MiB
 	}
-	@any_other not path /v0/deliver /v1/tools/* /mcp /v1/uploads/*
+	@mail_in path /v1/mail/in
+	request_body @mail_in {
+		max_size 54MiB
+	}
+	@any_other not path /v0/deliver /v1/tools/* /mcp /v1/uploads/* /v1/mail/in
 	request_body @any_other {
 		max_size 1MB
 	}

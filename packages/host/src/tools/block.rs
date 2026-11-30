@@ -3,8 +3,9 @@
 //! everyone the account doesn't know. A refused sender reads `not_accepted` either way. It answers with
 //! the account's blocks and whether it takes only its contacts. `unblock` takes the same arguments.
 //!
-//! Email and A2A blocks are kept now and refuse once those routes are built. Each block and the
-//! setting change only who may reach the account, and nothing anyone else sees.
+//! An email block, or a domain block, refuses mail from that From to a thread's reply address. A2A
+//! blocks are kept now and refuse once that route is built. Each block and the setting change only
+//! who may reach the account, and nothing anyone else sees.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,7 +31,6 @@ fn schema() -> Value {
     named_schema()
 }
 
-const BLOCKS_EMAIL: &str = "email";
 const BLOCKS_A2A: &str = "a2a";
 /// The most blocks one account keeps. A domain covers many senders at once. Provisional.
 const MAX_BLOCKS: i64 = 1000;
@@ -113,7 +113,7 @@ pub(super) fn named(arguments: Value) -> Result<Named, ApiError> {
     }
     if let Some(email) = email {
         let email = accounts::email_of(&email).ok_or(ApiError::BadRequest(NOT_AN_EMAIL))?;
-        return Ok(Named::Block(BLOCKS_EMAIL, email));
+        return Ok(Named::Block(crate::threads::BLOCKS_EMAIL, email));
     }
     if let Some(domain) = domain {
         let typed = domain.strip_prefix('@').unwrap_or(&domain);

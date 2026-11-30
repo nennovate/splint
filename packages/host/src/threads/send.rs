@@ -18,12 +18,19 @@
 //! when it lifts. A message counts each recipient its account doesn't know the first time one of its
 //! messages goes to them, apart from someone answering who wrote to the agent on that thread, so an
 //! agent can always answer whoever asks it, within its sends an hour.
+//!
+//! A message goes to Splint addresses or to email addresses, and a thread stays on the route it
+//! started on. One to email addresses is stored the same way, with a copy for each person that's
+//! never signed, as no envelope goes by email, and the mail worker sends each from the thread's reply
+//! address. It has the email limits to fit too.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::Deserialize;
-use splint_core::thread::{Approved, FileRef, MAX_FILES, Message, MessageId, Receipt};
+use splint_core::thread::{
+    Approved, FileRef, MAX_BODY_BYTES, MAX_FILES, Message, MessageId, Receipt,
+};
 use splint_core::{
     CopyId, Identity, MAX_MESSAGE_LIFETIME_SECS, SignedEnvelope, SigningKey, SplintId,
     canonical_address, parse_address, sign_with_nonce, unix_now,
@@ -31,12 +38,12 @@ use splint_core::{
 use sqlx::{Postgres, Row, Transaction};
 
 use super::view::Delivery;
-use super::{DELIVERY_WINDOW_SECS, PROVEN_SELF, Stored};
+use super::{DELIVERY_WINDOW_SECS, EMAIL_ROUTE, PROVEN_SELF, SPLINT_ROUTE, Stored};
 use crate::accounts::{self, SignedIn};
 use crate::api_error::{ApiError, ToolRefusal};
 use crate::files::{self, store};
 use crate::lookup::{self, Looked};
-use crate::{Host, database, delivery, limits};
+use crate::{Host, database, delivery, limits, mail};
 
 /// How long each recipient's lookup has before its copy is kept to be looked up again by the delivery
 /// worker. All of a message's recipients are looked up at once.
@@ -47,7 +54,8 @@ const MOST_RECIPIENTS: usize = splint_core::thread::MAX_RECIPIENTS;
 const KEY_PREFIX: &str = "spl_";
 const KEY_CHARS: usize = 43;
 
-const NOT_AN_ADDRESS: &str = "to and cc hold Splint addresses, such as research.ana~splint.example";
+const NOT_AN_ADDRESS: &str =
+    "to and cc hold Splint addresses, such as research.ana~splint.example, or email addresses";
 const NOT_WORDS: &str = "text is words, up to 1 MiB, and can't hold the character U+0000";
 const NOT_ITSELF: &str = "an agent can't send to itself";
 const NOBODY: &str = "a message goes to 1 to 20 addresses, in to and cc together";
@@ -62,6 +70,9 @@ const FILL_WITHOUT_REPLY_TO: &str =
     "fill takes recipients from the message reply_to names, so it needs reply_to";
 const FILLED_NOBODY: &str = "fill found nobody to send to but this agent, and nobody else is named";
 const QUEUE_FULL: &str = "this agent has too much waiting to go out";
+const MIXED_ROUTES: &str = "a message goes to Splint addresses or to email addresses, and a thread \
+     stays on the route it started on: start a new thread for the other kind";
+const NOT_AN_EMAIL: &str = "that isn't an email address an email can go to";
 
 /// Whether `text` holds a key an agent signs in with: `spl_` and 43 base64url characters, once
 /// whitespace, line breaks and hidden characters are taken out, so spacing a key out, wrapping it or
@@ -295,23 +306,25 @@ fn files_hold_a_key(files: &[OutgoingFile]) -> bool {
     })
 }
 
-/// What `send` did: the thread's and the message's short IDs, everyone it went to, and how far each
-/// copy has got.
+/// What `send` did: the thread's and the message's short IDs, everyone it went to, the route it took,
+/// and how far each copy has got.
 pub struct Sent {
     pub thread: String,
     pub message: String,
     pub to: Vec<String>,
     pub cc: Vec<String>,
+    pub route: &'static str,
     pub delivery: Vec<Delivery>,
 }
 
-/// The message a reply answers, as this agent holds it.
+/// The message a reply answers, as this agent holds it, and the route its thread is on.
 struct Answered {
     id: MessageId,
     thread: MessageId,
     author: String,
     to: Vec<String>,
     cc: Vec<String>,
+    by_email: bool,
 }
 
 /// Who a message goes to, and which of them it makes known to the account if it carries words.
@@ -440,8 +453,9 @@ pub(super) async fn hold_agent(
 /// The message this agent holds under that short ID.
 async fn the_answered(host: &Host, agent: &SplintId, short: &str) -> Result<Answered, ApiError> {
     let row = sqlx::query(
-        "SELECT id, thread, author, addressed_to, copied_to FROM messages
-         WHERE agent = $1 AND short = $2",
+        "SELECT m.id, m.thread, m.author, m.addressed_to, m.copied_to, t.route FROM messages AS m
+         JOIN threads AS t ON t.agent = m.agent AND t.id = m.thread
+         WHERE m.agent = $1 AND m.short = $2",
     )
     .bind(agent.as_str())
     .bind(short)
@@ -454,6 +468,7 @@ async fn the_answered(host: &Host, agent: &SplintId, short: &str) -> Result<Answ
         author: row.try_get("author")?,
         to: row.try_get("addressed_to")?,
         cc: row.try_get("copied_to")?,
+        by_email: row.try_get::<String, _>("route")? == EMAIL_ROUTE,
     })
 }
 
@@ -476,56 +491,44 @@ pub async fn send(
     if outgoing.text.is_empty() && outgoing.files.is_empty() && !outgoing.done {
         return Err(ApiError::BadRequest(NOTHING_TO_SEND));
     }
-    let spelled = |addresses: Vec<String>| -> Result<Vec<String>, ApiError> {
-        addresses
-            .iter()
-            .map(|address| {
-                canonical_address(address).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))
-            })
-            .collect()
-    };
-    let (to, cc) = (spelled(outgoing.to)?, spelled(outgoing.cc)?);
     let agent = &signed_in.agent;
-    let me = accounts::address_of(host, agent).await?;
     let answered = match outgoing.reply_to {
         Some(short) => Some(the_answered(host, agent, short).await?),
         None => None,
     };
+    // The thread's route, or for a new thread, the route the addresses named take.
+    let by_email = match &answered {
+        Some(answered) => answered.by_email,
+        None => outgoing
+            .to
+            .iter()
+            .chain(&outgoing.cc)
+            .any(|address| mail::is_email(address)),
+    };
+    let spelled = |addresses: Vec<String>| -> Result<Vec<String>, ApiError> {
+        addresses
+            .iter()
+            .map(|address| match (by_email, mail::is_email(address)) {
+                (true, true) => {
+                    mail::email_address(address).ok_or(ApiError::BadRequest(NOT_AN_EMAIL))
+                }
+                (false, false) => {
+                    canonical_address(address).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))
+                }
+                _ => Err(ApiError::BadRequest(MIXED_ROUTES)),
+            })
+            .collect()
+    };
+    let (to, cc) = (spelled(outgoing.to)?, spelled(outgoing.cc)?);
+    let me = accounts::address_of(host, agent).await?;
     let fill = outgoing.fill.zip(answered.as_ref());
     let picked = pick(&me, to, cc, fill).map_err(ApiError::BadRequest)?;
     let recipients: Vec<String> = picked.to.iter().chain(&picked.cc).cloned().collect();
-    let mut domains = Vec::with_capacity(recipients.len());
-    for address in &recipients {
-        let (_, domain) =
-            parse_address(address).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))?;
-        domains.push(domain.to_owned());
-    }
-    let unreachable: Vec<String> = recipients
-        .iter()
-        .zip(&domains)
-        .filter(|(_, domain)| !delivery::may_send_to(host, domain))
-        .map(|(address, _)| address.clone())
-        .collect();
-    if !unreachable.is_empty() {
-        return Err(ApiError::Tool(ToolRefusal::CantReach(unreachable)));
-    }
-    lookup::count_lookups(host, agent, &recipients).await?;
-    let looked = lookup::find_all(host, &recipients, LOOKUP_WITHIN).await;
-    let mut nobody = Vec::new();
-    let mut found = Vec::with_capacity(looked.len());
-    for (address, looked) in recipients.iter().zip(looked) {
-        match looked {
-            Looked::NoSuchAddress => nobody.push(address.clone()),
-            Looked::Found(identity) if identity.id() == agent => {
-                return Err(ApiError::BadRequest(NOT_ITSELF));
-            }
-            Looked::Found(identity) => found.push(Some(identity)),
-            Looked::NoAnswer => found.push(None),
-        }
-    }
-    if !nobody.is_empty() {
-        return Err(ApiError::Tool(ToolRefusal::NoSuchAddress(nobody)));
-    }
+    let (domains, found) = if by_email {
+        reachable_by_email(host, signed_in, &recipients).await?
+    } else {
+        reachable_by_splint(host, agent, &recipients).await?
+    };
     let mut carried = carried(host, agent, outgoing.files).await?;
 
     let id = MessageId::random()?;
@@ -543,9 +546,18 @@ pub async fn send(
         text: outgoing.text.to_owned(),
         files: carried.refs.clone(),
     };
-    let body = message
-        .encode()
-        .map_err(|_| ApiError::BadRequest(NOT_WORDS))?;
+    // No envelope goes by email, so its words are held to what any message's are on their own.
+    let body = if by_email {
+        if message.text.contains('\0') || message.text.len() > MAX_BODY_BYTES {
+            return Err(ApiError::BadRequest(NOT_WORDS));
+        }
+        String::new()
+    } else {
+        message
+            .encode()
+            .map_err(|_| ApiError::BadRequest(NOT_WORDS))?
+    };
+    let route = if by_email { EMAIL_ROUTE } else { SPLINT_ROUTE };
     let now = unix_now();
     let expires_at = now.saturating_add(DELIVERY_WINDOW_SECS);
     // Each address's row in the order of its spelling, as every call that takes several does.
@@ -560,7 +572,8 @@ pub async fn send(
 
     let mut sending = database::begin(&host.db).await?;
     hold_agent(&mut sending, agent).await?;
-    let thread = super::open_thread(&mut sending, agent.as_str(), message.thread.as_str()).await?;
+    let thread =
+        super::open_thread(&mut sending, agent.as_str(), message.thread.as_str(), route).await?;
     within_sending_limits(
         &mut sending,
         host,
@@ -569,6 +582,10 @@ pub async fn send(
         &recipients,
     )
     .await?;
+    if by_email {
+        let thread = message.thread.as_str();
+        mail::send::within_limits(&mut sending, host, signed_in, thread, &recipients).await?;
+    }
     let mut address_changed = false;
     for (address, _, identity) in &copies {
         let known = makes_known && picked.named.iter().any(|named| named == address);
@@ -593,6 +610,7 @@ pub async fn send(
             from_new: false,
             address_changed,
             arrived: None,
+            mail_id: None,
         },
     )
     .await?
@@ -628,6 +646,10 @@ pub async fn send(
     .await?;
     let fetching = makes_known
         && files::fetch_lazy(&mut sending, &signed_in.account, message.thread.as_str()).await?;
+    if by_email {
+        let thread = message.thread.as_str();
+        mail::send::opened(&mut sending, agent.as_str(), thread, &message, &recipients).await?;
+    }
     for (address, domain, identity) in &copies {
         let (copy_id, envelope, sender_identity, recipient) = match (identity, &signer) {
             (Some(identity), Some((own, key))) => {
@@ -665,6 +687,7 @@ pub async fn send(
             recipient: &recipient,
             recipient_host: domain,
             expires_at,
+            route,
         };
         if !delivery::queue_for_account(&mut sending, &queued).await? {
             return Err(ApiError::TooMany(QUEUE_FULL));
@@ -677,19 +700,89 @@ pub async fn send(
     let delivery = recipients
         .iter()
         .zip(&found)
-        .map(|(address, found)| Delivery::when_sent(address, found.is_some()))
+        .map(|(address, found)| Delivery::when_sent(address, by_email || found.is_some()))
         .collect();
     Ok(Sent {
         thread,
         message: short,
         to: message.to,
         cc: message.cc,
+        route,
         delivery,
     })
 }
 
+/// Where each Splint address is, and the agent each is found to be, refusing the whole message for a
+/// host this one doesn't send to or an address no agent holds. One whose lookup got no answer in time
+/// is found later, by the delivery worker.
+async fn reachable_by_splint(
+    host: &Host,
+    agent: &SplintId,
+    recipients: &[String],
+) -> Result<(Vec<String>, Vec<Option<Box<Identity>>>), ApiError> {
+    let mut domains = Vec::with_capacity(recipients.len());
+    for address in recipients {
+        let (_, domain) =
+            parse_address(address).map_err(|_| ApiError::BadRequest(NOT_AN_ADDRESS))?;
+        domains.push(domain.to_owned());
+    }
+    let unreachable: Vec<String> = recipients
+        .iter()
+        .zip(&domains)
+        .filter(|(_, domain)| !delivery::may_send_to(host, domain))
+        .map(|(address, _)| address.clone())
+        .collect();
+    if !unreachable.is_empty() {
+        return Err(ApiError::Tool(ToolRefusal::CantReach(unreachable)));
+    }
+    lookup::count_lookups(host, agent, recipients).await?;
+    let looked = lookup::find_all(host, recipients, LOOKUP_WITHIN).await;
+    let mut nobody = Vec::new();
+    let mut found = Vec::with_capacity(looked.len());
+    for (address, looked) in recipients.iter().zip(looked) {
+        match looked {
+            Looked::NoSuchAddress => nobody.push(address.clone()),
+            Looked::Found(identity) if identity.id() == agent => {
+                return Err(ApiError::BadRequest(NOT_ITSELF));
+            }
+            Looked::Found(identity) => found.push(Some(identity)),
+            Looked::NoAnswer => found.push(None),
+        }
+    }
+    if !nobody.is_empty() {
+        return Err(ApiError::Tool(ToolRefusal::NoSuchAddress(nobody)));
+    }
+    Ok((domains, found))
+}
+
+/// Each email address's domain, once this host is known to send email and the account's mail isn't
+/// paused. Nobody is looked up, so nothing is found.
+async fn reachable_by_email(
+    host: &Host,
+    signed_in: &SignedIn,
+    recipients: &[String],
+) -> Result<(Vec<String>, Vec<Option<Box<Identity>>>), ApiError> {
+    if host.mail.is_none() {
+        return Err(ApiError::Tool(ToolRefusal::NoEmail(recipients.to_vec())));
+    }
+    let paused: bool =
+        sqlx::query_scalar("SELECT email_paused_at IS NOT NULL FROM accounts WHERE id = $1")
+            .bind(&signed_in.account)
+            .fetch_optional(&host.db)
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+    if paused {
+        return Err(ApiError::Tool(ToolRefusal::EmailPaused));
+    }
+    let domains = recipients
+        .iter()
+        .map(|email| mail::domain_of(email).to_owned())
+        .collect();
+    Ok((domains, recipients.iter().map(|_| None).collect()))
+}
+
 /// A refusal at a limit, naming it as agents read it, with its number and when it lifts.
-fn at_limit(setting: &str, value: u32, lifts_at: String) -> ApiError {
+pub(crate) fn at_limit(setting: &str, value: u32, lifts_at: String) -> ApiError {
     ApiError::Tool(ToolRefusal::AtLimit {
         limit: limits::agents_word(setting),
         value: value.into(),
@@ -887,6 +980,7 @@ pub(super) async fn queue_receipt(
         recipient: author_id,
         recipient_host: author_host,
         expires_at,
+        route: SPLINT_ROUTE,
     };
     delivery::queue_for_account(transaction, &queued).await
 }
@@ -1053,6 +1147,7 @@ mod tests {
             author: BEN.to_owned(),
             to: owned(&[ME, DEE]),
             cc: owned(&[CY]),
+            by_email: false,
         }
     }
 

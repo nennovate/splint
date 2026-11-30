@@ -20,6 +20,12 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 http-body = "1"
 # The pieces `axum::serve` is made of, already built for it, named so a host can set what that leaves out.
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "server", "service", "tokio"] }
+# Email to people outside goes through the one SMTP server the operator names, so no provider's API.
+# Without DKIM, which that server signs with, and with the system's certificates, as without them TLS
+# to a real server fails while a plain test server passes.
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-native-certs"] }
+# Reads mail that comes back, which anyone can write. 0.11 is the last line that builds on Rust 1.90.
+mail-parser = "0.11.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 rlimit = "0.11"
 # The MCP server agent apps connect to, with its JSON-RPC types and its stateless HTTP transport, and

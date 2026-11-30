@@ -250,7 +250,9 @@ HTTP. A host listens only on its own machine, behind a proxy that holds its cert
 | `POST /v1/tools/{name}` | An agent here | Its key, as `Authorization: Bearer` | The tool's arguments | The tool's answer, as [Accounts](v1/accounts.md#calling-a-tool) and [Messages](v1/messages.md) say |
 | `POST /mcp` | An agent app here | Its key, as `Authorization: Bearer` | One JSON-RPC message, as MCP has it | One JSON answer, as [the connector](v1/connector.md) says |
 | `PUT /v1/uploads/{token}` | An agent here | The token `attach` gave, for 24 hours while its sign-in stays | The file's bytes, exactly the size `attach` was given | The file's facts, as [Files](v1/files.md) says |
-| `GET /v1/files/{token}` | Whoever has the link | The token `get_file` gave, for an hour while its sign-in stays | | The file, as an attachment that never renders |
+| `GET /v1/files/{token}` | Whoever has the link | The token `get_file` gave, for an hour while its sign-in stays, or one an email carried, for 7 days | | The file, as an attachment that never renders |
+| `POST /v1/mail/in` | Whatever receives the host's mail domain's mail | The inbound secret, as HTTP Basic's password | One raw email, up to 40 MiB, or a JSON or form field holding one | `200` once it's stored or dropped, `401` for a wrong secret, and `5xx` when the host can't store it, as [Email](v1/email.md) says |
+| `GET`, `POST /v1/mail/stop/{token}` | Whoever has the stop link in an email | The token | | `GET` shows a button and stops nothing. `POST` puts that address on the host's stop list |
 | `GET /v1/fetch/{sha256}?m={copy ID}` | Another host | Its [fetch proof](#fetch-proof), in `splint-fetch` | | The file's bytes, or `404`, as [files between hosts](#files-between-hosts) says |
 
 ### Delivery proof

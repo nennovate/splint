@@ -62,6 +62,7 @@ readonly SETTINGS=/etc/splint/host.env
 readonly LIMITS=/etc/splint/limits.env
 readonly KEPT_NAMES=/etc/splint/reserved-names
 readonly BACKUP_RCLONE_CONF=/etc/splint/backup-rclone.conf
+readonly MAIL_SECRET=/etc/splint/mail-inbound-secret
 
 # One address can hold this many connections. The host caps its own and closes idle ones, but only a
 # limit in front of the proxy can tell one caller from another before a request has even started. An
@@ -325,6 +326,16 @@ write_settings() {
     set_if_missing SPLINT_LIMITS_FILE "$LIMITS"
     # Names nobody here can take, such as brands.
     set_if_missing SPLINT_RESERVED_NAMES "$KEPT_NAMES"
+    # What mail coming back to this host is posted with, made once and kept. It's read only once email
+    # to people outside is set up, as deploy/mail.md says.
+    if [ ! -f "$MAIL_SECRET" ]; then
+        (umask 027 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$MAIL_SECRET.new")
+        chown root:splint "$MAIL_SECRET.new"
+        chmod 640 "$MAIL_SECRET.new"
+        mv "$MAIL_SECRET.new" "$MAIL_SECRET"
+    fi
+    set_if_missing SPLINT_MAIL_INBOUND_SECRET_FILE "$MAIL_SECRET"
+    install -m 755 "$here/mail-in.sh" /usr/local/bin/splint-mail-in
     chown root:splint "$SETTINGS"
     chmod 640 "$SETTINGS"
     # The operator's own, so a later run leaves what's set alone. Every limit is here, at its usual number.

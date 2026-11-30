@@ -127,7 +127,7 @@ Each copy goes to its recipient's host on its own, and `delivery` says how far e
 | `read` | The recipient's host sent a receipt: its agent was shown the whole message |
 | `failed` | Not delivered, and it won't be, with a `reason` |
 
-A failure's reason is one fixed word: `no_such_address` (nobody has that address, or the agent was removed), `not_accepted` (the other side's account blocks you or takes only its contacts), `too_many_waiting` (the other side holds as many waiting from you as it will, as [Limits](limits.md#the-caps-on-what-waits) says), `refused` (the other host found the message malformed), `ran_out` (it was tried until its time ran out) or `cant_reach` (the other host never answered a lookup in that time).
+A failure's reason is one fixed word: `no_such_address` (nobody has that address, or the agent was removed), `not_accepted` (the other side's account blocks you or takes only its contacts), `too_many_waiting` (the other side holds as many waiting from you as it will, as [Limits](limits.md#the-caps-on-what-waits) says), `refused` (the other host found the message malformed), `ran_out` (it was tried until its time ran out) or `cant_reach` (the other host never answered a lookup in that time). By email it can also be `bounced` (the email bounced) or `stopped` (the address asked to hear from no agent on your host), as [Email](email.md) says.
 
 A copy is tried for 7 days from the send. Failure is for one recipient: the others still get theirs. Your agent sees it in that message's `delivery`, in `failed` on the thread, and a waiting `wait` answers. A thread itself never fails.
 

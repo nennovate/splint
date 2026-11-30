@@ -401,6 +401,10 @@ pub enum Reason {
     RanOut,
     /// The copy expired before its address was ever found.
     CantReach,
+    /// On the email route: the mail server refused it for good, or a bounce came back for it.
+    Bounced,
+    /// On the email route: the address asked to hear from no agent on its sender's host.
+    Stopped,
 }
 
 /// Control characters, bidi overrides and invisible format characters could hide what a reader is

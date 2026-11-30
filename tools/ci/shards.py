@@ -95,6 +95,7 @@ SECONDS = {
     "cleanup_check": 12,
     "connector": 30,
     "container_image": 420,
+    "emails": 60,
     "files": 60,
     "hanging_up": 23,
     "host_id": 47,

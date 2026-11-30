@@ -63,6 +63,7 @@ def main() -> int:
             ("block", {"address": "not an address"}),
             ("send", {"to": "nobody.zed~" + host.domain, "text": "hello"}),
             ("send", {"text": "to nobody"}),
+            ("send", {"to": "cleo@example.com", "text": "hello"}),
             ("attach", {"name": "a/b", "type": "text/plain", "size": 1}),
             ("get_file", {"thread": "aaaaaaaaaaaa", "file": "aaaaaaaaaaaa"}),
             ("contacts", {"with": "nobody"}),

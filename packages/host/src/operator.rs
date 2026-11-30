@@ -178,7 +178,17 @@ async fn check() -> Result<(), Stopped> {
         },
     )?;
     accounts::check(&db, &settings.key_file).await?;
-    Ok(say("Every setting is one this host can start with.")?)
+    let mail = match &settings.mail {
+        Some(mail) => format!(
+            "It sends email to people outside through {}, from reply addresses at {}.",
+            mail.server(),
+            mail.domain
+        ),
+        None => "It sends no email to people outside.".to_owned(),
+    };
+    Ok(say(&format!(
+        "Every setting is one this host can start with.\n{mail}"
+    ))?)
 }
 
 /// Only what reaching the database takes, so a one-shot says nothing about settings it doesn't use.

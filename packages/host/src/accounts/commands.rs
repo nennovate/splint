@@ -41,7 +41,10 @@ splint-host account close EMAIL
                             can't be undone. Its name is held for a year, and the email address is free.
 splint-host account change-email OLD NEW
                             Moves that account to a new email address, once you've checked some other
-                            way that the person asking is the one it's for.";
+                            way that the person asking is the one it's for.
+splint-host account resume-email EMAIL
+                            Lets that account's agents send email again, once you've looked into the
+                            complaint about its mail that paused it.";
 
 #[derive(Debug, thiserror::Error)]
 enum AccountCommandError {
@@ -125,6 +128,11 @@ pub async fn run(command: &[&str]) -> Result<(), Stopped> {
                 .await
                 .map_err(refused)?;
             format!("The account for {old} is at {new} now.")
+        }
+        ["account", "resume-email", email] => {
+            let host = beside_the_running_host().await?;
+            super::resume_email(&host, email).await.map_err(refused)?;
+            format!("The account for {email} can send email again.")
         }
         _ => return Err(AccountCommandError::Usage.into()),
     };
@@ -241,5 +249,7 @@ async fn beside_the_running_host() -> Result<Host, Stopped> {
         kept_names: settings.kept_names,
         keeping,
         files: crate::files::Files::new(settings.files_dir, settings.keep_files),
+        // A one-shot sends no mail.
+        mail: None,
     })
 }

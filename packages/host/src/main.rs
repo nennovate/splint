@@ -21,6 +21,7 @@ mod host_identity;
 mod limits;
 mod log_limit;
 mod lookup;
+mod mail;
 mod operator;
 mod overload;
 mod own_id;
@@ -95,6 +96,8 @@ pub struct Host {
     pub keeping: splint_core::KeepingKey,
     /// Where file bytes are kept, and the transfers of them going on.
     pub files: files::Files,
+    /// Email to people outside, when its operator set it up.
+    pub mail: Option<mail::Mail>,
 }
 
 impl Host {
@@ -121,6 +124,7 @@ impl Host {
             kept_names: accounts::names::KeptNames::default(),
             keeping: splint_core::KeepingKey::generate()?,
             files: files::Files::new(std::env::temp_dir(), Duration::from_secs(1)),
+            mail: None,
         })
     }
 }
@@ -158,6 +162,7 @@ pub struct Settings {
     kept_names: accounts::names::KeptNames,
     files_dir: PathBuf,
     keep_files: Duration,
+    pub mail: Option<mail::Mail>,
 }
 
 /// Reads them as a start does, and refuses the first that's wrong by its name. `splint-host check`
@@ -229,6 +234,7 @@ pub fn settings() -> Result<Settings, Stopped> {
         operator::keep_threads_from(env::var(operator::KEEP_THREADS_SETTING).ok().as_deref())?;
     let key_file = PathBuf::from(required(own_id::KEY_FILE_SETTING)?);
     let (files_dir, keep_files) = files::settings(&key_file)?;
+    let mail = mail::settings(&domain)?;
     Ok(Settings {
         domain,
         peers,
@@ -246,6 +252,7 @@ pub fn settings() -> Result<Settings, Stopped> {
         kept_names: accounts::names::KeptNames::at_start()?,
         files_dir,
         keep_files,
+        mail,
     })
 }
 
@@ -269,6 +276,7 @@ async fn serve() -> Result<(), Stopped> {
         kept_names,
         files_dir,
         keep_files,
+        mail,
     } = settings()?;
     let connections = connections::within_file_limit(limits.connections);
     // Held calls take connections, so they never take more than half, whatever the setting.
@@ -286,6 +294,7 @@ async fn serve() -> Result<(), Stopped> {
     sqlx::raw_sql(threads::rules::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(delivery::SCHEMA).execute(&db).await?;
     sqlx::raw_sql(files::SCHEMA).execute(&db).await?;
+    sqlx::raw_sql(mail::SCHEMA).execute(&db).await?;
     host_identity::accept_new_keys(&db, &env::var("SPLINT_REPIN_PEERS").unwrap_or_default())
         .await?;
     host_identity::accept_new_keys_named(&db, peers.repin()).await?;
@@ -325,7 +334,17 @@ async fn serve() -> Result<(), Stopped> {
         kept_names,
         keeping,
         files,
+        mail,
     });
+    match &host.mail {
+        Some(mail) => tracing::info!(
+            server = %mail.server(),
+            domain = %mail.domain,
+            "sends email to people outside through this SMTP server, from reply addresses at this \
+             domain"
+        ),
+        None => tracing::info!("sends no email to people outside"),
+    }
 
     if let Some(file) = peers_file {
         tokio::spawn(peering::run_rereading(host.clone(), file));
@@ -381,8 +400,9 @@ async fn serve() -> Result<(), Stopped> {
         ));
     // A file's bytes stream through, so these routes are outside what holds a whole body or answer,
     // and count their own transfers.
-    let streamed =
-        files::routes::routes().layer(middleware::map_response(api_error::fixed_words_only));
+    let streamed = files::routes::routes()
+        .merge(mail::routes::routes())
+        .layer(middleware::map_response(api_error::fixed_words_only));
     let app = Router::new()
         .merge(buffered)
         .merge(streamed)

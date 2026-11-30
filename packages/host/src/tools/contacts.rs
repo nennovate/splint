@@ -71,6 +71,7 @@ async fn contacts(host: &Host, caller: &Caller, arguments: Value) -> Result<Tool
          CROSS JOIN LATERAL unnest(array_append(m.addressed_to || m.copied_to, m.author))
              AS named(address)
          WHERE m.agent = $1 AND named.address <> $2
+             AND m.proven NOT IN ('different_sender', 'automatic')
              AND ($4::text IS NULL OR named.address = $4)
              AND ($5::text IS NULL OR split_part(named.address, '~', 2) = $5
                   OR split_part(named.address, '@', 2) = $5)

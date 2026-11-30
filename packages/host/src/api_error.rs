@@ -166,6 +166,10 @@ pub enum ToolRefusal {
     NoSuchAddress(Vec<String>),
     /// This host doesn't send to these addresses' hosts, so nothing was sent to anyone.
     CantReach(Vec<String>),
+    /// This host doesn't send email, so nothing was sent to these email addresses.
+    NoEmail(Vec<String>),
+    /// The account's email is paused after a complaint, until the host's operator resumes it.
+    EmailPaused,
     /// This host can't open the agent's keys with the key file it has, so it signs and sends nothing.
     CantSign,
     /// No room to hold another wait now: for this sign-in, its network or the host.
@@ -185,6 +189,9 @@ pub enum ToolRefusal {
 }
 
 const CANT_REACH: &str = "this host doesn't send to the host these addresses are at";
+const NO_EMAIL: &str = "this host doesn't send email";
+const EMAIL_PAUSED: &str = "this account's email is paused after a complaint about it, until whoever \
+     runs this host resumes it";
 const CANT_SIGN: &str = "this host can't open its agents' keys with the key file it has, so it sent \
      nothing: its operator has to put back the key file the keys were kept under";
 
@@ -242,6 +249,17 @@ impl IntoResponse for ToolRefusal {
                 body.error = "cant_reach";
                 body.addresses = addresses;
                 body.why = Some(CANT_REACH);
+                StatusCode::FORBIDDEN
+            }
+            Self::NoEmail(addresses) => {
+                body.error = "cant_reach";
+                body.addresses = addresses;
+                body.why = Some(NO_EMAIL);
+                StatusCode::FORBIDDEN
+            }
+            Self::EmailPaused => {
+                body.error = "cant_reach";
+                body.why = Some(EMAIL_PAUSED);
                 StatusCode::FORBIDDEN
             }
             Self::CantSign => {

@@ -17,6 +17,11 @@
 //! A copy whose address waited to be looked up is looked up and signed here, and each attempt first
 //! checks its agent is still here, so removing an agent also stops what's queued. An attempt already
 //! out can still land.
+//!
+//! A copy to an email address waits in the same queue, on the email route, with no envelope, and a
+//! worker of its own hands it to the host's SMTP server: taken is delivered, a permanent refusal fails
+//! it `bounced`, an address on the stop list fails it `stopped`, and anything else is tried again
+//! until it expires, as any copy is.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,13 +45,15 @@ use tokio::sync::Semaphore;
 use crate::api_error::{ApiError, REFUSAL_HEADER};
 use crate::log_limit::LogLimit;
 use crate::lookup::{self, Looked};
+use crate::mail::send::Mailed;
 use crate::peering::PeerList;
 use crate::threads::send::{self as sending, Waited};
-use crate::{Host, accounts, host_identity, overload, release, threads};
+use crate::{Host, accounts, host_identity, mail, overload, release, threads};
 
 // Each row is one copy of an agent's message, or one receipt, under its copy ID. `recipient` is the
 // recipient's ID, or for a copy whose address waits to be looked up, its address, and `envelope` is
-// empty until it's signed.
+// empty until it's signed. A copy by email is never signed, and its `recipient` is the email address:
+// `mail` adds its route.
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS outbound (
         message_id TEXT PRIMARY KEY,
@@ -102,6 +109,12 @@ const MAX_HOSTS_PER_PASS: i64 = 256;
 const MAX_HOSTS_SENT_TO_PER_AGENT: i64 = 256;
 /// A claimed message is retried after this long if the host dies while sending it.
 const LEASE_SECS: f64 = 10.0;
+/// Emails handed to the SMTP server at once, so a slow one holds only these, and how long one may
+/// take before it's tried again: an email can carry 10 MiB of files.
+const MAILS_AT_ONCE: usize = 4;
+const MAIL_LEASE_SECS: f64 = 300.0;
+/// A mail server's temporary refusal, such as greylisting, takes minutes to pass.
+const MAX_MAIL_BACKOFF_SECS: f64 = 900.0;
 const MAX_BACKOFF_SECS: f64 = 30.0;
 /// A peer that answers and says no needs someone to fix something, which takes longer than a
 /// restart, and retrying its whole backlog every 30 seconds for up to a month helps nobody.
@@ -204,6 +217,8 @@ pub struct Queued<'a> {
     pub recipient: &'a str,
     pub recipient_host: &'a str,
     pub expires_at: u64,
+    /// `splint`, or `email` for a copy the mail worker sends.
+    pub route: &'a str,
 }
 
 /// Queues a message from an agent here in the caller's transaction, the one that stores it, so
@@ -239,8 +254,8 @@ pub async fn queue_for_account(
     }
     sqlx::query(
         "INSERT INTO outbound (message_id, sender, envelope, sender_identity, recipient_host,
-             expires_at, recipient)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+             expires_at, recipient, route)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT DO NOTHING",
     )
     .bind(queued.message_id)
@@ -250,12 +265,14 @@ pub async fn queue_for_account(
     .bind(queued.recipient_host)
     .bind(i64::try_from(queued.expires_at).unwrap_or(i64::MAX))
     .bind(queued.recipient)
+    .bind(queued.route)
     .execute(&mut **transaction)
     .await?;
     tracing::info!(
         message_id = %queued.message_id,
         sender = %queued.sender,
         recipient_host = %queued.recipient_host,
+        route = %queued.route,
         "signed an agent's message and stored it for delivery"
     );
     Ok(true)
@@ -425,6 +442,7 @@ impl Slots {
 
 pub async fn run_worker(host: Arc<Host>) {
     let mut slots = Slots::new();
+    let mails = Arc::new(Semaphore::new(MAILS_AT_ONCE));
     let mut applied: Option<Arc<PeerList>> = None;
     loop {
         // One list for the whole pass. A message already claimed when the list changes is still sent.
@@ -440,6 +458,11 @@ pub async fn run_worker(host: Arc<Host>) {
         }
         if let Err(error) = claim_and_send(&host, &list, &mut slots).await {
             tracing::warn!(%error, "delivery pass failed");
+        }
+        if host.mail.is_some()
+            && let Err(error) = claim_and_mail(&host, &mails).await
+        {
+            tracing::warn!(%error, "mail pass failed");
         }
         tokio::time::sleep(WORKER_INTERVAL).await;
     }
@@ -462,7 +485,8 @@ async fn clean_up(host: &Host) -> Result<(), sqlx::Error> {
     let ended: Vec<(String, String, bool)> = sqlx::query_as(
         "WITH ended AS (
              UPDATE outbound SET status = 'expired', envelope = '', sender_identity = ''
-             FROM (SELECT message_id AS ending, envelope = '' AS never_signed FROM outbound
+             FROM (SELECT message_id AS ending, envelope = '' AND route = 'splint' AS never_signed
+                   FROM outbound
                    WHERE status IN ('pending', 'peer_removed') AND expires_at <= $1
                    FOR UPDATE) AS was
              WHERE outbound.message_id = was.ending
@@ -497,6 +521,7 @@ struct Claimed {
     recipient_host: String,
     attempts: i32,
     last_failure: Option<String>,
+    by_email: bool,
 }
 
 impl Claimed {
@@ -510,6 +535,7 @@ impl Claimed {
             recipient_host: row.try_get("recipient_host")?,
             attempts: row.try_get("attempts")?,
             last_failure: row.try_get("last_failure")?,
+            by_email: row.try_get::<String, _>("route")? == threads::EMAIL_ROUTE,
         })
     }
 }
@@ -521,7 +547,8 @@ impl Claimed {
 /// any that expire.
 async fn apply_peer_list(host: &Host, list: &PeerList) -> Result<(), sqlx::Error> {
     let waiting: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT recipient_host FROM outbound WHERE status IN ('pending', 'peer_removed')",
+        "SELECT DISTINCT recipient_host FROM outbound
+         WHERE status IN ('pending', 'peer_removed') AND route = 'splint'",
     )
     .fetch_all(&host.db)
     .await?;
@@ -530,14 +557,14 @@ async fn apply_peer_list(host: &Host, list: &PeerList) -> Result<(), sqlx::Error
         .partition(|peer| list.exchanges_with(peer));
     sqlx::query(
         "UPDATE outbound SET status = 'peer_removed'
-         WHERE status = 'pending' AND recipient_host = ANY($1)",
+         WHERE status = 'pending' AND recipient_host = ANY($1) AND route = 'splint'",
     )
     .bind(&refused)
     .execute(&host.db)
     .await?;
     sqlx::query(
         "UPDATE outbound SET status = 'pending', next_attempt_at = now()
-         WHERE status = 'peer_removed' AND recipient_host = ANY($1)",
+         WHERE status = 'peer_removed' AND recipient_host = ANY($1) AND route = 'splint'",
     )
     .bind(&allowed)
     .execute(&host.db)
@@ -595,12 +622,13 @@ async fn claim_and_send(
              WHERE message_id IN (
                  SELECT message_id FROM outbound
                  WHERE status = 'pending' AND next_attempt_at <= now() AND recipient_host = $3
+                     AND route = 'splint'
                  ORDER BY next_attempt_at
                  LIMIT $2
                  FOR UPDATE SKIP LOCKED
              )
              RETURNING message_id, sender, envelope, sender_identity, recipient, recipient_host,
-                 attempts, last_failure",
+                 attempts, last_failure, route",
         )
         .bind(LEASE_SECS)
         .bind(i64::try_from(free).unwrap_or(0))
@@ -644,7 +672,7 @@ async fn due_hosts(host: &Host, named: &[&str], proven: bool) -> Result<Vec<Stri
     sqlx::query_scalar(
         "WITH due AS (
              SELECT recipient_host, min(next_attempt_at) AS since FROM outbound
-             WHERE status = 'pending' AND next_attempt_at <= now()
+             WHERE status = 'pending' AND next_attempt_at <= now() AND route = 'splint'
              GROUP BY recipient_host
          )
          SELECT due.recipient_host FROM due
@@ -665,6 +693,72 @@ async fn due_hosts(host: &Host, named: &[&str], proven: bool) -> Result<Vec<Stri
     .await
 }
 
+/// Claims due copies by email, as many as there are places for, and hands each to the SMTP server on
+/// its own task.
+async fn claim_and_mail(host: &Arc<Host>, mails: &Arc<Semaphore>) -> Result<(), sqlx::Error> {
+    let free = mails.available_permits();
+    if free == 0 {
+        return Ok(());
+    }
+    let rows = sqlx::query(
+        "UPDATE outbound
+         SET next_attempt_at = now() + make_interval(secs => $1), attempts = attempts + 1
+         WHERE message_id IN (
+             SELECT message_id FROM outbound
+             WHERE status = 'pending' AND route = 'email' AND next_attempt_at <= now()
+             ORDER BY next_attempt_at
+             LIMIT $2
+             FOR UPDATE SKIP LOCKED
+         )
+         RETURNING message_id, sender, envelope, sender_identity, recipient, recipient_host,
+             attempts, last_failure, route",
+    )
+    .bind(MAIL_LEASE_SECS)
+    .bind(i64::try_from(free).unwrap_or(0))
+    .fetch_all(&host.db)
+    .await?;
+    for row in &rows {
+        let claimed = Claimed::from_row(row)?;
+        let Ok(permit) = mails.clone().acquire_owned().await else {
+            return Ok(());
+        };
+        let host = host.clone();
+        tokio::spawn(async move {
+            let outcome = mail_attempt(&host, &claimed).await;
+            if let Err(error) = record(&host, &claimed, outcome).await {
+                tracing::warn!(%error, "couldn't record a mail attempt");
+            }
+            drop(permit);
+        });
+    }
+    Ok(())
+}
+
+/// One try at a copy by email: its agent still has to be here.
+async fn mail_attempt(host: &Host, claimed: &Claimed) -> Outcome {
+    let Some(mail) = &host.mail else {
+        return Outcome::TryAgain(DeliveryFailure::LocalError);
+    };
+    let Ok(sender) =
+        serde_json::from_value::<SplintId>(serde_json::Value::String(claimed.sender.clone()))
+    else {
+        return Outcome::Rejected;
+    };
+    match accounts::agent_here(&host.db, &sender).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Outcome::NotToGo,
+        Err(_) => return Outcome::TryAgain(DeliveryFailure::LocalError),
+    }
+    let copy = (claimed.message_id.as_str(), claimed.recipient.as_str());
+    match mail::send::mail_copy(host, mail, &sender, copy).await {
+        Mailed::Taken => Outcome::Delivered,
+        Mailed::Bounced => Outcome::Ended(Reason::Bounced),
+        Mailed::Stopped => Outcome::Ended(Reason::Stopped),
+        Mailed::NotToGo => Outcome::NotToGo,
+        Mailed::TryAgain => Outcome::TryAgain(DeliveryFailure::PeerBusy),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Outcome {
     Delivered,
@@ -675,6 +769,8 @@ enum Outcome {
     NotToGo,
     /// The other host refused it with a word that ends a message.
     Refused(DeliveryFailure),
+    /// It can't go, for this reason, as when an email bounced.
+    Ended(Reason),
     TryAgain(DeliveryFailure),
 }
 
@@ -685,7 +781,7 @@ impl Outcome {
             Self::Rejected => "rejected",
             Self::Expired => "expired",
             Self::NotToGo => "retired",
-            Self::Refused(_) => "rejected",
+            Self::Refused(_) | Self::Ended(_) => "rejected",
             Self::TryAgain(_) => "pending",
         }
     }
@@ -753,17 +849,27 @@ fn backoff_secs(attempts: i32, failure: DeliveryFailure) -> f64 {
 async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), sqlx::Error> {
     let failure = match outcome {
         Outcome::Delivered | Outcome::NotToGo => None,
-        Outcome::Rejected => Some(DeliveryFailure::Malformed.as_str()),
-        Outcome::Expired => claimed.last_failure.as_deref(),
-        Outcome::Refused(failure) | Outcome::TryAgain(failure) => Some(failure.as_str()),
+        Outcome::Rejected => Some(DeliveryFailure::Malformed.as_str().to_owned()),
+        Outcome::Expired => claimed.last_failure.clone(),
+        Outcome::Refused(failure) | Outcome::TryAgain(failure) => Some(failure.as_str().to_owned()),
+        Outcome::Ended(reason) => threads::word_of(reason),
     };
     tracing::info!(
         message_id = %claimed.message_id,
         status = outcome.status(),
         attempts = claimed.attempts,
-        failure = failure.unwrap_or("none"),
+        failure = failure.as_deref().unwrap_or("none"),
         "delivery attempt finished"
     );
+    let backoff = |failure| {
+        if claimed.by_email {
+            2_f64
+                .powi(claimed.attempts.clamp(0, 16))
+                .min(MAX_MAIL_BACKOFF_SECS)
+        } else {
+            backoff_secs(claimed.attempts, failure)
+        }
+    };
     // A message that has already ended while this attempt was out, by expiring, stays ended.
     let done = match outcome {
         Outcome::TryAgain(failure) => sqlx::query(
@@ -774,12 +880,13 @@ async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), 
         )
         .bind(&claimed.message_id)
         .bind(failure.as_str())
-        .bind(backoff_secs(claimed.attempts, failure)),
+        .bind(backoff(failure)),
         Outcome::Delivered
         | Outcome::Rejected
         | Outcome::Expired
         | Outcome::NotToGo
-        | Outcome::Refused(_) => sqlx::query(
+        | Outcome::Refused(_)
+        | Outcome::Ended(_) => sqlx::query(
             "UPDATE outbound
              SET status = $3, last_failure = $2, last_attempt_at = now(),
                  envelope = '', sender_identity = ''
@@ -790,7 +897,7 @@ async fn record(host: &Host, claimed: &Claimed, outcome: Outcome) -> Result<(), 
         .bind(outcome.status()),
     };
     let ended = done.execute(&host.db).await?.rows_affected() > 0;
-    if outcome == Outcome::Delivered && claimed.recipient_host != host.domain {
+    if outcome == Outcome::Delivered && !claimed.by_email && claimed.recipient_host != host.domain {
         note_sent_to(host, &claimed.sender, &claimed.recipient_host).await?;
     }
     if ended {
@@ -821,10 +928,11 @@ async fn record_on_copy(
             return Ok(());
         }
         Outcome::Refused(failure) => reason_for(failure),
+        Outcome::Ended(reason) => reason,
         // This host's own check refused what it signed, which no try will change.
         Outcome::Rejected => Reason::Refused,
         // One never signed couldn't be looked up in time. One signed was tried until it ran out.
-        Outcome::Expired if claimed.envelope.is_empty() => Reason::CantReach,
+        Outcome::Expired if claimed.envelope.is_empty() && !claimed.by_email => Reason::CantReach,
         Outcome::Expired => Reason::RanOut,
         Outcome::NotToGo | Outcome::TryAgain(_) => return Ok(()),
     };

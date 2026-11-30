@@ -176,29 +176,31 @@ async fn download(State(host): State<Arc<Host>>, Path(token): Path<String>) -> R
 }
 
 /// A file from the link `get_file` gave, as an attachment that never renders. The link needs no
-/// sign-in header, and works for an hour while the sign-in that made it stays.
+/// sign-in header, and works for an hour while the sign-in that made it stays. A link in an email
+/// works the same way for 7 days, with no sign-in behind it, and every such link shares one count of
+/// transfers.
 async fn served(host: &Host, token: &str) -> Result<Response, ApiError> {
     let row = sqlx::query(
-        "SELECT f.id, f.sha256, f.name, f.size, l.sign_in
+        "SELECT f.id, f.sha256, f.name, f.size, coalesce(l.sign_in, l.purpose) AS who
          FROM file_links AS l JOIN files AS f ON f.id = l.file
-         WHERE l.token_hash = $1 AND l.purpose = 'download' AND l.expires_at > now()
+         WHERE l.token_hash = $1 AND l.purpose IN ('download', 'mail') AND l.expires_at > now()
              AND f.state = 'stored'",
     )
     .bind(super::token_hash(token))
     .fetch_optional(&host.db)
     .await?
     .ok_or(ApiError::Tool(ToolRefusal::NoSuchFile))?;
-    let (id, sha256, name, sign_in): (String, String, String, String) = (
+    let (id, sha256, name, who): (String, String, String, String) = (
         row.try_get("id")?,
         row.try_get("sha256")?,
         row.try_get("name")?,
-        row.try_get("sign_in")?,
+        row.try_get("who")?,
     );
     let size = u64::try_from(row.try_get::<i64, _>("size")?).unwrap_or(0);
     let transfer = host
         .files
         .transfers
-        .start(&sign_in)
+        .start(&who)
         .ok_or(ApiError::Tool(ToolRefusal::Busy { retry_after: 1 }))?;
     let body = open_or_gone(host, &id, &sha256, size, transfer).await?;
     let mut response = body.into_response();

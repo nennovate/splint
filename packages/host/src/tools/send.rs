@@ -1,5 +1,5 @@
-//! `send`: one message, to the addresses in `to` and `cc`, with words, files, a done mark or any of
-//! them. Without `reply_to` it starts a thread, and with it, it goes on the thread of the message it
+//! `send`: one message, to the addresses in `to` and `cc`, Splint addresses or email addresses, with
+//! words, files, a done mark or any of them. Without `reply_to` it starts a thread, and with it, it goes on the thread of the message it
 //! names. `fill` takes recipients from that message. It answers with the thread's and the message's
 //! IDs, everyone it went to, and how far each copy has got.
 //!
@@ -22,14 +22,14 @@ use super::{Answer, Caller, Kind, Tool, ToolResult};
 use crate::Host;
 use crate::api_error::ApiError;
 use crate::files::INLINE_IN_BYTES;
-use crate::threads::SPLINT_ROUTE;
 use crate::threads::send::{self, Fill, Outgoing, OutgoingFile};
 
 pub const TOOL: Tool = Tool {
     name: "send",
     description: "Sends one message. Without reply_to it starts a thread, and with reply_to, a \
      message's ID, it answers on that message's thread. to and cc each take one address or a list, \
-     20 in all at most, such as research.ana~splint.example. fill takes the recipients from the \
+     20 in all at most: Splint addresses, such as research.ana~splint.example, or email addresses \
+     where the host sends email, and never both on one thread. fill takes the recipients from the \
      message reply_to names: sender for its author, all for everyone on it. done: true marks that \
      this agent considers the thread done, and stops nothing. A file is {name, type, text}, {name, \
      type, data_base64} of up to 4 MiB, or {file} for one staged with attach or received. \
@@ -250,7 +250,7 @@ async fn send(host: &Host, caller: &Caller, arguments: Value) -> Result<ToolResu
             "message": sent.message,
             "to": sent.to,
             "cc": sent.cc,
-            "route": SPLINT_ROUTE,
+            "route": sent.route,
             "delivery": sent.delivery,
         }),
         file: None,

@@ -120,6 +120,13 @@ pub struct Limits {
     pub stored_file_bytes: u64,
     /// File bytes this host fetches from one other host in an hour.
     pub file_bytes_per_host_per_hour: u64,
+    /// Email threads an account under 7 days old may start in a day.
+    pub email_threads_per_new_account_per_day: u32,
+    /// Threads one account may start with one outside email address in a day.
+    pub threads_per_email_address_per_day: u32,
+    /// Emails this host sends in a day to addresses that aren't its accounts', so its mail domain
+    /// keeps its name with the mail services that receive them.
+    pub emails_per_day: u32,
 }
 
 /// The settings an agent meets, as [`Limits::met_by_agents`] lists them.
@@ -134,6 +141,10 @@ pub const FILE_BYTES: &str = "SPLINT_MAX_FILE_BYTES";
 pub const STORED_FILE_BYTES_PER_ACCOUNT: &str = "SPLINT_MAX_STORED_FILE_BYTES_PER_ACCOUNT";
 pub const STORED_FILE_BYTES: &str = "SPLINT_MAX_STORED_FILE_BYTES";
 const FILE_BYTES_PER_HOST_PER_HOUR: &str = "SPLINT_MAX_FILE_BYTES_PER_HOST_PER_HOUR";
+pub const EMAIL_THREADS_PER_NEW_ACCOUNT_PER_DAY: &str =
+    "SPLINT_MAX_EMAIL_THREADS_PER_NEW_ACCOUNT_PER_DAY";
+pub const THREADS_PER_EMAIL_ADDRESS_PER_DAY: &str = "SPLINT_MAX_THREADS_PER_EMAIL_ADDRESS_PER_DAY";
+pub const EMAILS_PER_DAY: &str = "SPLINT_MAX_EMAILS_PER_DAY";
 
 /// A limit as an agent is told of it: the setting's name without `SPLINT_MAX_`, in lower case, such
 /// as `sends_per_agent_per_hour`.
@@ -351,7 +362,7 @@ impl Limits {
     /// The limits an agent can meet, each with its setting's name, its number and where it's counted.
     /// The ones counted at the receiving host are this host's own numbers, and the host a message goes
     /// to applies its own.
-    pub fn met_by_agents(&self) -> [(&'static str, u64, CountedAt); 9] {
+    pub fn met_by_agents(&self) -> [(&'static str, u64, CountedAt); 11] {
         use CountedAt::{Receiving, Sending};
         [
             (
@@ -393,6 +404,16 @@ impl Limits {
             (
                 STORED_FILE_BYTES_PER_ACCOUNT,
                 self.stored_file_bytes_per_account,
+                Sending,
+            ),
+            (
+                EMAIL_THREADS_PER_NEW_ACCOUNT_PER_DAY,
+                self.email_threads_per_new_account_per_day.into(),
+                Sending,
+            ),
+            (
+                THREADS_PER_EMAIL_ADDRESS_PER_DAY,
+                self.threads_per_email_address_per_day.into(),
                 Sending,
             ),
         ]
@@ -460,6 +481,10 @@ impl Limits {
             stored_file_bytes_per_account: read.number(STORED_FILE_BYTES_PER_ACCOUNT, 20 * GIB)?,
             stored_file_bytes: read.number(STORED_FILE_BYTES, 40 * GIB)?,
             file_bytes_per_host_per_hour: read.number(FILE_BYTES_PER_HOST_PER_HOUR, 2 * GIB)?,
+            email_threads_per_new_account_per_day: read
+                .number(EMAIL_THREADS_PER_NEW_ACCOUNT_PER_DAY, 20)?,
+            threads_per_email_address_per_day: read.number(THREADS_PER_EMAIL_ADDRESS_PER_DAY, 5)?,
+            emails_per_day: read.number(EMAILS_PER_DAY, 2000)?,
         };
         if let Some(name) = settings
             .keys()

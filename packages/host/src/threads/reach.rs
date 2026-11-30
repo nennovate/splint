@@ -15,6 +15,10 @@
 //! Each is this host's own number, whatever the sender's host allows. A known sender, the account's
 //! own agents among them, skips contacts only and the caps on strangers. A receipt never comes here,
 //! as it carries no words and can only name copies the agent sent, so a block doesn't stop one.
+//!
+//! Mail to a thread's reply address answers an email the agent sent, so only a block on its From,
+//! the address or its domain, and the cap on one thread stop it, in [`check_email`]. What they stop
+//! isn't stored, and nothing goes back to the sender.
 
 use splint_core::parse_address;
 use sqlx::{Postgres, Transaction};
@@ -24,6 +28,7 @@ use crate::api_error::ApiError;
 
 /// What a block names, as it's stored.
 pub const BLOCKS_ADDRESS: &str = "address";
+pub const BLOCKS_EMAIL: &str = "email";
 pub const BLOCKS_DOMAIN: &str = "domain";
 
 /// A message arriving for one of an account's agents, as these checks need it.
@@ -48,7 +53,57 @@ pub(super) async fn check(
     arriving: &Arriving<'_>,
 ) -> Result<(), ApiError> {
     let domain = parse_address(arriving.from).map_or("", |(_, domain)| domain);
-    let (blocked, contacts_only): (bool, bool) = sqlx::query_as(
+    let (blocked, contacts_only) = blocks(
+        transaction,
+        arriving.account,
+        (BLOCKS_ADDRESS, arriving.from),
+        domain,
+    )
+    .await?;
+    if blocked || (arriving.from_new && contacts_only) {
+        return Err(ApiError::NotAccepted);
+    }
+    within_thread_cap(transaction, host, arriving).await?;
+    if !arriving.from_new {
+        return Ok(());
+    }
+    within_stranger_caps(transaction, host, arriving).await
+}
+
+/// Refuses mail to a thread's reply address from a From the account blocks, by the address or its
+/// domain, or past the cap on the thread, in the caller's transaction, which holds the thread's row
+/// lock and stores the mail only if this passes.
+pub(super) async fn check_email(
+    transaction: &mut Transaction<'_, Postgres>,
+    host: &Host,
+    arriving: &Arriving<'_>,
+) -> Result<(), ApiError> {
+    let domain = arriving
+        .from
+        .rsplit_once('@')
+        .map_or("", |(_, domain)| domain);
+    let (blocked, _) = blocks(
+        transaction,
+        arriving.account,
+        (BLOCKS_EMAIL, arriving.from),
+        domain,
+    )
+    .await?;
+    if blocked {
+        return Err(ApiError::NotAccepted);
+    }
+    within_thread_cap(transaction, host, arriving).await
+}
+
+/// Whether the account blocks this sender, by the block of its kind or its domain, and whether it
+/// takes only its contacts.
+async fn blocks(
+    transaction: &mut Transaction<'_, Postgres>,
+    account: &str,
+    (kind, from): (&str, &str),
+    domain: &str,
+) -> Result<(bool, bool), ApiError> {
+    sqlx::query_as(
         "SELECT EXISTS (
                  SELECT 1 FROM blocks WHERE account = $1
                      AND ((kind = $4 AND value = $2) OR (kind = $5 AND value = $3))
@@ -56,17 +111,22 @@ pub(super) async fn check(
              contacts_only
          FROM accounts WHERE id = $1",
     )
-    .bind(arriving.account)
-    .bind(arriving.from)
+    .bind(account)
+    .bind(from)
     .bind(domain)
-    .bind(BLOCKS_ADDRESS)
+    .bind(kind)
     .bind(BLOCKS_DOMAIN)
     .fetch_optional(&mut **transaction)
     .await?
-    .ok_or(ApiError::NoSuchAddress)?;
-    if blocked || (arriving.from_new && contacts_only) {
-        return Err(ApiError::NotAccepted);
-    }
+    .ok_or(ApiError::NoSuchAddress)
+}
+
+/// Refuses a message past the cap on messages on one thread since the agent last wrote there.
+async fn within_thread_cap(
+    transaction: &mut Transaction<'_, Postgres>,
+    host: &Host,
+    arriving: &Arriving<'_>,
+) -> Result<(), ApiError> {
     let limits = host.limits.now();
     // From this address if the account knows it, and from everyone it doesn't if not.
     let unanswered: i64 = sqlx::query_scalar(
@@ -85,9 +145,17 @@ pub(super) async fn check(
     if unanswered >= i64::from(limits.unanswered_on_a_thread) {
         return Err(ApiError::TooManyWaiting);
     }
-    if !arriving.from_new {
-        return Ok(());
-    }
+    Ok(())
+}
+
+/// Refuses a message from a sender the account doesn't know past the caps on what waits from such
+/// senders.
+async fn within_stranger_caps(
+    transaction: &mut Transaction<'_, Postgres>,
+    host: &Host,
+    arriving: &Arriving<'_>,
+) -> Result<(), ApiError> {
+    let limits = host.limits.now();
     // Strangers' messages for one agent take turns from here, so two arriving at once on different
     // threads can't both take the last place.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
