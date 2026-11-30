@@ -83,7 +83,7 @@ fn message_id_of(text: &str) -> Result<MessageId, ApiError> {
         .map_err(|_| ApiError::Unavailable)
 }
 
-/// Signs an unsealed envelope for the agent, valid until `expires_at`, and never longer than any
+/// Signs an envelope for the agent, valid until `expires_at`, and never longer than any
 /// envelope may be.
 fn sign(
     identity: &Identity,

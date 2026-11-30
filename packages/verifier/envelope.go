@@ -16,7 +16,8 @@ type Envelope struct {
 
 // VerifyEnvelope checks an envelope against its sender's identity and the reader's clock.
 func VerifyEnvelope(compact string, sender Identity, now int64) (Envelope, error) {
-	// An agent's key changes only by a recovery, so an ID with any other statement signs no envelope.
+	// Only a host's ID adds or removes keys, or sets its recovery code later, and a host signs no
+	// envelope, so an ID with any statement but a recovery signs none.
 	if sender.hasKeyStatements() {
 		return Envelope{}, WrongSigner
 	}
