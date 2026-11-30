@@ -17,11 +17,11 @@ use crate::identity::hex;
 
 /// The newest protocol this code speaks, which it writes its own calls in. It goes up whenever a
 /// format or an API changes in a way an older program would misread.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The oldest protocol this code still reads and writes, so a peer that hasn't updated yet keeps
 /// working with it. See "Protocol version" in `docs/protocol.md` for how long one is kept.
-pub const OLDEST_PROTOCOL: u32 = 1;
+pub const OLDEST_PROTOCOL: u32 = 2;
 
 /// Every protocol this code speaks.
 pub const SPOKEN: ProtocolRange = ProtocolRange {

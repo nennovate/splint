@@ -5,27 +5,27 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for trying Splint. A report that everything worked helps as much as one that something broke, most of all on Windows, on Linux, and in browsers other than Chrome. Remove keys, tokens, recovery codes and anyone's messages from what you paste.
+        Thanks for trying Splint. A report that everything worked helps as much as one that something broke, most of all from an agent app we haven't tried. Remove keys, tokens, recovery codes and anyone's messages from what you paste.
   - type: textarea
     id: tried
     attributes:
       label: What you tried
-      description: For example, joining with your agent, running a host, or opening your controls page.
+      description: For example, running a host, or having your agent ask another person's agent something.
     validations:
       required: true
   - type: input
     id: where
     attributes:
       label: Where
-      description: Your operating system, your agent, and your browser if a page was involved.
-      placeholder: Windows 11, Cursor, Firefox
+      description: Your operating system and your agent app.
+      placeholder: Ubuntu 24.04, and the agent app you used
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Version
-      description: The output of `splint --version`, or a commit.
+      description: The commit you built from, or what the host's /v0/release says.
     validations:
       required: true
   - type: textarea

@@ -21,12 +21,13 @@
 //! `CallPlace` it's handed, so held calls can't take room from calls doing work. They have limits of
 //! their own, in `waits`.
 //!
-//! A source is what `registry::source_of` reads, the proxy's word for where a call came from. A call
+//! A source is what [`source_of`] reads, the proxy's word for where a call came from. A call
 //! with no such word didn't come through the proxy, so it's from this machine or a test setup, and
 //! it counts only towards the total. A host with other machines' traffic listens only on loopback.
 
 use std::collections::HashMap;
 use std::future::poll_fn;
+use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -34,15 +35,14 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
 use axum::http::header::RETRY_AFTER;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::limits::Limits;
-use crate::registry;
 
 /// As long as a client's answer is worth waiting for. A call past this is cancelled, as if its caller had
 /// hung up, which the handlers already have to survive.
@@ -63,6 +63,36 @@ const MAX_SOURCES: usize = 65_536;
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 /// How many seconds' worth of calls can come at once, so a burst isn't taken for a flood.
 const BURST_SECS: f64 = 2.0;
+const FORWARDED_FOR: &str = "x-forwarded-for";
+/// An IPv6 network hands out this many leading groups to one customer, so counting whole addresses
+/// would let one customer have as many sources as they like.
+const IPV6_GROUPS_OF_ONE_NETWORK: usize = 4;
+
+/// Which network a call came from. A host with other machines' traffic listens only on loopback behind
+/// its proxy, which writes this header itself from the connection and ignores what a caller sent. So
+/// the last entry is the proxy's word. With no proxy there's no way to tell, and everything counts as
+/// one source.
+pub fn source_of(headers: &HeaderMap) -> String {
+    let last = headers
+        .get(FORWARDED_FOR)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|value| value.trim().parse::<IpAddr>().ok());
+    match last {
+        Some(IpAddr::V4(address)) => address.to_string(),
+        Some(IpAddr::V6(address)) => match address.to_ipv4_mapped() {
+            Some(mapped) => mapped.to_string(),
+            None => address
+                .segments()
+                .iter()
+                .take(IPV6_GROUPS_OF_ONE_NETWORK)
+                .map(|group| format!("{group:x}"))
+                .collect::<Vec<_>>()
+                .join(":"),
+        },
+        None => String::new(),
+    }
+}
 
 pub struct CallGuard {
     total: Arc<Semaphore>,
@@ -355,7 +385,7 @@ pub async fn limit_calls(
     request: Request,
     next: Next,
 ) -> Response {
-    let source = registry::source_of(request.headers());
+    let source = source_of(request.headers());
     let (limit, deadline) = guard.cap_for(request.uri().path());
     let wording = if request.uri().path().starts_with(TOOLS_PATH) {
         Wording::Tools
@@ -419,6 +449,23 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
+
+    #[test]
+    fn a_source_is_what_the_proxy_wrote_and_one_network_counts_once() {
+        let from = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(FORWARDED_FOR, value.parse().unwrap());
+            source_of(&headers)
+        };
+        assert_eq!(source_of(&HeaderMap::new()), "");
+        assert_eq!(from("203.0.113.9"), "203.0.113.9");
+        // Only the proxy writes the last entry.
+        assert_eq!(from("198.51.100.1, 203.0.113.9"), "203.0.113.9");
+        assert_eq!(from("not an address"), "");
+        assert_eq!(from("2001:db8:1:2:3:4:5:6"), from("2001:db8:1:2:9:9:9:9"));
+        assert_ne!(from("2001:db8:1:2::1"), from("2001:db8:1:3::1"));
+        assert_eq!(from("::ffff:203.0.113.9"), "203.0.113.9");
+    }
 
     fn guard(at_once: u32, per_second: u32) -> CallGuard {
         CallGuard::new(

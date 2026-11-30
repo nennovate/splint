@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fails if CI's shards stop adding up to what make runs, as a dropped sim would otherwise pass unseen.
-The same goes for the sims that run only on demand, and for a sim that neither suite runs."""
+The same goes for the sims that run only on demand, and for a sim that no make target runs."""
 
 import re
 import sys
@@ -16,6 +16,9 @@ WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CORE_MAKEFILE = ROOT / "make" / "core.mk"
 # What `make check` runs that isn't the end-to-end half, which CI's check job runs.
 FAST_HALF = {"rules", "rust", "deps", "verifier"}
+# Make targets whose sims neither suite runs, each started by hand or nightly.
+OUTSIDE_THE_SUITES = ("test-hostile-input",)
+RUNS_AS_A_PROGRAM = re.compile(r'^if __name__ == "__main__":', re.MULTILINE)
 # Without these the workflow could run fewer shards than the plan splits the sims across, other sims
 # than the plan chose, or the on-demand suite on a change.
 WORKFLOW_MUST_SAY = (
@@ -34,15 +37,24 @@ def check_targets() -> list[str]:
     return []
 
 
-def check_suites(made: dict[str, list[str]]) -> list[str]:
-    """A sim belongs to one suite. One in two would run twice, and one in none would never run, though
-    its file is still here and reads as a test."""
+def sims_in(folder: Path) -> set[str]:
+    """The sims in a folder: each Python file there that runs as a program, which a file sims share
+    doesn't. One that another sim imports or starts, as host_limits.py imports tls_rules.py, is still a
+    sim, and only a make target of its own runs its checks."""
+    return {path.stem for path in folder.glob("*.py") if RUNS_AS_A_PROGRAM.search(path.read_text())}
+
+
+def check_suites(made: dict[str, list[str]], outside: list[str], folder: Path = shards.SIMS) -> list[str]:
+    """A sim belongs to one suite, or to a make target `outside` them. One in two suites would run twice,
+    and one that nothing runs would never run, though its file is still here and reads as a test."""
     listed = {name: {shards.name_of(sim) for sim in shards.classify(lines).sims} for name, lines in made.items()}
     every = set().union(*listed.values())
     names = sorted(listed)
     problems = [f"{sim} is in more than one suite" for sim in sorted(every)
                 if sum(sim in listed[name] for name in names) > 1]
     problems += [f"sim/{sim}.py has a time in tools/ci/shards.py, but no suite runs it" for sim in sorted(set(shards.SECONDS) - every)]
+    run_somewhere = every | {shards.name_of(sim) for sim in shards.classify(outside).sims}
+    problems += [f"sim/{sim}.py is a sim no make target runs" for sim in sorted(sims_in(folder) - run_somewhere)]
     return problems
 
 
@@ -55,7 +67,7 @@ def check_plan(made: list[str], count: int) -> list[str]:
     commands = shards.classify(made)
     runs = [shards.shard_commands(commands, number, count) for number in range(1, count + 1)]
     on_shards = Counter(command for run in runs for command in set(run))
-    on_every_shard = [shards.PROGRAMS, *commands.setup]
+    on_every_shard = [shards.PROGRAMS]
     problems += [f"no shard runs `{line}`" for line in dict.fromkeys(made) if line not in on_shards]
     problems += [f"a shard runs `{line}`, but make doesn't" for line in on_shards if line not in {*made, shards.PROGRAMS}]
     problems += [f"more than one shard runs `{line}`" for line, times in on_shards.items() if times > 1 and line not in on_every_shard]
@@ -72,7 +84,8 @@ def check_workflow() -> list[str]:
 def main() -> int:
     try:
         made = {name: shards.make_commands(targets) for name, targets in shards.SUITES.items()}
-        problems = check_targets() + check_workflow() + check_suites(made)
+        outside = shards.make_commands(OUTSIDE_THE_SUITES)
+        problems = check_targets() + check_workflow() + check_suites(made, outside)
         # However many shards a machine's cores make of it, from one to the most.
         for name, lines in made.items():
             for count in range(1, shards.SHARD_COUNT + 1):

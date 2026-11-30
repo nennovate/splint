@@ -105,18 +105,9 @@ struct HostInfo {
     identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity_proof: Option<String>,
-    /// Whether this host takes new agents with no signup code. It's the host's word, and a lie costs
-    /// nothing, as it only says whether a registration with no code would be refused.
-    #[serde(default)]
-    open_signup: bool,
-    /// The protocols this host speaks, as `splint-protocols` says them on each answer. Left out by a
-    /// host from before ranges, which speaks only protocol 1.
+    /// The protocols this host speaks, as `splint-protocols` says them on each answer.
     #[serde(default)]
     protocols: Option<String>,
-    /// When this host closes, as seconds since 1970, once its operator has set a date. From then it
-    /// takes no new agents. None while it isn't closing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    closing_at: Option<u64>,
 }
 
 async fn publish(State(host): State<Arc<Host>>) -> Json<HostInfo> {
@@ -126,9 +117,7 @@ async fn publish(State(host): State<Arc<Host>>) -> Json<HostInfo> {
         key: own.key().public_key().encoded(),
         identity: Some(own.identity().encoded()),
         identity_proof: Some(own.proof().to_owned()),
-        open_signup: host.open_signup,
         protocols: Some(splint_core::release::SPOKEN.header_value()),
-        closing_at: host.closing.at(),
     })
 }
 

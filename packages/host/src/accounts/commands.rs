@@ -13,8 +13,7 @@ use super::{Proven, SignIn};
 use crate::api_error::ApiError;
 use crate::operator::Stopped;
 use crate::{
-    Host, answers, clock, closing, database, destinations, host_identity, limits, own_id, peering,
-    waits,
+    Host, answers, clock, database, destinations, host_identity, limits, own_id, peering, waits,
 };
 
 pub const USAGE: &str = "\
@@ -228,12 +227,10 @@ async fn beside_the_running_host() -> Result<Host, Stopped> {
     let calls = destinations::Callers::new(settings.scheme, settings.internal_allowed)?;
     Ok(Host {
         clock: clock::CleanupClock::load(&db).await?,
-        closing: closing::at_start(&db).await?,
         db,
         domain: settings.domain,
         scheme: settings.scheme,
         peers: peering::Peers::new(settings.peers),
-        open_signup: settings.open_signup,
         answers: answers::AnswerRoom::new(&settings.limits),
         limits: limits::Live::new(settings.limits),
         own: own_id::OwnId::new(own),

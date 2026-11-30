@@ -29,7 +29,8 @@ would, and each refusal has a control that gets past the same check:
   agents exchange.
 - A second host starts on a database that holds accounts kept with owner IDs, and makes accounts of
   the new shape there. It has no reserved-names file and warns of it, which the first doesn't, and
-  with SPLINT_MAX_AGENTS=3 it refuses its 4th agent beside its 3rd. A close while its clock is 30
+  with SPLINT_MAX_AGENTS=3 it refuses its 4th agent beside its 3rd. `splint-host counts` there
+  reports its two accounts and three agents, and prints no address. A close while its clock is 30
   days behind, as after 30 days down, holds the name from the time of the close.
 - No key reaches a host's log, a one-shot's or a host's database.
 
@@ -275,6 +276,11 @@ def second_host(run: real_hosts.Run, first: real_hosts.Host) -> None:
     check(f"control: the host's {HOST_AGENTS}rd agent is added", third.returncode == 0, third.stderr[-300:])
     fourth = host.one_shot("account", "agent", "add", f"two.vic~{host.domain}")
     check(f"its {HOST_AGENTS + 1}th is refused, though its person has only one", fourth.returncode != 0 and not said(fourth, "Address"), fourth.stdout)
+    counted = host.one_shot("counts")
+    figures = dict(line.split() for line in counted.stdout.splitlines() if len(line.split()) == 2)
+    check("splint-host counts reports the accounts and agents it made, and prints no address",
+          counted.returncode == 0 and figures.get("accounts") == "2" and figures.get("agents") == str(HOST_AGENTS)
+          and not any(mark in counted.stdout for mark in ("~", "@", host.domain)), counted.stdout)
 
     print("\na close while the host's clock is 30 days behind, as after 30 days down", flush=True)
     host.stop()

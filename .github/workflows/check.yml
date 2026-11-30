@@ -7,9 +7,8 @@ name: check
 #
 # The same on `v1`, the branch v1 is built on, so each merge there has a result of its own too.
 #
-# Started by hand, with "Run workflow", it runs the other suite: the rest of the host's sims, and those
-# for keeping your own keys and for the flows v1 replaces, which no change runs. tools/ci/shards.py
-# says which sims are in which.
+# Started by hand, with "Run workflow", it runs the other suite: the rest of the host's sims, which no
+# change runs. tools/ci/shards.py says which sims are in which.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -36,11 +35,10 @@ jobs:
     # Where the Linux jobs run, written once here and used by name below: the runner the repository
     # variable LINUX_TEST_RUNNER names, so they can move to other runners and back with no change here.
     # Unset, they run on GitHub's own, and so does a PR from a fork, so it can't use another runner's
-    # shared cache or its minutes. Releases always build on GitHub's own runners, in release.yml.
+    # shared cache or its minutes.
     runs-on: &linux ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_TEST_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
-      windows: ${{ steps.needed.outputs.windows }}
       e2e: ${{ steps.needed.outputs.e2e }}
       sims: ${{ steps.needed.outputs.sims }}
       count: ${{ steps.needed.outputs.count }}
@@ -52,8 +50,7 @@ jobs:
       # tools/ci/shards.py holds the rules, and says what it chose. Every sim runs for a change to
       # product code, to what builds or installs it, or to this workflow, so a change to CI is always
       # tested by the CI it makes. A change to files in sim/ alone runs only the sims that could run
-      # them. Windows runs for the crates it builds. With no commits to compare, on `main` or when
-      # started by hand, all of the suite.
+      # them. With no commits to compare, on `main` or when started by hand, all of the suite.
       - id: needed
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -87,36 +84,6 @@ jobs:
           cache: false
       - run: make rules rust deps verifier
 
-  # What a person runs on Windows: splint, Signet and owner-key, linted and tested there, on x86_64 and
-  # on Arm. The host runs on Linux, so it isn't built here. On GitHub's own runners. The run on `main`
-  # saves what it built, so a PR's first build doesn't start cold.
-  windows:
-    needs: plan
-    if: needs.plan.outputs.windows == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-latest, windows-11-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      # The crypto library's assembly comes prebuilt in its crate, so no assembler is needed.
-      AWS_LC_SYS_PREBUILT_NASM: 1
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          rust-src-dir: packages
-      # Clippy has a folder of its own: on Windows, a test build after it in the same folder once
-      # failed with "crate rustls required to be available in rlib format", from what clippy left.
-      - working-directory: packages
-        run: |
-          CARGO_TARGET_DIR=target/clippy cargo clippy --all-targets --quiet -p splint-core -p signet -p splint -p owner-key -- -D warnings
-          cargo test --quiet --no-fail-fast -p splint-core -p signet -p splint -p owner-key
-
   # After a merge to `main` or `v1` only: compiles everything the sims build and saves it to the
   # cache, which every PR's shards then start from. A PR saves nothing, so its shards never wait on a
   # build that would only be thrown away. Cargo still builds this repository's own crates after a
@@ -147,27 +114,13 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
-      # The whole history, as sim/host_id.py builds a host from an older commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       # Only e2e-build saves, after a merge, so the shards don't race to write the same cache.
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           rust-src-dir: packages
           cache-shared-key: e2e
           cache-save-if: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      # A user manager that outlasts logging out, as on a server someone set up to keep their agent
-      # running, so sim/install.py takes the systemd path and sees a killed Signet come back.
-      - run: |
-          sudo loginctl enable-linger "$USER"
-          runtime="/run/user/$(id -u)"
-          for _ in $(seq 100); do [ -S "$runtime/systemd/private" ] && break; sleep 0.1; done
-          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
-          XDG_RUNTIME_DIR="$runtime" systemctl --user show-environment > /dev/null
       - run: python3 tools/ci/shards.py run ${{ matrix.shard }} --of ${{ needs.plan.outputs.count }} --sims "${{ needs.plan.outputs.sims }}"
       # Said whatever happened: how full the disk got, and what the machine is, as how many cores it
       # has and how much its network can buffer change what a timing or byte-count check sees.
@@ -183,7 +136,7 @@ jobs:
   # starts the run with the rest, and this check then waits on that run.
   checks:
     name: All checks
-    needs: [plan, check, windows, e2e-build, e2e-shard]
+    needs: [plan, check, e2e-build, e2e-shard]
     if: always()
     runs-on: *linux
     timeout-minutes: 5
@@ -191,9 +144,7 @@ jobs:
       - env:
           PLAN: ${{ needs.plan.result }}
           E2E: ${{ needs.plan.outputs.e2e }}
-          WINDOWS: ${{ needs.plan.outputs.windows }}
           CHECK: ${{ needs.check.result }}
-          WINDOWS_RESULT: ${{ needs.windows.result }}
           BUILD: ${{ needs.e2e-build.result }}
           SHARDS: ${{ needs.e2e-shard.result }}
         run: |
@@ -202,11 +153,9 @@ jobs:
             echo "|---|---|---|"
             echo "| Plan | yes | $PLAN |"
             echo "| Rules, lint, unit tests | yes | $CHECK |"
-            echo "| Windows | $WINDOWS | $WINDOWS_RESULT |"
             echo "| Suites | $E2E | $SHARDS |"
             echo "| Cache for the suites | after a merge | $BUILD |"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$PLAN" = success ] && [ "$CHECK" = success ] || exit 1
-          [ "$WINDOWS" != true ] || [ "$WINDOWS_RESULT" = success ] || exit 1
           [ "$E2E" != true ] || [ "$SHARDS" = success ] || exit 1
           [ "$BUILD" = success ] || [ "$BUILD" = skipped ] || exit 1

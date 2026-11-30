@@ -52,17 +52,18 @@ refusal beside a control that gets past the same check.
 - A host restarted with another key file for its agents' keys refuses to sign, saying why, and sends
   nothing, while its agents still read what reached them, and once its own file is back it signs
   again and the other host takes what it sends (#70). A host set to keep requests for less than a
-  replayed ask stays valid refuses to start.
+  replayed ask stays valid refuses to start. A request nothing was stored on for longer than its host
+  keeps requests is deleted with its messages, beside a recent one, which stays.
 - No key and no message's words reach a host's log or a one-shot's, and no key a host's database.
 
-The other side is a made-up host for two cases a real one can't give in this release. A real host
-answers `not_accepted` only for a message to a Signet's agent, so a made-up host answers it for one
-of its agents. And a forger needs an agent whose key it holds at a host a real host takes deliveries
+The other side is a made-up host for two cases a real one can't give in this release. No real host
+answers `not_accepted` yet, so a made-up host answers it for one of its agents. And a forger needs an agent whose key it holds at a host a real host takes deliveries
 from, so the made-up host serves a key of its own, as anyone could, and the sim signs for its agents.
 It stands in for the other side, never for a host under test.
 
-Not shown: files, which no tool takes yet, and a host deleting requests after SPLINT_KEEP_REQUESTS_SECS,
-whose least is 30 days. Every key is a software key.
+Not shown: files, which no tool takes yet. A request's last change is set back a year in the database
+to stand in for the year passing, as SPLINT_KEEP_REQUESTS_SECS can't be less than 30 days. Every key is
+a software key.
 """
 
 import http.client
@@ -73,16 +74,13 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.parse
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import real_hosts
-from real_hosts import Agent, Host, check, said, wait_until
+from other_hosts import MadeUpHost
+from real_hosts import (ARRIVES_WITHIN, Agent, Host, arrived, body, check, envelope_of, listed, messages, said, stored, texts_here,
+                        thread_id_of, thread_messages, wait_until, word)
 
-# How long a message between two running hosts takes, at most, on a busy machine.
-ARRIVES_WITHIN = 10
 # "About a second" for a wait to answer after what woke it, with room for a busy machine.
 WAKES_WITHIN = 2.0
 # A held message is let go only while its next try is at least this far off, so the message sent
@@ -97,19 +95,6 @@ DELIVERY_BYTES = 4 * 1024 * 1024
 HELD_LOCK = 424242
 
 
-def listed(agent: Agent, request: str) -> dict:
-    """The request as the agent's `list` gives it, or nothing."""
-    status, answer = agent.tool("list", {})
-    if status != 200:
-        return {}
-    return next((each for each in answer.get("requests", []) if each["request"] == request), {})
-
-
-def word(agent: Agent, request: str) -> tuple:
-    found = listed(agent, request)
-    return found.get("state"), found.get("closed_by"), found.get("to_do"), found.get("reason")
-
-
 def mirrored(closed_by: str | None) -> str | None:
     return {"you": "them", "them": "you"}.get(closed_by, closed_by)
 
@@ -118,54 +103,6 @@ def same_word(asker: Agent, asked: str, answerer: Agent, answered: str) -> bool:
     """Whether both hosts read the same word, and the same side as having closed it."""
     mine, theirs = word(asker, asked), word(answerer, answered)
     return mine[0] == theirs[0] and mine[1] == mirrored(theirs[1])
-
-
-def arrived(agent: Agent, words: str) -> str:
-    """The agent's request whose latest message is the other side's with these words, once it's there,
-    or nothing."""
-    def find() -> str:
-        for each in agent.tool("list", {})[1].get("requests", []):
-            if each.get("latest", {}).get("untrusted", {}).get("text") == words:
-                return each["request"]
-        return ""
-
-    wait_until(lambda: bool(find()), ARRIVES_WITHIN)
-    return find()
-
-
-def messages(agent: Agent, request: str) -> list[dict]:
-    return agent.tool("get_request", {"request": request})[1].get("messages", [])
-
-
-def texts_here(agent: Agent) -> list[str]:
-    """The latest words of each of the agent's requests, as its list shows them."""
-    found = []
-    for each in agent.tool("list", {})[1].get("requests", []):
-        latest = each.get("latest", {})
-        found.append(latest.get("text") or latest.get("untrusted", {}).get("text"))
-    return found
-
-
-def stored(host: Host, message_id: str) -> int:
-    return int(host.sql(f"SELECT count(*) FROM messages WHERE id = '{message_id}'"))
-
-
-def thread_messages(host: Host, thread_id: str) -> int:
-    return int(host.sql(
-        f"SELECT count(*) FROM messages JOIN threads ON threads.agent = messages.agent AND threads.id = messages.thread "
-        f"WHERE threads.thread_id = '{thread_id}'"))
-
-
-def envelope_of(host: Host, text: str) -> tuple[str, str]:
-    """A real message one of this host's agents sent, by its words: its ID and its envelope, as anyone
-    who saw it pass could keep it."""
-    found = host.sql(f"SELECT id || ' ' || envelope FROM messages WHERE from_me AND text = '{text}'")
-    message_id, _, envelope = found.partition(" ")
-    return message_id, envelope
-
-
-def thread_id_of(host: Host, request: str) -> str:
-    return host.sql(f"SELECT thread_id FROM threads WHERE id = '{request}'")
 
 
 def receipts_queued(host: Host, request: str) -> int:
@@ -179,12 +116,6 @@ def receipts_queued(host: Host, request: str) -> int:
 def lifetime(envelope: str) -> int:
     payload = real_hosts.payload_of(envelope)
     return payload["expires_at"] - payload["created_at"]
-
-
-def body(**fields) -> str:
-    """A thread body in its one encoding: its keys in the order the protocol gives them."""
-    order = ("on", "from", "follows", "approved", "close", "picked_up", "text", "files")
-    return json.dumps({key: fields[key] for key in order if key in fields}, separators=(",", ":"), ensure_ascii=False)
 
 
 def in_new_process(host: Host, key: str, tool: str, arguments: dict) -> tuple[int, dict]:
@@ -244,88 +175,6 @@ def next_try_at_least(host: Host, request: str, seconds: float) -> bool:
         f"FROM outbound WHERE thread = '{request}' AND status = 'pending'")
     ready, waiting = counted.split()
     return waiting != "0" and ready == waiting
-
-
-@dataclass
-class Forged:
-    """An agent at the made-up host, whose key the sim holds."""
-
-    address: str
-    key: Path
-    identity: str
-    id: str
-
-    def envelope(self, to_id: str, said_in_it: str) -> str:
-        return real_hosts.signed_envelope(self.key, self.id, to_id, said_in_it)
-
-
-class MadeUpHost:
-    """A host anyone could run, here on 127.0.0.1 with a key of its own, which publishes that key and
-    answers lookups for its agents. It takes every message for `taker` and keeps it, and refuses every
-    message for `refuser` with `not_accepted`, as a host whose agent won't take someone's does."""
-
-    def __init__(self, run: real_hosts.Run) -> None:
-        self.key = run.work / "made-up-host.key"
-        public = real_hosts.new_key(self.key)
-        self.taken: list[str] = []
-        made_up = self
-
-        class Answer(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                path = urllib.parse.unquote(self.path)
-                if path == "/.well-known/splint/host":
-                    return self.answer(200, {"domain": made_up.domain, "key": public})
-                address = path.removeprefix("/.well-known/splint/agents/")
-                agent = next((each for each in (made_up.taker, made_up.refuser) if each.address == address), None)
-                if agent is None:
-                    return self.answer(404, {"error": "no agent here"}, "no_such_address")
-                self.answer(200, {"agent_id": agent.id, "identity": agent.identity, "address": agent.address})
-
-            def do_POST(self) -> None:
-                delivery = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-                envelope = delivery.get("envelope", "")
-                recipient = real_hosts.payload_of(envelope)["recipient"]
-                if recipient == made_up.refuser.id:
-                    return self.answer(403, {"error": "not taken"}, "not_accepted")
-                if recipient != made_up.taker.id:
-                    return self.answer(404, {"error": "no agent here"}, "no_such_address")
-                made_up.taken.append(envelope)
-                self.answer(200, {"message_id": real_hosts.message_id_of(envelope)})
-
-            def answer(self, status: int, answer: dict, refusal: str | None = None) -> None:
-                content = json.dumps(answer).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(content)))
-                if refusal:
-                    self.send_header(real_hosts.REFUSAL_HEADER, refusal)
-                self.end_headers()
-                self.wfile.write(content)
-
-            def log_message(self, *_) -> None:
-                pass
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
-        self.domain = f"127.0.0.1:{self.server.server_address[1]}"
-        self.taker = self.agent(run, "desk")
-        self.refuser = self.agent(run, "door")
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def agent(self, run: real_hosts.Run, name: str) -> Forged:
-        key = run.work / f"made-up-{name}.key"
-        identity, agent_id = real_hosts.new_identity(key)
-        return Forged(f"{name}.mal~{self.domain}", key, identity, agent_id)
-
-    def deliver(self, to: Host, envelope: str, sender: Forged) -> tuple[int, str | None]:
-        return real_hosts.deliver(to.domain, envelope, sender.identity, self.domain, self.key)
-
-    def took(self, said_in_it: str) -> list[str]:
-        """The envelopes it took whose body holds these words."""
-        return [envelope for envelope in self.taken if said_in_it in real_hosts.payload_of(envelope)["body"]]
-
-    def stop(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
 
 
 @dataclass
@@ -966,6 +815,27 @@ def host_down(world: World) -> None:
     check("while the ask taken back never arrives", "An ask to be taken back before it leaves." not in texts_here(ben) and "Are you back yet? Asked while you were down." in texts_here(ben), texts_here(ben))
 
 
+def old_requests_go(world: World) -> None:
+    """Bug caught: a request kept, with its messages' words, past the time its host keeps requests."""
+    print("\nrequests past the time they're kept", flush=True)
+    a, ana, ben = world.a, world.ana, world.ben
+    asks = {}
+    for which in ("old", "recent"):
+        words = f"Could you send me the {which} statement?"
+        status, answer = ana.tool("ask", {"to": ben.address, "text": words})
+        asks[which] = answer.get("request", "")
+    old, recent = asks["old"], asks["recent"]
+    check("control: Ana asks Ben twice, and both are delivered",
+          all(wait_until(lambda request=request: word(ana, request)[0] == "delivered") for request in (old, recent)), (word(ana, old), word(ana, recent)))
+    # A year and a day since anything was stored on it, past the year a host keeps requests unless set.
+    a.sql(f"UPDATE threads SET last_at = now() - interval '366 days' WHERE id = '{old}'")
+    check("a request nothing was stored on for longer than requests are kept is deleted",
+          wait_until(lambda: ana.tool("get_request", {"request": old})[1].get("error") == "no_such_request"), ana.tool("get_request", {"request": old}))
+    check("with its messages", a.sql("SELECT count(*) FROM messages WHERE text = 'Could you send me the old statement?'") == "0")
+    status, kept = ana.tool("get_request", {"request": recent})
+    check("control: beside a recent one, which stays", status == 200, (status, kept))
+
+
 def queued_by_the_removed(world: World) -> tuple[Agent, Agent]:
     """What an agent removed, or an account closed, had queued (#69). Gives Eve, on Ana's host, and the
     agent on Ben's host she asked."""
@@ -1056,7 +926,8 @@ def main() -> int:
               short.stopped_by_itself() not in (None, 0) and b"SPLINT_KEEP_REQUESTS_SECS" in short.logged(), short.logged()[-300:])
         if not check("control: two hosts with the usual setting start", a.started() and b.started()):
             return run.exit_code()
-        mallory = MadeUpHost(run)
+        mallory = MadeUpHost(run, "mal")
+        mallory.taker, mallory.refuser = mallory.agent("desk"), mallory.agent("door", refuses=True)
         try:
             world = World(run, a, b, a.account("ana@example.com", "ana", "research"), b.account("ben@example.com", "ben", "books"),
                           a.account("cat@example.com", "cat", "notes"), mallory)
@@ -1079,6 +950,7 @@ def main() -> int:
             holding_a_minute.join()
             check("a wait asked for a minute holds 25 seconds at most", minute["zed"][0] == 200 and 24 <= minute["zed took"] < 28, (minute["zed"], minute["zed took"]))
             host_down(world)
+            old_requests_go(world)
             key_file(world, *queued_by_the_removed(world))
         finally:
             mallory.stop()

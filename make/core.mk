@@ -1,6 +1,6 @@
 .PHONY: check rules rust deps e2e vectors
 
-check: rules rust deps verifier e2e test-adapter
+check: rules rust deps verifier e2e
 
 rules:
 	python3 tools/checks/test_check_repo_rules.py
@@ -19,27 +19,18 @@ deps:
 	cd packages && cargo deny --log-level warn check advisories
 	cd packages && cargo deny --log-level error check bans licenses sources
 
-# Runs real hosts and Signets against Postgres in Docker, for what a change to v1 can't be allowed to
-# break: two hosts passing signed steps over TLS, refusing forged and replayed ones, holding what waits
-# and delivering it, an approval covering only its exact terms, who may reach an agent and how much
-# they may leave, and accounts, with the names they can take, the keys their agents sign in with and
-# the requests their agents ask, answer and close on one host or two.
-# A request's chain, which a hostile host can't forge, is covered on every change by splint-core's
-# unit tests and the shared vectors. It also needs curl, jq and node. The rest of the host's sims are in make/host.mk, those for keeping your own keys in
-# make/own-keys.mk, and those for the flows v1 replaces in make/v0-flows.mk. None of those is part of
-# check.
+# Runs real hosts against Postgres in Docker, for what a change can't be allowed to break: plain HTTP
+# never leaving the machine in a release build, TLS between hosts, accounts with the names they can
+# take and the keys their agents sign in with, the requests their agents ask, answer and close on one
+# host or two, what passes between those hosts (gate 1, the outbound queue and where a host may call),
+# a caller hanging up mid-call, and a run leaving nothing behind. The rest of the host's sims are in
+# make/host.mk, and aren't part of check.
 e2e:
 	cd packages && cargo test --release --quiet -p splint-core --lib transport
 	python3 sim/tls_rules.py
-	python3 sim/e2e.py
-	python3 sim/open_federation.py
 	python3 sim/accounts.py
 	python3 sim/threads.py
-	python3 sim/waiting.py
-	python3 sim/owner_control.py
-	python3 sim/reach_and_permissions.py
-	python3 sim/contact_rules.py
-	python3 sim/outbound_text.py
+	python3 sim/between_hosts.py
 	python3 sim/hanging_up.py
 	python3 sim/cleanup_check.py
 

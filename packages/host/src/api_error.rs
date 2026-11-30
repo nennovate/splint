@@ -14,11 +14,6 @@ use crate::threads;
 /// sending host shows it to the sender as the reason and goes on retrying.
 pub const REFUSAL_HEADER: &str = "splint-refusal";
 
-/// Set when a message was taken but won't reach the agent yet, or at all. Held and dropped look the
-/// same from outside, so a sender can't detect a block.
-pub const ADMISSION_HEADER: &str = "splint-admission";
-pub const QUARANTINED: &str = "quarantined";
-
 /// Postgres's code for text it can't hold, which is a NUL anywhere in a string.
 const INVALID_TEXT: &str = "22021";
 
@@ -47,32 +42,17 @@ pub enum ApiError {
     /// or it blocks it. Said with a fixed word, so the sending agent learns this host is closed to it.
     NotAPeer,
     NotFound,
-    Conflict,
-    /// A copy of an owner's ID that parts ways with the one held and doesn't win: it has to be signed
-    /// again on top of what's held, or settled by a recovery.
-    Stale,
-    /// What this agent's Signet holds is behind what this host holds, after a recovery or a revocation
-    /// its owner hasn't told it about. Its Signet has to stay up to hear, unlike a retired agent's.
-    OutOfDate(&'static str),
-    /// A limit in `docs/protocol.md`, which time or an owner clearing a backlog will lift.
+    /// A limit in `docs/protocol.md`, which time or an agent clearing a backlog will lift.
     TooMany(&'static str),
-    /// A limit on new agents, said by which, in fixed words, so the agent can tell its person.
-    AtJoinLimit(splint_core::host_api::JoinLimit),
-    /// A signup code with no unused match here, said in a fixed word, so the agent can ask for another.
-    SignupCodeRefused,
-    /// Part of an interaction this host hasn't seen start, from someone who isn't a contact. Either it
-    /// overtook what came before, which time fixes, or there's nothing before it. Its sending host keeps
-    /// trying until it expires, so the cost of a made-up one stays with the host that carried it.
+    /// A later message or receipt on a thread this host doesn't hold yet. Either it overtook what came
+    /// before, which time fixes, or there's nothing before it. Its sending host keeps trying until it
+    /// expires, so the cost of a made-up one stays with the host that carried it.
     TooEarly,
     /// A delivery for an ID no agent here holds, so a sending host can end it at once.
     NoSuchAddress,
-    /// A delivery this host won't take for that recipient, which its sending host ends.
-    NotAccepted,
     /// A tool's refusal of what an agent asked.
     Tool(ToolRefusal),
     Unavailable,
-    /// The room for answers is full, in all or for this caller, which a moment lifts.
-    NoRoomToAnswer(crate::answers::Full),
     /// The dates on a message or proof don't fit this host's clock. That can be fixed by time
     /// or by correcting a clock, so the sender should retry rather than give up.
     ClockSkew,
@@ -93,16 +73,6 @@ impl From<splint_core::Error> for ApiError {
 }
 
 impl ApiError {
-    /// What went wrong, for an owner's record, if it's a refusal of what was sent. These are this
-    /// program's own words.
-    pub fn refusal_word(&self) -> Option<&'static str> {
-        match self {
-            Self::Forbidden(word) | Self::TooMany(word) => Some(word),
-            Self::Malformed(_) => Some("malformed"),
-            _ => None,
-        }
-    }
-
     /// For an error from checking the envelope itself. Its dates can still come to fit, so those
     /// stay retryable like any others.
     pub fn malformed(error: splint_core::Error) -> Self {
@@ -147,26 +117,7 @@ impl IntoResponse for ApiError {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_owned()),
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, message.to_owned()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
-            Self::Conflict => (StatusCode::CONFLICT, "already taken".to_owned()),
-            Self::Stale => (StatusCode::CONFLICT, "stale".to_owned()),
-            Self::OutOfDate(message) => (StatusCode::LOCKED, message.to_owned()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.to_owned()),
-            Self::AtJoinLimit(limit) => {
-                let which = [(splint_core::host_api::JoinLimit::HEADER, limit.word())];
-                let body = Json(ErrorBody {
-                    error: limit.sentence().to_owned(),
-                });
-                return (StatusCode::TOO_MANY_REQUESTS, which, body).into_response();
-            }
-            Self::SignupCodeRefused => {
-                use splint_core::host_api::SignupCodeRefused;
-                let which = [(SignupCodeRefused::HEADER, SignupCodeRefused::WORD)];
-                let body = Json(ErrorBody {
-                    error: SignupCodeRefused::SENTENCE.to_owned(),
-                });
-                return (StatusCode::FORBIDDEN, which, body).into_response();
-            }
-            Self::NoRoomToAnswer(full) => return full.into_response(),
             Self::TooEarly => {
                 let refusal = [(REFUSAL_HEADER, DeliveryFailure::TooEarly.as_str())];
                 let body = Json(ErrorBody {
@@ -180,13 +131,6 @@ impl IntoResponse for ApiError {
                     error: "no agent here has that address".to_owned(),
                 });
                 return (StatusCode::NOT_FOUND, refusal, body).into_response();
-            }
-            Self::NotAccepted => {
-                let refusal = [(REFUSAL_HEADER, DeliveryFailure::NotAccepted.as_str())];
-                let body = Json(ErrorBody {
-                    error: "that agent doesn't take this".to_owned(),
-                });
-                return (StatusCode::FORBIDDEN, refusal, body).into_response();
             }
             Self::Tool(refusal) => return refusal.into_response(),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "try again".to_owned()),

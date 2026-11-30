@@ -1,5 +1,4 @@
-//! Where this host may call another host: for a delivery, a host key, a lookup, or a retirement or
-//! recovery passed on.
+//! Where this host may call another host: for a delivery, a host key or a lookup.
 //!
 //! Hosts are open to each other, so anyone can make this host call a name of their choosing: by
 //! naming it as a delivery's sending host, as an agent's recipient host or in an address to look up.
