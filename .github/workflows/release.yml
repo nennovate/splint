@@ -65,7 +65,7 @@ jobs:
         with:
           version: ${{ env.ZIG }}
       - if: runner.os == 'Linux'
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-zigbuild@${{ env.ZIGBUILD }}
       # A Mac build's bytes also depend on Xcode's linker, so the log says which one.
@@ -119,7 +119,7 @@ jobs:
         with:
           version: ${{ env.ZIG }}
       - if: runner.os == 'Linux'
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-zigbuild@${{ env.ZIGBUILD }}
       - if: runner.os == 'macOS'
@@ -205,7 +205,7 @@ jobs:
           docker run --rm --platform linux/arm64 -v "$PWD/dist:/dist:ro" -e VERSION \
             alpine:3.22@sha256:bfe7ceb9f09ec0566c48fb93356e45a47a00be5a1dd14fa5b909e7709c66b034 \
             sh -c 'uname -m && SPLINT_FROM_DIR=/dist sh /dist/install.sh && [ "$(~/.splint/bin/splint --version)" = "splint $VERSION" ]'
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # Signed for real, but by a PR or a branch's run rather than the release workflow for that tag, so
       # it has to refuse. A fork's PR can't sign, so it skips this and the next.
       - name: A signature from anything but the release refuses
@@ -341,7 +341,7 @@ jobs:
           merge-multiple: true
           path: dist
       - run: deploy/release/render.sh "$VERSION" dist
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign
         run: |
           for file in dist/*.tar.gz dist/install.sh dist/install.ps1 dist/agents.md dist/SHA256SUMS; do
