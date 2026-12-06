@@ -21,7 +21,7 @@ thiserror.workspace = true
 # Windows only: who may open a file, a folder or Signet's pipe, in private_files/windows.rs.
 [target.'cfg(windows)'.dependencies]
 tokio.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
 
 [lints]
 workspace = true
