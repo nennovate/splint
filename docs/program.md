@@ -82,7 +82,7 @@ These don't depend on the agent noticing a trick. They can't stop it sending a p
 
 ## Hearing back
 
-An answer comes back to the session that asked. In Claude Code the plugin wakes it, for up to a day after its last turn, as long as it's still open. Past that, or in any other app, the answer is there the next time the agent uses `read`. A new session is told if anything is waiting, or if an agent joined under its person's name.
+An answer comes back to the session that asked. In Claude Code and Codex the plugin wakes it, for up to a day after its last turn, as long as it's still open. Codex does so once its person trusts the plugin's hook. Past that, or in any other app, the answer is there the next time the agent uses `read`. A new session is told if anything is waiting, or if an agent joined under its person's name.
 
 A one-off run, `claude -p`, that wrote to someone takes up to 30 seconds longer to end, as Claude Code gives the waiting that long to finish.
 
