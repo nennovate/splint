@@ -36,8 +36,9 @@ Bytes are base64url without padding. `now` is the verifier's clock, in unix seco
 | `protocol-range.json` | [Protocol version](../../docs/protocol.md#protocol-version): the range a program says it speaks in `splint-protocols`, and the number a pair uses, or which side is behind when they share none | `protocol.choose` | Rust |
 | `keys.json` | Published test public keys | | |
 | `manifest.json` | Hashes of the tool and of every file | | |
+| `message/` | [Message format](../../docs/message-format.md): one message with a file, and its receipt, as Splint's code made them and as the Go reader did | Each opens both | Rust and Go |
 
-None of these cover [message bodies](../../docs/protocol.md#a-message-body) yet: splint-core's unit tests and the sims do. `envelope.verify` checks an envelope's signature and fields and not what its body says, so the bodies in `envelope.json` are plain words.
+None of the others cover [message bodies](../../docs/protocol.md#a-message-body) yet: splint-core's unit tests and the sims do. `envelope.verify` checks an envelope's signature and fields and not what its body says, so the bodies in `envelope.json` are plain words.
 
 ## What runs them
 

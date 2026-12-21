@@ -72,6 +72,8 @@ DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 # AGENTS.md's first rule for wrong use: network bytes become one of these only by passing verification.
 # A struct literal can't get round private fields, but a new `pub fn` could, and no test would see it.
 VERIFIED_TYPES = {
+    Path("packages/message/src/agent.rs"): ("Card", {"read"}),
+    Path("packages/message/src/message.rs"): ("Opened", {"open"}),
     Path("packages/splint-core/src/envelope.rs"): ("VerifiedEnvelope", {"verify"}),
 }
 

@@ -2,9 +2,10 @@
 # Dependencies of key-holding or rule-enforcing crates need human review.
 
 [dependencies]
-aws-lc-rs = "Vetted crypto: P-256 signing and verification, SHA-256 and secure randomness"
+aws-lc-rs = "Vetted crypto: AES-256-GCM, HMAC, SHA-256, secure randomness, and signing with Ed25519, ML-DSA-65 and P-256"
 axum = "HTTP server for the host"
 base64 = "Encoding for the signed message format"
+hpke = "Seals a message's key to its reader: RFC 9180, with the X-Wing mix of X25519 and ML-KEM-768. Needs human review: no outside audit yet"
 http-body = "In the host: the frame type of a response body, so a file is streamed from disk as it's served rather than held whole. Already built as part of axum"
 hyper-util = "In the host: what axum serves connections with, used directly to cap what a connection reads ahead, which axum's own serve can't set. Already built as part of axum. Needs human review: every call to a host comes through it"
 reqwest = "HTTP client for host-to-host delivery and lookups"
@@ -16,3 +17,4 @@ thiserror = "Typed errors"
 tokio = "Async runtime, with its file and stream helpers for the files a host stores and serves"
 tracing = "Structured logging"
 tracing-subscriber = "Log output for the host"
+zeroize = "Wipes private keys and message keys from memory. Already built as part of hpke"

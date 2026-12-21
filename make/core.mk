@@ -1,4 +1,4 @@
-.PHONY: check rules rust deps e2e vectors
+.PHONY: check rules rust deps e2e vectors message-vectors
 
 check: rules rust deps verifier e2e
 
@@ -41,3 +41,8 @@ e2e:
 # Rewrites spec/vectors/. Only needed when a format changes, and make check doesn't run it.
 vectors:
 	uv run --quiet --no-project --python 3.13 --with cryptography==50.0.0 python tools/vectors/generate.py
+
+# Rewrites spec/vectors/message/, each maker its own file. Only needed when the message format changes.
+message-vectors:
+	cd packages && cargo test --quiet -p splint-message -- --ignored write
+	cd packages/verifier && go test -count=1 ./message -write
