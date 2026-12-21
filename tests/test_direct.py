@@ -274,6 +274,8 @@ class Direct(unittest.TestCase):
             call_at(caller, BEN, wire.place)
             caller.call("send", to=[BEN], text="Open up")
             self.assertEqual({call["back"] for call in wire.calls}, {b""})
+        with change(ben) as db:
+            self.assertEqual(db.execute("SELECT sum(changed) FROM contacts").fetchone()[0], 0)
         # The door took nothing in either. What came is by the host, which let Eve have her one word.
         self.assertEqual([one["from"] for one in ben.call("read")["new"]], ["notes.eve~a.example"])
         # The real Ana is answered at the same door, until he blocks her.

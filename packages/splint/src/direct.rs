@@ -315,22 +315,19 @@ impl Splint {
         if !self.write_to_each_other(Some(message.from()))? {
             return Ok(());
         }
-        let Some(from) = self.contact(message.from())? else {
+        // Someone else under a contact's address doesn't get to raise an alarm about them from here.
+        let from = self.contact(message.from())?;
+        let from = from.filter(|from| from.card.fingerprint() == message.fingerprint());
+        let Some(from) = from else {
             return Ok(());
         };
-        // The receipt for one that's here already goes by the host, so nobody with a copy of it learns
-        // that this is where it went, or gets any work done.
-        if self.has(&message)? {
-            return Ok(());
-        }
-        me.open(&message, &from.card, now())?;
-
-        line.allow_for(message.files());
         let (line, asked) = (RefCell::new(line), Cell::new(false));
-        // It's called for each file in turn, and saves it before the next, so one is held at a time.
+        // It's called once the message has been opened, for each file in turn, and each is saved before
+        // the next, so one is held at a time.
         let file = |listed: &Listed| {
             let mut line = line.borrow_mut();
             if !asked.replace(true) {
+                line.allow_for(message.files());
                 line.write_all(&[SEND_FILES])?;
             }
             let len = listed
@@ -338,6 +335,8 @@ impl Splint {
                 .and_then(|len| usize::try_from(len).ok());
             Ok(line.exactly(len.unwrap_or_default())?)
         };
+        // One that's here already gets no word, as its receipt goes by the host. So nobody with a copy of
+        // it learns that this is where it went.
         let Then::Saved(receipt) = self.take_in(&me, &bytes, &file, Instant::now())? else {
             return Ok(());
         };
@@ -561,13 +560,10 @@ mod tests {
                 true
             })
         };
-        assert!(answers(&hello), "one that's here already");
-        assert!(answers(
-            &ana.seal(&[&card_of(&ben)], &words(vec![]), now()).unwrap()
-        ));
+        let new = || ana.seal(&[&card_of(&ben)], &words(vec![]), now()).unwrap();
+        assert!(answers(&new()));
 
-        // He has this one, so a door that looks at that first would answer whoever knows its number.
-        let mut unsigned = hello;
+        let mut unsigned = new();
         *unsigned.last_mut().unwrap() ^= 1;
         let (_, file) = seal_file("plan.txt", b"Bay 4".to_vec()).unwrap();
         let mut asks_for_room = ana
@@ -576,7 +572,9 @@ mod tests {
         *asks_for_room.last_mut().unwrap() ^= 1;
         let for_cai = ana.seal(&[&card_of(&cai)], &words(vec![]), now()).unwrap();
         let from_eve = eve.seal(&[&card_of(&ben)], &words(vec![]), now()).unwrap();
-        let unheard = [unsigned, asks_for_room, for_cai, from_eve, vec![0; 5000]];
+        // The first is one he has already.
+        let nonsense = vec![0; 5000];
+        let unheard = [hello, unsigned, asks_for_room, for_cai, from_eve, nonsense];
         for (nth, message) in unheard.iter().enumerate() {
             assert!(!answers(message), "{nth}");
         }

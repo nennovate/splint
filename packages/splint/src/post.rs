@@ -209,10 +209,6 @@ impl Splint {
         };
         for (host, message, since, tries) in due {
             let id = Message::read(&message)?.id();
-            // Since they were listed, another program here may have begun this one, or be done with it.
-            if one.is_none() && !self.claim(&host, &id)? {
-                continue;
-            }
             let handed = match &card {
                 _ if host == HERE => self.hand_out_here(&message, &id).map(|()| true),
                 Some(_) if self.hand_straight(&host, &message, &id).unwrap_or(false) => Ok(true),
@@ -253,15 +249,6 @@ impl Splint {
             })?;
         }
         Ok(())
-    }
-
-    /// Whether it's this program's turn to try a message that's due. No other here tries it meanwhile.
-    fn claim(&self, host: &str, id: &Id) -> Result<bool> {
-        let claimed = self.home.db().execute(
-            "UPDATE outbox SET next = ?1 WHERE host = ?2 AND id = ?3 AND next <= ?4",
-            params![now() + TRY_SECS, host, id, now()],
-        )?;
-        Ok(claimed > 0)
     }
 
     /// Gives a message and its files to one host. Says whether that's over with.
