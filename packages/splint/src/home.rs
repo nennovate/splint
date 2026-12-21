@@ -10,7 +10,9 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use splint_message::new_id;
 
+use crate::short;
 use crate::trouble::{Result, Trouble};
 
 const VERSION: i64 = 1;
@@ -146,9 +148,10 @@ pub fn make_folder(at: &Path) -> Result<()> {
     Ok(DirBuilder::new().recursive(true).mode(0o700).create(at)?)
 }
 
-/// Writes a file that others only ever see whole.
+/// Writes a file that others only ever see whole. Until then it has a name nobody looks for, and that
+/// nothing else writing the same file has.
 pub fn put(folder: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let new = folder.join(format!(".{}-{name}", std::process::id()));
+    let new = folder.join(format!(".{}", short(&new_id()?)));
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
