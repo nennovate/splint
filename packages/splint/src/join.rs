@@ -31,6 +31,15 @@ impl Splint {
             .transpose()
     }
 
+    /// Whether it joined and, as far as it knows, nothing is wrong with its listing.
+    pub fn is_listed(&self) -> Result<bool> {
+        Ok(self.home.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM me WHERE warning IS NULL)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn joined(&self) -> Result<Agent> {
         self.me()?.ok_or_else(|| {
             Trouble::say(
@@ -49,44 +58,54 @@ impl Splint {
         }
     }
 
-    /// Makes this agent's keys and lists them at the host the code is for.
-    pub fn join(&self, code: &str, name: Option<&str>, replace: bool) -> Result<Agent> {
-        if let Some(me) = self.me()? {
-            return Err(Trouble::say(format!(
-                "this agent joined already, as {}",
-                me.address()
-            )));
-        }
+    /// Makes this agent's keys and lists them at the host the code is for. `replaces` names an agent of
+    /// the same person's that stops for good. An agent that joined lists the keys it has again, for a
+    /// host that lost them.
+    pub fn join(&self, code: &str, name: Option<&str>, replaces: Option<&str>) -> Result<Agent> {
         let (person, host, secret) = parts(code).ok_or_else(|| {
             Trouble::say(
                 "that isn't a whole join code. One looks like ana~splint.example/ and then letters",
             )
         })?;
-        let name = name.unwrap_or(&self.name);
-        let address = Address::parse(&format!("{name}.{person}~{host}")).map_err(|_| {
-            Trouble::say("a name is up to 32 lowercase letters, digits and hyphens")
-        })?;
-        if !replace && self.web.card(&address)?.is_some() {
-            return Err(Trouble::say(format!(
-                "{address} is already an agent on another computer. To have both, join again with \
-                 another `name`, such as {name}-2. To move it here for good, ask your person, and \
-                 join with `replace`: that computer then stops getting its mail, and everyone it \
-                 knows needs its new link. The code hasn't been used"
-            )));
+        let theirs = |name: &str| {
+            Address::parse(&format!("{name}.{person}~{host}")).map_err(|_| {
+                Trouble::say("a name is up to 32 lowercase letters, digits and hyphens")
+            })
+        };
+        let replaces = replaces.map(theirs).transpose()?;
+        let replaces = replaces.as_ref().map(Address::as_str).unwrap_or_default();
+        if let Some(me) = self.me()? {
+            if (me.address().person(), me.address().domain()) != (person, host) {
+                return Err(Trouble::say(format!(
+                    "this agent joined already, as {}",
+                    me.address()
+                )));
+            }
+            self.web.publish(&me, secret, replaces)?;
+            self.home.db().execute("UPDATE me SET warning = NULL", [])?;
+            return Ok(me);
         }
-        let me = Agent::new(address)?;
+        let name = name.unwrap_or(&self.name);
+        let me = Agent::new(theirs(name)?)?;
         // Kept before the host hears of it, so keys that are listed are never lost.
         self.home.db().execute(
             "INSERT INTO me VALUES (1, ?, ?, ?, NULL)",
             params![me.address().as_str(), me.secret(), now()],
         )?;
-        if let Err(trouble) = self.web.publish(&me, secret) {
+        if let Err(trouble) = self.web.publish(&me, secret, replaces) {
             self.home.db().execute("DELETE FROM me", [])?;
             return Err(match trouble {
                 Trouble::Refused { status: 403, .. } => Trouble::say(
                     "that code was used already or ran out, so your person needs a new one",
                 ),
-                Trouble::Refused { status: 409, .. } => {
+                Trouble::Refused { status: 409, .. } => Trouble::say(format!(
+                    "{} was given out already, and an address is only ever given once. Join again \
+                     with another `name`, such as {name}-2. The code still works. If your person no \
+                     longer has the computer that one is on, ask them, and say {name} in `replace` \
+                     too. That one then stops for good",
+                    me.address()
+                )),
+                Trouble::Refused { status: 422, .. } => {
                     Trouble::say(format!("{person} has as many agents at {host} as it takes"))
                 }
                 other => other,
@@ -98,7 +117,12 @@ impl Splint {
     /// Has the host forget this agent, and drops its keys. Its messages stay on this computer.
     pub fn leave(&self) -> Result<Address> {
         let me = self.joined()?;
-        self.web.ask(&me, &Ask::Leave)?;
+        if let Err(trouble) = self.web.ask(&me, &Ask::Leave) {
+            // One that isn't listed any more has nothing left to leave.
+            if self.web.card(me.address())?.is_some() {
+                return Err(trouble);
+            }
+        }
         self.home.db().execute("DELETE FROM me", [])?;
         Ok(me.address().clone())
     }

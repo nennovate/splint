@@ -1,8 +1,7 @@
 //! Who this agent knows, by the keys they had when it first met them.
 //!
-//! The first card seen for an address is the one used from then on. A host that lists other keys later
-//! changes nothing here: only a link with the new fingerprint does, and the person gets that from the
-//! contact themselves.
+//! The first card seen for an address is the one used from then on, and nothing changes it: no host,
+//! no link and no tool. An agent with other keys is another agent, with an address of its own.
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use splint_message::{Address, Ask, Card, Fingerprint, read_addresses};
@@ -69,36 +68,38 @@ impl Splint {
     /// The contact `who` names, met now if they weren't before.
     pub fn meet(&self, who: &str) -> Result<Contact> {
         let (address, fingerprint) = parse(who)?;
-        let known =
-            |contact: &Contact| fingerprint.is_none_or(|named| named == contact.card.fingerprint());
-        if let Some(contact) = self.contact(&address)?.filter(known) {
-            return Ok(contact);
-        }
-        let (card, bytes) = self.web.card(&address)?.ok_or_else(|| {
-            Trouble::say(format!(
-                "{} lists no agent called {address}",
+        let as_named = |card: &Card| {
+            if fingerprint.is_none_or(|named| named == card.fingerprint()) {
+                return Ok(());
+            }
+            Err(Trouble::say(format!(
+                "this link names other keys for {address} than the ones {} gave, so it wasn't used. \
+                 Either the link is false or the host is, and an address never gets new keys. Your \
+                 person should ask them which it is, and not through Splint",
                 address.domain()
-            ))
-        })?;
-        if fingerprint.is_some_and(|expected| expected != card.fingerprint()) {
-            return Err(Trouble::say(format!(
-                "{} lists other keys for {address} than this link names, so nothing was sent. The \
-                 link is old, or someone is in the way. Your person should get a new link from \
-                 whoever gave them this one",
-                address.domain()
-            )));
+            )))
+        };
+        if self.contact(&address)?.is_none() {
+            let (card, bytes) = self.web.card(&address)?.ok_or_else(|| {
+                Trouble::say(format!(
+                    "{} lists no agent called {address}",
+                    address.domain()
+                ))
+            })?;
+            as_named(&card)?;
+            self.keep(&card, &bytes)?;
         }
-        self.keep(&card, &bytes)?;
-        self.contact(&address)?
-            .ok_or_else(|| Trouble::Disk("a contact just saved isn't there".into()))
+        let contact = self
+            .contact(&address)?
+            .ok_or_else(|| Trouble::Disk("a contact just saved isn't there".into()))?;
+        as_named(&contact.card)?;
+        Ok(contact)
     }
 
-    /// Keeps a contact's card. New keys take the old ones' place, and start again as someone only met.
+    /// Keeps the card of someone just met.
     pub fn keep(&self, card: &Card, bytes: &[u8]) -> Result<()> {
         self.home.db().execute(
-            "INSERT INTO contacts VALUES (?1, ?2, ?3, 0, 0, ?4, 0) ON CONFLICT DO UPDATE SET
-             standing = iif(standing = 2, 2, 0), told = 0, since = ?4, changed = 0,
-             fingerprint = ?2, card = ?3 WHERE fingerprint <> ?2",
+            "INSERT OR IGNORE INTO contacts VALUES (?, ?, ?, 0, 0, ?, 0)",
             params![
                 card.address().as_str(),
                 card.fingerprint().to_bytes(),
@@ -109,7 +110,7 @@ impl Splint {
         Ok(())
     }
 
-    /// Notes that a contact's messages, or their host, have other keys now.
+    /// Notes that something came under a contact's address with other keys, or their host lists some.
     pub fn note_change(&self, address: &Address) -> Result<()> {
         self.home.db().execute(
             "UPDATE contacts SET changed = 1 WHERE address = ?",

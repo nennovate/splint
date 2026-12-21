@@ -91,7 +91,9 @@ impl Splint {
             }
             Ok(())
         })?;
-        self.settle();
+        // Its own host hears first that they aren't strangers, as an answer can come at once.
+        let _ = self.tell_host();
+        let _ = self.flush(Some(&id));
         Ok(json!({ "thread": short(&thread), "to": self.states(&id)? }))
     }
 
@@ -165,16 +167,18 @@ impl Splint {
         Ok(Value::Object(states.collect::<rusqlite::Result<_>>()?))
     }
 
-    /// Hands over what's waiting. What can't go yet is tried again later, less often each time.
-    pub fn flush(&self) -> Result<()> {
+    /// Hands over what's waiting, or only the message `one`. What can't go yet is tried again later,
+    /// less often each time.
+    pub fn flush(&self, one: Option<&Id>) -> Result<()> {
         let Some(me) = self.me()? else { return Ok(()) };
         let card = me.card(now())?;
         let due: Vec<(String, Vec<u8>, u64, u32)> = {
             let db = self.home.db();
             let mut due = db.prepare(
-                "SELECT host, message, since, tries FROM outbox WHERE next <= ? ORDER BY since LIMIT 100",
+                "SELECT host, message, since, tries FROM outbox
+                 WHERE next <= ?1 AND (?2 IS NULL OR id = ?2) ORDER BY next LIMIT 100",
             )?;
-            due.query_map([now()], |row| {
+            due.query_map(params![now(), one], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?
@@ -242,8 +246,9 @@ impl Splint {
                 Became::NoSuchAgent => "failed: no agent has this address any more",
                 Became::OtherKeys => {
                     self.note_change(address)?;
-                    "failed: they have other keys now. Your person should ask them for a new link, \
-                     and then you can send to that"
+                    "failed: their host gives other keys for this address now, and it isn't used with \
+                     those. If they started over they have another address too, so your person should \
+                     ask them for it, and not through Splint"
                 }
                 Became::NotTaken => {
                     "failed: they don't take this from you yet. Until they answer, they take one \

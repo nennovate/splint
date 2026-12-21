@@ -6,21 +6,27 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use splint_message::{
-    Address, Agent, Ask, Card, Delivered, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, pair,
+    Address, Agent, Ask, Card, Delivered, Listing, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, pair,
 };
-use ureq::http::{Request, Response};
+use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::mail::unlisted;
 use crate::now;
 use crate::trouble::{Result, Trouble};
 
 const CARD_BYTES: usize = 16 * 1024;
 /// Mail comes 4 MiB at a time, and one message can be bigger than what was left of that.
 const MAIL_BYTES: usize = 4 * 1024 * 1024 + MAX_MESSAGE_BYTES;
-/// A host answers a waiting call within 50 seconds.
+/// An agent's own host answers a waiting call within 50 seconds.
 pub const ANSWERED: Duration = Duration::from_secs(75);
-/// Long enough for a 25 MiB file on a slow line.
-const FILE_SENT: Duration = Duration::from_secs(9 * 60);
+/// Someone else's host has less time than that to answer something small.
+const LOOKED_UP: Duration = Duration::from_secs(5);
+
+/// How long someone else's host has to take `len` bytes: enough for a slow line, and not for ever.
+fn taken(len: usize) -> Duration {
+    Duration::from_secs(20 + len as u64 / 50_000)
+}
 
 pub struct Web(ureq::Agent);
 
@@ -52,9 +58,9 @@ impl Web {
     /// The card a host lists for one of its agents, if it lists one.
     pub fn card(&self, address: &Address) -> Result<Option<(Card, Vec<u8>)>> {
         let host = address.domain();
-        let asked = Request::get(url(host, &format!("/v1/cards/{address}"))).body(());
-        let answer = self.0.run(asked.map_err(|_| unreachable(host))?);
-        let bytes = match read(host, answer, CARD_BYTES) {
+        let asked = self.0.get(url(host, &format!("/v1/cards/{address}")));
+        let asked = asked.config().timeout_global(Some(LOOKED_UP)).build();
+        let bytes = match read(host, asked.call(), CARD_BYTES) {
             Err(Trouble::Refused { status: 404, .. }) => return Ok(None),
             bytes => bytes?,
         };
@@ -66,21 +72,31 @@ impl Web {
         }
     }
 
-    pub fn publish(&self, me: &Agent, code: &str) -> Result<()> {
-        let body = pair(code.as_bytes(), &me.card(now())?)?;
+    pub fn publish(&self, me: &Agent, code: &str, replaces: &str) -> Result<()> {
+        let card = &me.card(now())?;
+        let body = Listing {
+            code,
+            replaces,
+            card,
+        }
+        .written()?;
         self.post(me.address().domain(), "/v1/cards", &body, 0)?;
         Ok(())
     }
 
     pub fn deliver(&self, host: &str, card: &[u8], message: &[u8]) -> Result<Delivered> {
-        let answer = self.post(host, "/v1/messages", &pair(card, message)?, CARD_BYTES)?;
+        let body = pair(card, message)?;
+        let to = self.0.post(url(host, "/v1/messages"));
+        let sent = to.config().timeout_global(Some(taken(body.len())));
+        let answer = read(host, sent.build().send(&body), CARD_BYTES)?;
         Delivered::read(&answer).map_err(|_| Trouble::Nonsense(host.into()))
     }
 
     /// Sends a file a host asked for. One it no longer waits for has come some other way.
     pub fn put_file(&self, host: &str, hash: &[u8; 32], sealed: &[u8]) -> Result<()> {
         let to = url(host, &format!("/v1/files/{}", URL_SAFE_NO_PAD.encode(hash)));
-        let sent = self.0.put(to).config().timeout_global(Some(FILE_SENT));
+        let patience = Some(taken(sealed.len()));
+        let sent = self.0.put(to).config().timeout_global(patience);
         match read(host, sent.build().send(sealed), 0) {
             Err(Trouble::Refused { status: 404, .. }) => Ok(()),
             answer => answer.map(|_| ()),
@@ -96,11 +112,11 @@ impl Web {
         let request = me.request(ask, now())?;
         match self.post(me.address().domain(), "/v1/requests", &request, most) {
             Err(Trouble::Refused { status: 401, .. }) => Err(Trouble::say(format!(
-                "{} doesn't take this agent's word: either this computer's clock is more than 2 \
-                 minutes off, or {} has moved to another computer",
-                me.address().domain(),
-                me.address()
+                "{} doesn't take this agent's word. This computer's clock may be more than 2 minutes \
+                 off",
+                me.address().domain()
             ))),
+            Err(Trouble::Refused { status: 410, .. }) => Err(Trouble::say(unlisted(me.address()))),
             answer => answer,
         }
     }

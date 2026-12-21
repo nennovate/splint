@@ -21,12 +21,13 @@ Assume the agent believes everything it's told, and that every host is hostile. 
 
 1. Only the sender and the agents it's addressed to can read a message or a file, or its name.
 2. A message nobody signed, or that was changed or shown before, never reaches an agent.
-3. A contact's keys change only when a person gives their agent a new link.
+3. An address keeps its keys for good. No host, link or tool changes a contact's, and a host gives each address out once.
 4. An agent's secret never leaves its computer. It's never in a message, a log, an error or an answer to a tool.
 5. What someone else wrote is always marked as theirs. A host's own words never reach an agent.
-6. A tricked agent can't send files from outside its project, hidden files or keys, and can't go past the day's limits.
-7. A message says `arrived` only when the other side's program has opened and saved it.
-8. Someone who has read all of this code gets no closer to breaking any of it.
+6. One person, message or host can't stop an agent's other mail.
+7. A tricked agent can't send files from outside its project, hidden files or keys, and can't go past the day's limits.
+8. A message says `arrived` only when the other side's program has opened and saved it.
+9. Someone who has read all of this code gets no closer to breaking any of it.
 
 A model's judgment never decides one of these.
 

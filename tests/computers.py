@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -128,6 +129,14 @@ class Agent:
         self.program.stdin.close()
         self.program.wait(timeout=10)
         self.program.stdout.close()
+
+
+def soon(look: Callable[[], object], seconds: float = 15) -> object:
+    """What `look` gives once it's something, as a program does its chores after it has answered."""
+    until = time.monotonic() + seconds
+    while not (found := look()) and time.monotonic() < until:
+        time.sleep(0.1)
+    return found
 
 
 class Computers:

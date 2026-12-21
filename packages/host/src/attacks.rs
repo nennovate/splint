@@ -12,8 +12,8 @@ use std::{env, fs, process, thread};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use splint_message::{
-    Address, Agent, Ask, Became, Body, Card, Delivered, FileRef, MAX_AGE_SECS, Message, new_id,
-    open_file, pair, read_mail, seal_file,
+    Address, Agent, Ask, Became, Body, Card, Delivered, FileRef, Listing, MAX_AGE_SECS, Message,
+    new_id, open_file, pair, read_mail, seal_file,
 };
 use tokio::runtime::Runtime;
 
@@ -107,12 +107,16 @@ impl Running {
     }
 
     fn publish(&self, code: &str, card: &[u8]) -> Answer {
-        self.call(
-            "POST",
-            "/v1/cards",
-            "",
-            &pair(code.as_bytes(), card).unwrap(),
-        )
+        self.publish_over(code, "", card)
+    }
+
+    fn publish_over(&self, code: &str, replaces: &str, card: &[u8]) -> Answer {
+        let listing = Listing {
+            code,
+            replaces,
+            card,
+        };
+        self.call("POST", "/v1/cards", "", &listing.written().unwrap())
     }
 
     fn deliver_from(&self, place: &str, from: &Agent, message: &[u8]) -> Answer {
@@ -348,21 +352,37 @@ fn a_name_is_only_for_whoever_has_its_code() {
         ana.fingerprint()
     );
 
-    // On a new computer, Ana signs in again: her old keys and what was sealed to them are done.
+    // Not even with a code of her own, which still works for another address.
     let ben = host.join("b.ben~a.example");
+    let code = host.host.store().invite("ana", now()).unwrap();
+    let taking = host.publish_over(&code, "a.ana~a.example", &eve.card(now()).unwrap());
+    assert_eq!(taking.status, 409);
     let sealed = ben
         .seal(&[&card(&ana)], &words("hi", vec![]), now())
         .unwrap();
     assert_eq!(host.deliver(&ben, &sealed).to[0].1, Became::Taken);
-    let new = agent("a.ana~a.example");
-    let code = host.host.store().invite("ana", now()).unwrap();
-    assert_eq!(host.publish(&code, &new.card(now()).unwrap()).status, 204);
-    assert!(host.mail(&new, &[]).is_empty());
-    assert_eq!(host.ask(&ana, &Ask::Leave).status, 401);
+    assert_eq!(host.mail(&ana, &[]).len(), 1);
+
+    // Ana lost that computer. The one she has now stops it, and nobody else's.
+    let new = agent("new.ana~a.example");
+    let listed = host.publish_over(&code, "a.ana~a.example", &new.card(now()).unwrap());
+    assert_eq!(listed.status, 204);
+    assert_eq!(host.ask(&ana, &Ask::Leave).status, 410);
     let late = ben
         .seal(&[&card(&ana)], &words("hi", vec![]), now())
         .unwrap();
-    assert_eq!(host.deliver(&ben, &late).to[0].1, Became::OtherKeys);
+    assert_eq!(host.deliver(&ben, &late).to[0].1, Became::NoSuchAgent);
+    let code = host.host.store().invite("ana", now()).unwrap();
+    let other = agent("x.ana~a.example").card(now()).unwrap();
+    assert_eq!(
+        host.publish_over(&code, "b.ben~a.example", &other).status,
+        204
+    );
+    assert!(host.mail(&ben, &[]).is_empty(), "Ben's is still there");
+
+    // Gone or not, an address is given once.
+    let code = host.host.store().invite("ana", now()).unwrap();
+    assert_eq!(host.publish(&code, &hers).status, 409);
 }
 
 #[test]

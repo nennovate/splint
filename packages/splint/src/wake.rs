@@ -1,7 +1,7 @@
 //! Bringing an answer back to the session that asked.
 //!
-//! What's said here goes straight into a session, so it's only ever this program's own words with an
-//! address and a thread in them, never what anyone wrote.
+//! What's said here goes straight into a session, so it's only ever this program's own words and a
+//! thread, never what anyone wrote, or an address, which can be made to read like an order.
 
 use std::os::unix::process::parent_id;
 use std::process::exit;
@@ -18,6 +18,7 @@ use crate::{Splint, short};
 const WAITS: Duration = Duration::from_secs(24 * 60 * 60 - 5 * 60);
 const LOOK_FOR_SESSION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(20);
+const SETTLES: Duration = Duration::from_secs(60);
 
 impl Splint {
     /// How many messages nobody has read, in a line. Nothing if there are none.
@@ -50,11 +51,13 @@ impl Splint {
         end_with_session();
         let until = Instant::now() + WAITS;
         while Instant::now() < until {
-            match self.watch(until, || self.heard(session)) {
+            match self.watch(Instant::now() + SETTLES, || self.heard(session)) {
+                Ok(None) => {}
                 Ok(heard) => return Ok(heard),
                 // The line dropped, or the host is restarting.
                 Err(_) => sleep(TRY_AGAIN),
             }
+            self.settle();
         }
         Ok(None)
     }
@@ -71,32 +74,32 @@ impl Splint {
     /// Each message is said once, as it's marked in the same step.
     fn heard(&self, session: &str) -> Result<Option<String>> {
         self.home.change(|work| {
-            let answer: Option<(u64, Id, String)> = work
+            let answer: Option<(u64, Id)> = work
                 .query_row(
-                    "SELECT m.number, m.thread, m.author FROM messages m JOIN threads t USING (thread)
+                    "SELECT m.number, m.thread FROM messages m JOIN threads t USING (thread)
                      WHERE t.session = ? AND m.mine = 0 AND m.number > t.told ORDER BY m.number DESC LIMIT 1",
-                    [session],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-            if let Some((number, thread, author)) = answer {
-                mark(work, Some(&thread), session, number)?;
-                return Ok(Some(format!(
-                    "Splint: {author} answered. The `read` tool shows it, with thread {}.",
-                    short(&thread)
-                )));
-            }
-            let any: Option<(u64, String)> = work
-                .query_row(
-                    "SELECT m.number, m.author FROM messages m JOIN sessions s ON s.session = ?
-                     WHERE m.unread = 1 AND m.number > s.told ORDER BY m.number DESC LIMIT 1",
                     [session],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            let Some((number, author)) = any else { return Ok(None) };
+            if let Some((number, thread)) = answer {
+                mark(work, Some(&thread), session, number)?;
+                return Ok(Some(format!(
+                    "Splint: an answer came. The `read` tool shows it, with thread {}.",
+                    short(&thread)
+                )));
+            }
+            let any: Option<u64> = work
+                .query_row(
+                    "SELECT m.number FROM messages m JOIN sessions s ON s.session = ?
+                     WHERE m.unread = 1 AND m.number > s.told ORDER BY m.number DESC LIMIT 1",
+                    [session],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(number) = any else { return Ok(None) };
             mark(work, None, session, number)?;
-            Ok(Some(format!("Splint: a new message came from {author}. The `read` tool shows it.")))
+            Ok(Some("Splint: a new message came. The `read` tool shows it.".into()))
         })
     }
 

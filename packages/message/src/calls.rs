@@ -232,20 +232,41 @@ pub fn read_addresses(bytes: &[u8]) -> Result<Vec<Address>, Error> {
     Ok(addresses)
 }
 
-/// Two parts, as `POST /v1/cards` and `POST /v1/messages` take them.
-pub fn pair(first: &[u8], second: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::with_capacity(first.len() + second.len() + 8);
-    put_part(&mut out, first)?;
-    put_part(&mut out, second)?;
-    Ok(out)
+/// What `POST /v1/cards` takes: a join code, the address of the agent this one takes over from, each
+/// empty if there's none, and the card to list.
+pub struct Listing<'a> {
+    pub code: &'a str,
+    pub replaces: &'a str,
+    pub card: &'a [u8],
 }
 
-/// A join code, empty if there's none, and the card to list.
-pub fn code_and_card(bytes: &[u8]) -> Result<(&str, &[u8]), Error> {
-    let mut reader = Reader::new(bytes);
-    let (code, card) = (reader.text(MAX_CODE_LEN)?, reader.part(bytes.len())?);
-    reader.finish()?;
-    Ok((code, card))
+impl<'a> Listing<'a> {
+    pub fn written(&self) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        put_part(&mut out, self.code.as_bytes())?;
+        put_part(&mut out, self.replaces.as_bytes())?;
+        put_part(&mut out, self.card)?;
+        Ok(out)
+    }
+
+    pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
+        let mut reader = Reader::new(bytes);
+        let listing = Self {
+            code: reader.text(MAX_CODE_LEN)?,
+            replaces: reader.text(MAX_ADDRESS_LEN)?,
+            card: reader.part(bytes.len())?,
+        };
+        reader.finish()?;
+        Ok(listing)
+    }
+}
+
+/// A sender's card and its message, as `POST /v1/messages` takes them.
+pub fn pair(card: &[u8], message: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::with_capacity(card.len() + message.len() + 8);
+    put_part(&mut out, card)?;
+    put_part(&mut out, message)?;
+    Ok(out)
 }
 
 /// A sender's card and its message.

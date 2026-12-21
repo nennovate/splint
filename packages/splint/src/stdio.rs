@@ -18,6 +18,8 @@ pub fn serve(splint: Splint, project: PathBuf) -> io::Result<()> {
     let splint = Arc::new(splint);
     let project = Arc::new(project);
     let out = Arc::new(Mutex::new(io::stdout()));
+    let settling = splint.clone();
+    thread::spawn(move || settling.settle());
     for line in io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -46,13 +48,14 @@ pub fn serve(splint: Splint, project: PathBuf) -> io::Result<()> {
                     &out,
                     &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                 );
+                splint.settle();
             });
             continue;
         }
         let answer = match method {
             "initialize" => Ok(hello(&input)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(list(matches!(splint.me(), Ok(Some(_))))),
+            "tools/list" => Ok(list(splint.is_listed().unwrap_or_default())),
             _ => Err(json!({ "code": -32601, "message": "there's no such method here" })),
         };
         let answer = match answer {

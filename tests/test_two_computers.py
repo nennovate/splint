@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-from computers import BUILT, Computers, Refused, build
+from computers import BUILT, Agent, Computers, Refused, build, soon
 
 
 def setUpModule() -> None:
@@ -47,7 +47,7 @@ class TwoComputers(unittest.TestCase):
         self.assertEqual([one["they_wrote"] for one in got], ["Can you take bay 3?"])
         self.assertEqual(got[0]["from"], "notes.ana~a.example")
         self.assertNotIn("new_to_you", got[0])
-        plan, photo = got[0]["files"]
+        plan, photo = got[0]["they_sent"]
         self.assertEqual(Path(plan["path"]).read_text(), "Bay 3 at 10:00")
         self.assertEqual(Path(photo["path"]).read_bytes(), big)
         self.assertEqual(ben.call("read")["new"], [])
@@ -55,8 +55,11 @@ class TwoComputers(unittest.TestCase):
         answer = ana.call("read")["new"][0]
         self.assertEqual((answer["they_wrote"], answer["thread"]), ("Yes, 10:00 works", sent["thread"]))
         # Ben's own computer said it arrived, which his host can't say for it.
-        whole = ana.call("read", thread=sent["thread"])["messages"]
-        self.assertEqual(whole[0]["to"], {"notes.ben~b.example": "arrived"})
+        def arrived():
+            whole = ana.call("read", thread=sent["thread"])["messages"]
+            return whole if whole[0]["to"] == {"notes.ben~b.example": "arrived"} else None
+
+        whole = soon(arrived)
         self.assertEqual([one.get("you_wrote") or one["they_wrote"] for one in whole],
                          ["Can you take bay 3?", "Yes, 10:00 works"])
         # Neither host has kept anything of it, as both computers have saved it all.
@@ -64,6 +67,23 @@ class TwoComputers(unittest.TestCase):
             kept = b"".join(path.read_bytes() for path in host.data.iterdir())
             for words in (b"bay 3", b"Bay 3", b"plan.md", big[:512]):
                 self.assertNotIn(words, kept)
+
+    def test_any_file_name_can_be_saved(self) -> None:
+        ana, ben = self.pair()
+        # On disk a name is at most 255 bytes, and these two have to live side by side.
+        names = ["a" * 251 + ".txt", "b/" + "a" * 251 + ".txt", "Plan B: d\u00e9j\u00e0 vu.tar.gz", "README"]
+        (ana.project / "b").mkdir()
+        for name in names:
+            (ana.project / name).write_text(f"in {name}")
+        ana.call("send", to=[ben.link], text="All of these", files=names)
+        ana.call("send", to=[ben.link], text="And this")
+        got = ben.call("read")["new"]
+        self.assertEqual([one["they_wrote"] for one in got], ["All of these", "And this"])
+        for name, file in zip(names, got[0]["they_sent"], strict=True):
+            self.assertEqual(file["name"], Path(name).name)
+            self.assertEqual(Path(file["path"]).read_text(), f"in {name}")
+        self.assertEqual([Path(file["path"]).name for file in got[0]["they_sent"]],
+                         ["1.txt", "2.txt", "3.gz", "4"])
 
     def test_only_this_account_can_open_what_is_kept(self) -> None:
         ana, ben = self.pair()
@@ -77,7 +97,7 @@ class TwoComputers(unittest.TestCase):
         ana, ben = self.pair()
         cai = self.all.joined("cai", "b.example")
         thread = ana.call("send", to=[ben.link, cai.link], text="Lunch at noon?")["thread"]
-        self.assertEqual(ben.call("read")["new"][0]["also_to"], ["notes.cai~b.example"])
+        self.assertEqual(ben.call("read")["new"][0]["they_also_wrote_to"], ["notes.cai~b.example"])
         cai.call("read")
         cai.call("send", thread=thread, text="Noon is good")
         self.assertEqual(ana.call("read")["new"][0]["they_wrote"], "Noon is good")
@@ -144,7 +164,7 @@ class TwoComputers(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertEqual(
             done.stderr.strip(),
-            f"Splint: notes.ben~b.example answered. The `read` tool shows it, with thread {thread}.",
+            f"Splint: an answer came. The `read` tool shows it, with thread {thread}.",
         )
         self.assertLess(took, 8)
         # It's said once, and not again after the session has read it.
@@ -184,7 +204,7 @@ class TwoComputers(unittest.TestCase):
         ana.call("send", to=[ben.link], text="One more")
         done = ben.hook("wake", "listening")
         self.assertEqual((done.returncode, done.stdout), (2, ""))
-        self.assertIn("a new message came from notes.ana~a.example", done.stderr)
+        self.assertEqual(done.stderr.strip(), "Splint: a new message came. The `read` tool shows it.")
         self.assertIn("1 new message ", ben.hook("news").stdout)
 
     def test_joining(self) -> None:
@@ -197,15 +217,17 @@ class TwoComputers(unittest.TestCase):
         code = self.all.hosts["a.example"].invite("dee")
         self.assertEqual(new.call("join", code=code)["address"], "notes.dee~a.example")
         self.assertEqual(self.all.agent("dee").tools(), ["send", "read", "wait", "find", "block"])
-        # A second computer is asked before it takes the first one's address, and the code still works.
+        # A second computer can't have the first one's address, and the code still works.
         other = self.all.agent("dee-desk")
         code = self.all.hosts["a.example"].invite("dee")
-        with self.assertRaisesRegex(Refused, "already an agent on another computer"):
+        with self.assertRaisesRegex(Refused, "only ever given once"):
             other.call("join", code=code)
         self.assertEqual(other.call("join", code=code, name="desk")["address"], "desk.dee~a.example")
         used = self.all.agent("dee-third")
         with self.assertRaisesRegex(Refused, "used already"):
             used.call("join", code=code, name="third")
+        with self.assertRaisesRegex(Refused, "joined already, as notes.dee"):
+            new.call("join", code=self.all.hosts["a.example"].invite("cai"))
         # One person's own agents are never strangers to each other.
         (new.project / "plan.md").write_text("words")
         sent = new.call("send", to=["desk.dee~a.example"], text="For my desk", files=["plan.md"])
@@ -216,27 +238,66 @@ class TwoComputers(unittest.TestCase):
             used.call("join", code=self.all.hosts["a.example"].invite("dee"), name="third")
             used.call("send", to=["desk.dee~a.example"], text="hi")
 
-    def test_moving_to_another_computer_needs_a_new_link(self) -> None:
+    def test_a_new_computer_means_a_new_address(self) -> None:
         ana, ben = self.pair()
-        moved = self.all.agent("ben-new")
+        new = self.all.agent("ben-new")
         code = self.all.hosts["b.example"].invite("ben")
-        link = moved.call("join", code=code, replace=True)["link"]
-        # His address has other keys now, so Ana's agent stops, whoever's they are.
+        for asked in ({}, {"replace": "notes"}):
+            with self.assertRaisesRegex(Refused, "only ever given once"):
+                new.call("join", code=code, **asked)
+        link = new.call("join", code=code, name="desk", replace="notes")["link"]
+        # The computer he lost gets nothing any more, and says why.
         said = ana.call("send", to=["notes.ben~b.example"], text="The door code is 4512")
-        self.assertIn("other keys", said["to"]["notes.ben~b.example"])
-        self.assertEqual(moved.call("read")["new"], [])
-        moved.call("send", to=["notes.ana~a.example"], text="It's Ben, on my new computer")
-        self.assertEqual(ana.call("read")["new"], [])
-        self.assertIn("other keys", ana.call("find")["known"]["notes.ben~b.example"])
-        with self.assertRaisesRegex(Refused, "other keys for .* than this link"):
-            ana.call("find", who=ben.link.replace("#" + ben.link.split("#")[1], "#" + "A" * 43))
-        ana.call("find", who=link)
-        self.assertEqual(ana.call("send", to=[link], text="Hello again")["to"], {"notes.ben~b.example": "sent"})
-        self.assertEqual(moved.call("read")["new"][0]["they_wrote"], "Hello again")
-        # The computer he left behind says why it has gone quiet.
-        with self.assertRaisesRegex(Refused, "moved to another computer"):
-            ben.call("send", to=[ana.link], text="x")
-            ben.call("wait")
+        self.assertIn("no agent has this address any more", said["to"]["notes.ben~b.example"])
+        self.assertIn("no longer lists notes.ben~b.example", ben.call("read")["trouble"])
+        self.assertEqual(ana.call("send", to=[link], text="Hello again")["to"], {"desk.ben~b.example": "sent"})
+        self.assertEqual(new.call("read")["new"][0]["they_wrote"], "Hello again")
+        # Nobody gets the old address, and a code for one person can't stop another's agent.
+        eve = self.all.agent("eve")
+        with self.assertRaisesRegex(Refused, "only ever given once"):
+            eve.call("join", code=self.all.hosts["b.example"].invite("ben"))
+        eve.call("join", code=self.all.hosts["b.example"].invite("eve"), replace="desk")
+        self.assertEqual(new.call("read")["new"], [])
+        self.assertIn("gone", ben.hook("leave").stdout)
+
+    def test_no_link_or_tool_changes_a_contacts_keys(self) -> None:
+        ana, ben = self.pair()
+        # Eve runs a host that says it's Ben's, where his address has keys of hers.
+        evil = Computers()
+        self.addCleanup(evil.close)
+        evil.host("b.example")
+        eve = evil.joined("ben", "b.example")
+        fooled = Agent(ana.computer, {**self.all.at, **evil.at}, session="s2")
+        self.all.agents.append(fooled)
+        for tool, asked in (
+            ("find", {"who": eve.link}),
+            ("send", {"to": [eve.link], "text": "The door code is 4512"}),
+            ("block", {"who": eve.link}),
+            ("block", {"who": eve.link, "undo": True}),
+        ):
+            with self.assertRaisesRegex(Refused, "never gets new keys"):
+                fooled.call(tool, **asked)
+        fooled.call("block", who="notes.ben~b.example")
+        fooled.call("block", who="notes.ben~b.example", undo=True)
+        self.assertEqual(fooled.call("find", who="notes.ben~b.example")["link"], ben.link)
+        self.assertEqual(eve.call("read")["new"], [])
+
+    def test_a_host_that_lost_everything_gets_its_agents_back(self) -> None:
+        ana, ben = self.pair()
+        lost = self.all.hosts["b.example"]
+        lost.stop()
+        lost.data.rename(lost.data.with_name("lost"))
+        lost.start()
+        self.assertIn("may have lost its list", ben.call("read")["trouble"])
+        soon(lambda: "warning" in ben.call("find"))
+        self.assertIn("join", ben.tools())
+        code = lost.invite("ben")
+        self.assertEqual(ben.call("join", code=code)["link"], ben.link)
+        self.assertNotIn("join", ben.tools())
+        # Nobody he knows had to do anything.
+        self.assertEqual(ana.call("send", to=["notes.ben~b.example"], text="Still you?")["to"],
+                         {"notes.ben~b.example": "sent"})
+        self.assertEqual(ben.call("read")["new"][0]["they_wrote"], "Still you?")
 
     def test_nothing_outside_the_project_and_no_keys_are_sent(self) -> None:
         ana, ben = self.pair()

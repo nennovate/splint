@@ -2,14 +2,13 @@
 //! got, in one folder only this account can open.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use splint_message::is_safe_name;
 
 use crate::trouble::{Result, Trouble};
 
@@ -106,39 +105,28 @@ impl Home {
         }
     }
 
-    /// Saves a file someone sent, in a folder of `message`'s own, and says where. Nothing already there
-    /// is written over.
-    pub fn save(&self, message: &str, name: &str, bytes: &[u8]) -> Result<PathBuf> {
-        if !is_safe_name(name) {
-            return Err(Trouble::Format(splint_message::Error::Malformed));
-        }
+    /// Saves the `nth` file of a message, in a folder of the message's own, and says where. Its name on
+    /// disk is a number, as someone else picked its real one, and only the kind of file is kept from it.
+    /// Trying the same message again writes over what a stopped try left.
+    pub fn save(&self, message: &str, nth: usize, name: &str, bytes: &[u8]) -> Result<PathBuf> {
         let folder = self.folder.join("files").join(message);
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&folder)?;
-        // Two files can share a name, and on some disks `A` and `a` are the same one.
-        for nth in 1..=100 {
-            let path = folder.join(if nth == 1 {
-                name.to_owned()
-            } else {
-                format!("{nth}-{name}")
-            });
-            let made = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path);
-            match made {
-                Ok(mut file) => {
-                    file.write_all(bytes)?;
-                    file.sync_all()?;
-                    return Ok(path);
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err(Trouble::Disk("too many files share a name".into()))
+        let kind = name.rsplit_once('.').map(|(_, kind)| kind);
+        let kind = kind.filter(|kind| {
+            (1..=10).contains(&kind.len()) && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        });
+        let path = folder.join(kind.map_or(nth.to_string(), |kind| format!("{nth}.{kind}")));
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(path)
     }
 }

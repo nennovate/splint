@@ -13,8 +13,8 @@ use crate::file::once;
 use crate::message::key_info;
 use crate::{
     Address, Agent, Ask, Became, Body, Card, Delivered, Error, FileRef, Fingerprint, Id, Listed,
-    MAX_AGE_SECS, MAX_AHEAD_SECS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, MAX_RECIPIENTS,
-    MAX_TEXT_BYTES, Message, Opened, Request, card_and_message, code_and_card, is_safe_name,
+    Listing, MAX_AGE_SECS, MAX_AHEAD_SECS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGE_BYTES,
+    MAX_RECIPIENTS, MAX_TEXT_BYTES, Message, Opened, Request, card_and_message, is_safe_name,
     open_file, pair, read_mail, seal_file, write_mail,
 };
 
@@ -579,11 +579,21 @@ fn a_host_and_a_program_read_each_other() {
     for cut in 0..written.len() {
         assert!(Delivered::read(&written[..cut]).is_err());
     }
-    let both = pair(b"code", b"card").unwrap();
-    assert_eq!(code_and_card(&both), Ok(("code", b"card".as_slice())));
+    let listing = Listing {
+        code: "code",
+        replaces: "",
+        card: b"card",
+    };
+    let written = listing.written().unwrap();
+    let read = Listing::read(&written).unwrap();
+    assert_eq!(
+        (read.code, read.replaces, read.card),
+        ("code", "", b"card".as_slice())
+    );
+    let both = pair(b"card", b"message").unwrap();
     assert_eq!(
         card_and_message(&both),
-        Ok((b"code".as_slice(), b"card".as_slice()))
+        Ok((b"card".as_slice(), b"message".as_slice()))
     );
     let waiting = write_mail(&[(7, b"sealed".to_vec())]).unwrap();
     assert_eq!(read_mail(&waiting), Ok(vec![(7, b"sealed".as_slice())]));

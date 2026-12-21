@@ -48,10 +48,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         [] => run(),
         ["invite", person] if is_name(person) => {
             let store = store()?;
+            if store.signs_in(person)? {
+                return Err(format!(
+                    "someone who signed in here has the name {person}, and gets their own codes at \
+                     https://{}/join. Invite this person under another name",
+                    domain()?
+                )
+                .into());
+            }
             for agent in store.agents_of(person)? {
                 writeln!(
                     out,
-                    "{agent} is theirs already, and this code can replace its keys"
+                    "{agent} is here already, and whoever has this code can stop it"
                 )?;
             }
             // Whole, so it's all anyone has to paste to their agent.

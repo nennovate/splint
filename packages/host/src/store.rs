@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use splint_message::{
-    Address, Became, Card, Delivered, Fingerprint, Listed, MAX_AGE_SECS, Message,
+    Address, Became, Card, Delivered, Fingerprint, Listed, Listing, MAX_AGE_SECS, Message,
 };
 
 use crate::limits::{
@@ -25,6 +25,7 @@ CREATE TABLE people (subject TEXT PRIMARY KEY, person TEXT NOT NULL UNIQUE) STRI
 CREATE TABLE agents (address TEXT PRIMARY KEY, person TEXT NOT NULL, fingerprint BLOB NOT NULL,
     made INTEGER NOT NULL, card BLOB NOT NULL) STRICT, WITHOUT ROWID;
 CREATE INDEX agents_person ON agents (person);
+CREATE TABLE given (address TEXT PRIMARY KEY, person TEXT NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE senders (agent TEXT NOT NULL REFERENCES agents ON DELETE CASCADE, fingerprint BLOB NOT NULL,
     take INTEGER NOT NULL, PRIMARY KEY (agent, fingerprint)) STRICT, WITHOUT ROWID;
 CREATE TABLE messages (number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,6 +48,8 @@ pub enum CardRefused {
     Code,
     #[error("a newer card is listed already")]
     Older,
+    #[error("this address was given out already, and none is given twice")]
+    Given,
     #[error("this person has as many agents here as a host takes")]
     TooMany,
 }
@@ -126,7 +129,17 @@ impl Store {
             .optional()
     }
 
-    /// Gives someone who signed in the name they picked, unless anyone has it, or was invited under it.
+    /// Whether someone who signed in has this name, so that only their own sign-in makes codes for it.
+    pub fn signs_in(&self, person: &str) -> rusqlite::Result<bool> {
+        self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM people WHERE person = ?)",
+            [person],
+            |row| row.get(0),
+        )
+    }
+
+    /// Gives someone who signed in the name they picked, unless anyone ever had it, or is invited under
+    /// it.
     pub fn name_person(&self, subject: &str, person: &str, now: u64) -> rusqlite::Result<Person> {
         if KEPT_BACK.contains(&person) || self.kept_back.iter().any(|name| name == person) {
             return Ok(Person::Taken);
@@ -134,7 +147,7 @@ impl Store {
         let named = self.db().execute(
             "INSERT INTO people SELECT ?1, ?2
              WHERE NOT EXISTS (SELECT 1 FROM people WHERE subject = ?1 OR person = ?2)
-             AND NOT EXISTS (SELECT 1 FROM agents WHERE person = ?2)
+             AND NOT EXISTS (SELECT 1 FROM given WHERE person = ?2)
              AND NOT EXISTS (SELECT 1 FROM codes WHERE person = ?2 AND until > ?3)",
             params![subject, person, now],
         )?;
@@ -198,12 +211,12 @@ impl Store {
             .collect()
     }
 
-    /// Lists `card`. New keys for an address need a code, and newer details of the same keys don't.
+    /// Lists `card`. A new address needs a code, and a newer card with the same keys doesn't. An address
+    /// never gets other keys: it's given once, and stays given when its agent is gone.
     pub fn publish(
         &self,
-        code: &str,
+        listing: &Listing<'_>,
         card: &Card,
-        bytes: &[u8],
         now: u64,
     ) -> rusqlite::Result<Result<(), CardRefused>> {
         let mut db = self.db();
@@ -224,32 +237,42 @@ impl Store {
         } else {
             let used = work.execute(
                 "DELETE FROM codes WHERE hash = ? AND person = ? AND until > ?",
-                params![hash(code), person, now],
+                params![hash(listing.code), person, now],
             )?;
             if used == 0 {
                 return Ok(Err(CardRefused::Code));
             }
+            let given = work.execute(
+                "INSERT OR IGNORE INTO given VALUES (?, ?)",
+                [address, person],
+            )?;
+            if given == 0 {
+                return Ok(Err(CardRefused::Given));
+            }
+            // The code speaks for this person alone, so only an agent of theirs can go.
+            work.execute(
+                "DELETE FROM agents WHERE address = ? AND person = ?",
+                [listing.replaces, person],
+            )?;
+            drop_loose_files(&work)?;
             let agents: u64 = work.query_row(
-                "SELECT count(*) FROM agents WHERE person = ? AND address <> ?",
-                [person, address],
+                "SELECT count(*) FROM agents WHERE person = ?",
+                [person],
                 |row| row.get(0),
             )?;
             if agents >= AGENTS_EACH {
                 return Ok(Err(CardRefused::TooMany));
             }
-            // What's waiting is sealed to keys the agent no longer has.
-            work.execute("DELETE FROM messages WHERE agent = ?", [address])?;
-            drop_loose_files(&work)?;
         }
         work.execute(
             "INSERT INTO agents VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (address) DO UPDATE
-             SET fingerprint = ?3, made = ?4, card = ?5",
+             SET made = ?4, card = ?5",
             params![
                 address,
                 person,
                 card.fingerprint().to_bytes(),
                 card.made(),
-                bytes
+                listing.card
             ],
         )?;
         work.commit()?;

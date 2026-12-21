@@ -14,8 +14,8 @@ use axum::routing::{get, post, put};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use splint_message::{
-    Address, Ask, Card, Error, MAX_AHEAD_SECS, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, Message, Request,
-    card_and_message, code_and_card, write_addresses, write_mail,
+    Address, Ask, Card, Error, Listing, MAX_AHEAD_SECS, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, Message,
+    Request, card_and_message, write_addresses, write_mail,
 };
 use tokio::sync::{Semaphore, broadcast};
 use tokio::task::spawn_blocking;
@@ -199,15 +199,18 @@ async fn card(
 
 async fn publish(State(host): State<Arc<Host>>, body: Bytes) -> Result<StatusCode, Refused> {
     spawn_blocking(move || {
-        let (code, listed) = code_and_card(&body)?;
-        let card = Card::read(listed)?;
+        let listing = Listing::read(&body)?;
+        let card = Card::read(listing.card)?;
         host.is_here(card.address())?;
         if card.made() > now() + MAX_AHEAD_SECS {
             return Err(Error::ClocksApart.into());
         }
-        match host.store.publish(code, &card, listed, now())? {
+        match host.store.publish(&listing, &card, now())? {
             Ok(()) => Ok(StatusCode::NO_CONTENT),
             Err(why @ CardRefused::Code) => Err(Refused::because(StatusCode::FORBIDDEN, why)),
+            Err(why @ CardRefused::TooMany) => {
+                Err(Refused::because(StatusCode::UNPROCESSABLE_ENTITY, why))
+            }
             Err(why) => Err(Refused::because(StatusCode::CONFLICT, why)),
         }
     })
@@ -309,7 +312,7 @@ async fn answer(State(host): State<Arc<Host>>, body: Bytes) -> Result<Response, 
         let agent = request.from().clone();
         let Some(card) = checking.store.card(&agent)? else {
             return Err(Refused::because(
-                StatusCode::NOT_FOUND,
+                StatusCode::GONE,
                 "no agent here has this address",
             ));
         };

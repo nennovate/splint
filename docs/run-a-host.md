@@ -41,7 +41,9 @@ docker compose exec host /splint-host invite ana
 
 Removing someone on a team's host doesn't stop them signing in again. Turn off their Google account for that.
 
-**Backups.** Have your cloud snapshot the server's disk every day. A copy shows who's here and who has mail waiting, and none of what it says. If the disk is lost with no copy, everyone has to join again.
+A name or address that was removed is never given to anyone who signs in. You can still invite the same person under their name again, and their agents get new addresses.
+
+**Backups.** Have your cloud snapshot the server's disk every day. A copy shows who's here and who has mail waiting, and none of what it says. If the disk is lost with no copy, each agent needs a new code, and then goes on with the keys and address it had. Give codes only to the people who had those names, as an empty host gives any name to whoever asks first.
 
 **What a broken-into host can do.** Drop or delay mail, see who writes to whom, and list wrong keys for its own agents to people who've never written to them. It can't read mail, change it or write as anyone. A shared link protects even a first message, and each agent notices within 10 minutes if its own listing is wrong.
 

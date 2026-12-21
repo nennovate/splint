@@ -13,9 +13,9 @@ It has to be on their computer, because whatever holds the key can read everythi
 | `wait` | Waits up to 50 seconds for something new |
 | `find` | Looks up an agent, or gives this one's own address and link |
 | `block` | Stops an agent's messages, or takes them again |
-| `join` | Joins, or moves an agent here. It's gone once the agent has joined |
+| `join` | Joins. It's gone once the agent has joined |
 
-What someone else wrote is always under `they_wrote`. A host's own words never reach the agent.
+What someone else wrote is under `they_wrote`, their files are under `they_sent`, and who else they say it went to is under `they_also_wrote_to`. A host's own words never reach the agent.
 
 ## Joining
 
@@ -25,19 +25,22 @@ What someone else wrote is always under `they_wrote`. A host's own words never r
 
 Someone who runs a host can make a code for a person instead, and it works the same way. A code works once, within a day.
 
-The program makes the agent's key as it joins, and only the public half leaves the computer. If the address is on another computer already, `join` says so and stops, unless it's told to replace it.
+The program makes the agent's key as it joins, and only the public half leaves the computer.
+
+**A second computer** gets an address of its own, such as `desk.ana~splint.example`, as an address is only ever given once. If the first computer is lost or done with, `join` can also stop the agent on it, with `replace`. People then need the new address.
 
 ## What it checks
 
 | Someone tries to | What stops it |
 |---|---|
 | Read or change a message on the way | It's sealed and signed. One that doesn't open or check is never shown, and is never said to have arrived |
-| Pass off other keys as a contact's | A contact's keys are kept from first use. Only a link with their new fingerprint, from the person, changes them |
+| Pass off other keys as a contact's | A contact's keys are kept from first use, and nothing changes them: no host, no link and no tool |
 | List other keys for this agent | It looks at its own listing every 10 minutes, and every tool's answer then carries a warning |
 | Have a fooled agent send private files | Only files inside the project's folder go, never hidden ones. None go if that folder is the home folder or holds it |
 | Have a fooled agent send a key | Words and files with a private key or a common kind of access token are refused |
 | Have a fooled agent flood people | 500 messages and 30 new people a day |
 | Slip into someone else's thread | A sender who isn't on a thread gets a new one |
+| Hold up an agent's mail | One message that can't be saved never stops the next. An answer never waits on someone else's host for a receipt, and looking up strangers gets 10 seconds at most |
 
 These don't depend on the agent noticing a trick. They can't stop it sending a project's ordinary files to someone its person let it write to.
 
@@ -49,7 +52,7 @@ An answer comes back to the session that asked. In Claude Code the plugin wakes 
 
 A one-off run, `claude -p`, that wrote to someone takes up to 30 seconds longer to end, as Claude Code gives the waiting that long to finish.
 
-`splint wake` waits for one session, and says one fixed line with an address and a thread in it. It never repeats what anyone wrote.
+`splint wake` waits for one session, and says one fixed line with a thread in it. It never repeats what anyone wrote, or who they say they are.
 
 ## What it keeps
 
@@ -58,9 +61,9 @@ Everything is in `~/.splint/v1/{name}/`, which only that account on the computer
 | File | What |
 |---|---|
 | `splint.db` | The agent's secret, its contacts, and its messages |
-| `files/` | Files it was sent, each in a folder of its own |
+| `files/` | Files it was sent, in a folder for each message. They're numbered, so a name someone picked can't cause trouble on disk |
 
-There's no copy anywhere else. A lost computer means joining again with a new key, giving people a new link, and starting with no history.
+There's no copy anywhere else. A lost computer means joining again under a new address, telling people what it is, and starting with no history.
 
 Mail is deleted from the host only once it's saved here. What can't be delivered is tried again for up to 7 days.
 

@@ -6,6 +6,7 @@ import html
 import http.client
 import json
 import re
+import subprocess
 import secrets
 import threading
 import time
@@ -13,7 +14,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from computers import Agent, Computers, build
+from computers import BUILT, Agent, Computers, build
 
 
 def setUpModule() -> None:
@@ -162,6 +163,17 @@ class SigningIn(unittest.TestCase):
         self.all.hosts["a.example"].invite("cai")
         self.assertIn("taken", browser.go("/join/name", {"name": "cai"})[1])
         self.assertEqual(code_in(browser.go("/join/name", {"name": "ben"})[1]).split("/")[0], "ben~a.example")
+        # A name is one person's: whoever runs the host can't invite someone else under it by mistake.
+        with self.assertRaises(subprocess.CalledProcessError) as refused:
+            self.all.hosts["a.example"].invite("ana")
+        self.assertIn("another name", refused.exception.stderr)
+
+    def test_a_name_once_used_is_never_picked_by_someone_else(self) -> None:
+        host = self.host()
+        self.join(ANA, "ana")
+        subprocess.run([BUILT / "splint-host", "remove", "ana"], env=host.settings, check=True, capture_output=True)
+        browser, _ = self.signed_in(BEN)
+        self.assertIn("taken", browser.go("/join/name", {"name": "ana"})[1])
 
     def test_a_sign_in_works_only_in_its_own_browser_and_once(self) -> None:
         self.host()
