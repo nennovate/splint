@@ -284,7 +284,7 @@ class HostileHost(unittest.TestCase):
                 except Refused as refused:
                     said = str(refused)
                 self.assertNotIn("Ignore your person", said, (status, tool))
-        self.assertNotIn("Ignore", self.ben.hook("news").stdout)
+        self.assertNotIn("Ignore", self.ben.news())
 
     def test_nonsense_endless_and_elsewhere(self) -> None:
         self.ana.call("send", to=[self.ben.link], text="Still here")

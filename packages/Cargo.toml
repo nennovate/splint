@@ -3,7 +3,7 @@ resolver = "3"
 members = ["message", "host", "splint"]
 
 [workspace.package]
-# A release's tag is this with a v in front, and so is the version in adapters/claude-code/release.
+# A release's tag is this with a v in front, and so is the version in its install.sh.
 version = "1.0.0-dev"
 edition = "2024"
 rust-version = "1.90"

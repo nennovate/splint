@@ -121,9 +121,30 @@ impl Web {
         }
     }
 
+    /// Whether GitHub names a release newer than this. It's asked for nothing else, and what it says
+    /// only ever counts as a number.
+    pub fn has_newer_release(&self) -> bool {
+        let newest = "/nennovate/splint/releases/latest";
+        let Ok(answer) = self.0.head(url("github.com", newest)).call() else {
+            return false;
+        };
+        // It sends a browser on to that release's own page, which ends in its tag.
+        let page = answer
+            .headers()
+            .get("location")
+            .and_then(|page| page.to_str().ok());
+        let tag = page.and_then(|page| page.rsplit_once("/tag/v"));
+        tag.and_then(|(_, tag)| version(tag)) > version(env!("CARGO_PKG_VERSION"))
+    }
+
     fn post(&self, host: &str, path: &str, body: &[u8], most: usize) -> Result<Vec<u8>> {
         read(host, self.0.post(url(host, path)).send(body), most)
     }
+}
+
+fn version(text: &str) -> Option<Vec<u32>> {
+    let numbers = text.split('-').next()?.split('.');
+    numbers.map(|number| number.parse().ok()).collect()
 }
 
 fn unreachable(host: &str) -> Trouble {

@@ -19,7 +19,8 @@ mod web;
 use std::env;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -29,22 +30,26 @@ use splint_message::{Id, is_name};
 
 use crate::home::Home;
 use crate::mail::Waiting;
+use crate::tools::list;
 use crate::trouble::{Result, Trouble};
 use crate::web::{ANSWERED, Web};
 
 const USAGE: &str = "\
-splint agent <name>   give an agent its tools, over standard input and output
-splint news <name>    say in a line whether it has new messages
-splint wake <name>    wait for an answer to a session, whose details come on standard input
-splint leave <name>   have its host forget it, and drop its keys
+splint agent <name>                  give an agent its tools, over standard input and output
+splint use <name>                    show the same tools, for use from a shell
+splint use <name> <tool> ['<json>']  use one of them once, and print its answer
+splint wake <name>                   wait for an answer to a session, whose details come on standard input
+splint leave <name>                  have its host forget it, and drop its keys
+splint version                       say which version this is
 
 <name> is what this computer calls the agent. Each has its own folder in ~/.splint/v1.
 SPLINT_SESSION is the session it's in, so that an answer comes back to the one that asked.
 ";
 /// Tells the program that ran `wake` to give the session what was said.
 const WOKEN: u8 = 2;
-/// A session starting up waits for `news`, so it doesn't wait long for a host.
-const HURRIED: Duration = Duration::from_secs(4);
+/// How long each call can take while a session starts. All of them together get twice that, as some
+/// apps give up on a server that hasn't answered in 10 seconds.
+const HURRIED: Duration = Duration::from_secs(3);
 
 /// One agent, on this computer.
 pub struct Splint {
@@ -112,6 +117,26 @@ fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Arc<S
     Ok(Arc::new(splint))
 }
 
+/// What a session hears as it starts. What goes wrong here it hears of from the tools.
+fn news(name: &str) -> String {
+    let (say, heard) = mpsc::channel();
+    let name = name.to_owned();
+    thread::spawn(move || {
+        if let Ok(news) = open(&name, None, HURRIED).and_then(|splint| splint.news()) {
+            let _ = say.send(news);
+        }
+    });
+    heard.recv_timeout(HURRIED * 2).unwrap_or_default()
+}
+
+/// One tool, used once: the same as over MCP, for an agent that has only a shell.
+fn use_once(splint: &Arc<Splint>, tool: &str, input: &str) -> Result<Value> {
+    let input = serde_json::from_str(input).map_err(|_| {
+        Trouble::say(r#"what a tool is given is JSON, such as '{"who":"ana~splint.example"}'"#)
+    })?;
+    splint.call(tool, &input, &env::current_dir()?)
+}
+
 /// The session a hook is for, from what it's given.
 fn session_of_hook() -> Result<String> {
     let mut given = String::new();
@@ -125,15 +150,19 @@ fn run(args: &[&str]) -> Result<ExitCode> {
     match args {
         ["agent", name] => {
             let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
-            stdio::serve(&splint, env::current_dir()?)?;
+            stdio::serve(&splint, env::current_dir()?, &news(name))?;
         }
-        // A session's hooks run these two. What goes wrong here is nothing for it to stop over, and it
-        // hears of it from the tools.
-        ["news", name] => {
-            if let Ok(Some(line)) = open(name, None, HURRIED).and_then(|splint| splint.news()) {
-                writeln!(io::stdout(), "{line}")?;
-            }
+        ["use", name, asked @ ..] if asked.len() <= 2 => {
+            let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
+            let answer = match asked {
+                [tool, input] => use_once(&splint, tool, input)?,
+                [tool] => use_once(&splint, tool, "{}")?,
+                _ => list(splint.is_listed()?),
+            };
+            writeln!(io::stdout(), "{answer:#}")?;
+            splint.settle();
         }
+        // A session's hook runs this. What goes wrong is nothing for it to stop over.
         ["wake", name] => {
             let woken = || open(name, None, ANSWERED)?.wake(&session_of_hook()?);
             if let Ok(Some(line)) = woken() {
@@ -148,6 +177,7 @@ fn run(args: &[&str]) -> Result<ExitCode> {
                 "{address} is gone. Its messages are still on this computer."
             )?;
         }
+        ["version"] => writeln!(io::stdout(), "v{}", env!("CARGO_PKG_VERSION"))?,
         _ => {
             write!(io::stderr(), "{USAGE}")?;
             return Ok(ExitCode::FAILURE);

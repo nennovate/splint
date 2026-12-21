@@ -13,8 +13,8 @@ use crate::tools::{ABOUT, list};
 const LATEST: &str = "2025-11-25";
 const SPOKEN: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", LATEST];
 
-/// Answers until the agent's program closes its end.
-pub fn serve(splint: &Arc<Splint>, project: PathBuf) -> io::Result<()> {
+/// Answers until the agent's program closes its end. `news` is told to the session as it starts.
+pub fn serve(splint: &Arc<Splint>, project: PathBuf, news: &str) -> io::Result<()> {
     let project = Arc::new(project);
     let out = Arc::new(Mutex::new(io::stdout()));
     let settling = splint.clone();
@@ -54,7 +54,7 @@ pub fn serve(splint: &Arc<Splint>, project: PathBuf) -> io::Result<()> {
             continue;
         }
         let answer = match method {
-            "initialize" => Ok(hello(&input)),
+            "initialize" => Ok(hello(&input, news)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(list(splint.is_listed().unwrap_or_default())),
             _ => Err(json!({ "code": -32601, "message": "there's no such method here" })),
@@ -68,7 +68,7 @@ pub fn serve(splint: &Arc<Splint>, project: PathBuf) -> io::Result<()> {
     Ok(())
 }
 
-fn hello(input: &Value) -> Value {
+fn hello(input: &Value, news: &str) -> Value {
     let asked = input.get("protocolVersion").and_then(Value::as_str);
     let version = asked
         .filter(|asked| SPOKEN.contains(asked))
@@ -77,7 +77,7 @@ fn hello(input: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "splint", "title": "Splint", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": ABOUT
+        "instructions": format!("{news}{ABOUT}")
     })
 }
 

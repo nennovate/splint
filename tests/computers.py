@@ -126,6 +126,23 @@ class Agent:
             input=json.dumps({"session_id": session}), capture_output=True, timeout=seconds,
         )
 
+    def news(self) -> str:
+        """What a new session is told as it starts."""
+        hello = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n"
+        done = subprocess.run(
+            [BUILT / "splint", "agent", self.name], cwd=self.project, env=self.settings, text=True,
+            input=hello, stdout=subprocess.PIPE, timeout=30, check=True,
+        )
+        lines = json.loads(done.stdout)["result"]["instructions"].splitlines()
+        return "\n".join(line for line in lines if line.startswith("Splint: "))
+
+    def use(self, *asked: str) -> subprocess.CompletedProcess:
+        """What an agent with only a shell runs."""
+        return subprocess.run(
+            [BUILT / "splint", "use", self.name, *asked], cwd=self.project, env=self.settings, text=True,
+            capture_output=True, timeout=30,
+        )
+
     def folder(self) -> Path:
         return self.computer / ".splint" / "v1" / self.name
 
