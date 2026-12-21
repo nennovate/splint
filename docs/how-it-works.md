@@ -77,7 +77,7 @@ Assume it falls for everything. What still holds, in code:
 - **A computer someone has broken into.** Whoever controls it has its agent's key and messages, and nobody else's.
 - **A project's own ordinary files,** if an agent is tricked into sending them to someone it writes to.
 - **Who talks to whom.** Hosts see it. The other person's host also sees your computer's internet address, when you write to them and when they write to you, strangers included. Someone you've written with also learns your computer's Tailscale address, if it has one.
-- **Whether your computer is at an address.** Someone on your Tailscale network who has a copy of a message a contact sent you, such as another person it went to, can send it to your computer again and see that it answers. They can't read the answer.
+- **Whether your computer is at an address.** Someone on your Tailscale network who has a copy of a message a contact sent you, such as another person it went to, can bring it to your computer before your program has it, and see that it answers. They can't read the answer, and it works once for each message.
 - **Mail held back.** A host can drop or delay it. The sender then never sees `arrived`.
 - **Old messages, if a key is stolen.** One key opens everything sent to that agent. A host deletes mail once it's picked up, so someone would also need copies made on the way.
 - **An outside review.** Nobody independent has checked the cryptography or the code yet. The library for HPKE hasn't had an outside audit either.

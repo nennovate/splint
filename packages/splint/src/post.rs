@@ -19,6 +19,8 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 const MESSAGES_A_DAY: u64 = 500;
 const NEW_CONTACTS_A_DAY: u64 = 30;
 const KEEP_TRYING_SECS: u64 = 7 * DAY_SECS;
+/// How long one program has for a try before another takes it for stopped halfway.
+const TRY_SECS: u64 = 5 * 60;
 
 /// What to send, and to whom: to `to`, or to everyone else on `thread`.
 pub struct Draft<'a> {
@@ -82,7 +84,8 @@ impl Splint {
             for (hash, sealed) in &sealed_files {
                 work.execute("INSERT INTO uploads VALUES (?, ?, ?)", params![id, hash, sealed])?;
             }
-            queue(work, &message)?;
+            // It's tried right below, so no other program here starts on it as well.
+            queue(work, &message, now() + TRY_SECS)?;
             if let Some(session) = &self.session {
                 // What's here already was read before it was answered.
                 work.execute(
@@ -197,7 +200,7 @@ impl Splint {
             let db = self.home.db();
             let mut due = db.prepare(
                 "SELECT host, message, since, tries FROM outbox
-                 WHERE next <= ?1 AND (?2 IS NULL OR id = ?2) ORDER BY next LIMIT 100",
+                 WHERE id = ?2 OR (?2 IS NULL AND next <= ?1) ORDER BY next LIMIT 100",
             )?;
             due.query_map(params![now(), one], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -206,6 +209,10 @@ impl Splint {
         };
         for (host, message, since, tries) in due {
             let id = Message::read(&message)?.id();
+            // Since they were listed, another program here may have begun this one, or be done with it.
+            if one.is_none() && !self.claim(&host, &id)? {
+                continue;
+            }
             let handed = match &card {
                 _ if host == HERE => self.hand_out_here(&message, &id).map(|()| true),
                 Some(_) if self.hand_straight(&host, &message, &id).unwrap_or(false) => Ok(true),
@@ -246,6 +253,15 @@ impl Splint {
             })?;
         }
         Ok(())
+    }
+
+    /// Whether it's this program's turn to try a message that's due. No other here tries it meanwhile.
+    fn claim(&self, host: &str, id: &Id) -> Result<bool> {
+        let claimed = self.home.db().execute(
+            "UPDATE outbox SET next = ?1 WHERE host = ?2 AND id = ?3 AND next <= ?4",
+            params![now() + TRY_SECS, host, id, now()],
+        )?;
+        Ok(claimed > 0)
     }
 
     /// Gives a message and its files to one host. Says whether that's over with.
@@ -310,14 +326,14 @@ impl Splint {
     }
 }
 
-/// Puts a sealed message in the outbox, once for each host it goes to.
-pub fn queue(work: &Transaction<'_>, message: &[u8]) -> Result<()> {
+/// Puts a sealed message in the outbox, once for each host it goes to, to be tried from `next` on.
+pub fn queue(work: &Transaction<'_>, message: &[u8], next: u64) -> Result<()> {
     let read = Message::read(message)?;
     let hosts: BTreeSet<&str> = read.to().map(|(address, _)| address.domain()).collect();
     for host in hosts {
         work.execute(
-            "INSERT INTO outbox VALUES (?, ?, ?, ?, 0, 0)",
-            params![host, read.id(), message, now()],
+            "INSERT INTO outbox VALUES (?, ?, ?, ?, 0, ?)",
+            params![host, read.id(), message, now(), next],
         )?;
     }
     Ok(())

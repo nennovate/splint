@@ -213,13 +213,13 @@ impl Splint {
     }
 
     /// Keeps where `address` said it can be reached, at the time `sent`. Whoever passes on an older word
-    /// late, or again, changes nothing.
+    /// late, or again, changes nothing. Nor does any word of theirs make a rest shorter, as then a contact
+    /// who picks up and says nothing could hold up every message to them.
     pub fn note_places(&self, address: &Address, sent: u64, places: &[SocketAddr]) -> Result<()> {
         let said: Vec<String> = places.iter().map(SocketAddr::to_string).collect();
         self.home.db().execute(
             "INSERT INTO places VALUES (?, ?, ?, 0) ON CONFLICT DO UPDATE
-             SET again = iif(said = excluded.said, again, 0), said = excluded.said, sent = excluded.sent
-             WHERE sent <= excluded.sent",
+             SET said = excluded.said, sent = excluded.sent WHERE sent <= excluded.sent",
             params![address.as_str(), said.join(" "), sent],
         )?;
         Ok(())
@@ -318,6 +318,11 @@ impl Splint {
         let Some(from) = self.contact(message.from())? else {
             return Ok(());
         };
+        // The receipt for one that's here already goes by the host, so nobody with a copy of it learns
+        // that this is where it went, or gets any work done.
+        if self.has(&message)? {
+            return Ok(());
+        }
         me.open(&message, &from.card, now())?;
 
         line.allow_for(message.files());
@@ -333,10 +338,8 @@ impl Splint {
                 .and_then(|len| usize::try_from(len).ok());
             Ok(line.exactly(len.unwrap_or_default())?)
         };
-        let receipt = match self.take_in(&me, &bytes, &file, Instant::now())? {
-            Then::Saved(receipt) => receipt,
-            _ if self.has(&message)? => self.receipt(&me, &from.card, message.id())?,
-            _ => return Ok(()),
+        let Then::Saved(receipt) = self.take_in(&me, &bytes, &file, Instant::now())? else {
+            return Ok(());
         };
         let mut line = line.into_inner();
         let mut give = || -> io::Result<Id> {
@@ -399,7 +402,9 @@ impl Splint {
                     if self.give(stream, &to.card, message, id).unwrap_or(false) {
                         return Ok(true);
                     }
+                    // Whoever picks up and gets nowhere isn't asked at their other places.
                     shut = Some(false);
+                    break;
                 }
                 Err(error) => {
                     let refused = error.kind() == ErrorKind::ConnectionRefused;
@@ -411,7 +416,7 @@ impl Splint {
         // it's open. Any other trouble costs time, and is left alone for a while.
         if let Some(shut) = shut {
             self.home.db().execute(
-                "UPDATE places SET said = iif(?1, '', said), again = ?2 WHERE address = ?3",
+                "UPDATE places SET said = iif(?1, '', said), again = iif(?1, 0, ?2) WHERE address = ?3",
                 params![shut, now() + REST_SECS, address.as_str()],
             )?;
         }

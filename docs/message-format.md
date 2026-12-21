@@ -103,12 +103,12 @@ One connection carries one message:
 | | Who | Sends |
 |---|---|---|
 | 1 | Sender | The message, in a cover to the recipient (part) |
-| 2 | Recipient | The byte 1 to be sent the files, or the byte 0 if there are none or it has the message already |
+| 2 | Recipient | The byte 1 to be sent the files, or the byte 0 if there are none |
 | 3 | Sender | After a 1, every sealed file in the order listed, with nothing between them. Each is 16 bytes longer than its size before sealing |
 | 4 | Recipient | A receipt for the message, in a cover to the sender (part) |
 | 5 | Sender | The receipt's own ID, not the one it's for (16 bytes) |
 
-- The recipient takes off the cover, looks up the card it holds for the sender named in the message, and opens the message in the order [above](#a-message), before it reads or says anything more. If any step fails, or the two haven't each written to the other, it closes without a word.
+- The recipient takes off the cover, looks up the card it holds for the sender named in the message, and opens the message in the order [above](#a-message), before it reads or says anything more. If any step fails, the two haven't each written to the other, or it has the message already, it closes without a word. The receipt for one it has goes by the host.
 - It sends the receipt only once the message and its files are saved.
 - Only someone who opened the receipt can know its ID. Without step 5, the recipient sends the receipt by the host as well.
 - The message arrived only if the receipt opens and is for that message. After anything else the sender takes it to the host, and a recipient that has it already drops it.

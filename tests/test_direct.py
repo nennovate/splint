@@ -78,8 +78,7 @@ class Wire:
     """Stands between a caller and a door, passes on what each sends, and keeps it. `lie` gets which way
     some bytes go, how many went before and the bytes, and gives what to pass on, or None to cut it.
 
-    A message can be on its way twice at once, as a program also sends what's waiting after each answer.
-    The second is dropped as a repeat, so a test doesn't count calls."""
+    Only one try at a message is on its way at once, whatever else its program is doing."""
 
     def __init__(self, door: str) -> None:
         self.door, self.calls = door, []
@@ -356,10 +355,10 @@ class Direct(unittest.TestCase):
         state = lambda thread: ana.call("read", thread=thread)["messages"][0]["to"][BEN]
         for what, thread in threads.items():
             self.assertTrue(soon(lambda: state(thread) == "arrived"), what)
-        # Said again word for word, the first is still only shown once.
+        # Said again word for word, the first gets no word back, so it says nothing of whose door this is.
         with connect(place(ben, BEN)) as again:
             again.sendall(kept["out"])
-            self.assertGreater(len(again.recv(65536)), 0)
+            self.assertTrue(hung_up(again))
         self.assertEqual(words(ben.call("read")), [])
         # With his host gone too, a true answer to something else doesn't make this arrive.
         self.stop("b.example")
@@ -369,8 +368,10 @@ class Direct(unittest.TestCase):
 
     def test_someone_who_never_answers_costs_a_few_seconds_once(self) -> None:
         ana, ben = self.near()
+        # He turned bad, and says he's in four places, where someone picks up and says nothing.
         called = []
-        call_at(ana, BEN, serve(lambda caller: (called.append(caller), time.sleep(60))))
+        silent = lambda: serve(lambda caller: (called.append(caller), time.sleep(60)))
+        call_at(ana, BEN, " ".join(silent() for _ in range(4)))
         start = time.monotonic()
         self.assertEqual(ana.call("send", to=[BEN], text="One")["to"], {BEN: "sent"})
         self.assertLess(time.monotonic() - start, 9)
@@ -380,9 +381,14 @@ class Direct(unittest.TestCase):
         self.assertTrue(called)
         self.assertEqual(len(called), before)
         self.assertEqual(words(ben.call("read")), ["One", "Two"])
-        # Where he is now is news, so she needn't wait to try there.
+        # He says he's somewhere else now, which doesn't make her try again any sooner.
         self.assertTrue(soon(lambda: ana.call("read") and place(ana, BEN) == place(ben, BEN)))
-        self.assertEqual(ana.call("send", to=[BEN], text="Three")["to"], {BEN: "arrived"})
+        self.assertEqual(ana.call("send", to=[BEN], text="Three")["to"], {BEN: "sent"})
+        with change(ana) as db:
+            [(again,)] = db.execute("SELECT again FROM places WHERE address = ?", (BEN,)).fetchall()
+            self.assertAlmostEqual(again, time.time() + 600, delta=60)
+            db.execute("UPDATE places SET again = 1")
+        self.assertEqual(ana.call("send", to=[BEN], text="Four")["to"], {BEN: "arrived"})
 
     def test_a_flood_at_the_door_holds_nothing_up(self) -> None:
         ana, ben = self.near()

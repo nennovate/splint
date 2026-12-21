@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use splint_message::{
-    Address, Agent, Ask, Body, Card, Id, Listed, MAX_SAVED, Message, Opened, new_id, open_file,
+    Address, Agent, Ask, Body, Card, Listed, MAX_SAVED, Message, Opened, new_id, open_file,
     read_mail,
 };
 
@@ -276,14 +276,6 @@ impl Splint {
         )?)
     }
 
-    /// What tells `to` that their message `id` is saved here.
-    pub fn receipt(&self, me: &Agent, to: &Card, id: Id) -> Result<Vec<u8>> {
-        // A receipt matters more than where it says to call.
-        let places = self.places_for(me.address(), to.address());
-        let places = places.unwrap_or_default();
-        Ok(me.seal(&[to], &Body::GotIt { id, places }, now())?)
-    }
-
     fn save(&self, me: &Agent, card: &Card, opened: &Opened, files: Files<'_>) -> Result<Then> {
         let Body::Words {
             thread,
@@ -326,7 +318,11 @@ impl Splint {
             .filter(|address| *address != me.address())
             .map(Address::as_str)
             .collect();
-        let receipt = self.receipt(me, card, opened.id)?;
+        // It matters more than where it says to call.
+        let places = self.places_for(me.address(), card.address());
+        let places = places.unwrap_or_default();
+        let id = opened.id;
+        let receipt = me.seal(&[card], &Body::GotIt { id, places }, now())?;
         let new = self.home.change(|work| {
             let new = work.execute(
                 "INSERT OR IGNORE INTO messages
@@ -344,7 +340,7 @@ impl Splint {
                 ],
             )?;
             if new > 0 {
-                queue(work, &receipt)?;
+                queue(work, &receipt, 0)?;
             }
             Ok(new > 0)
         })?;
