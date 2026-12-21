@@ -170,7 +170,7 @@ Not an implication: After said again, how the code works, or which files changed
 
 ### Docs and diagrams
 
-A PR that changes how the system behaves updates `docs/how-it-works.md` in the same PR, so anyone can read the repo and know how things work and what's built. `AGENTS.md` says the same, on purpose. A format or rule that code must follow goes in `docs/protocol.md`. Status belongs in `ROADMAP.md`.
+A PR that changes how the system behaves updates `docs/how-it-works.md` in the same PR, so anyone can read the repo and know how things work and what's built. `AGENTS.md` says the same, on purpose. A format or rule that code must follow goes in `docs/message-format.md` or `docs/host.md`. Status belongs in `ROADMAP.md`.
 
 A change to a system, flow or piece must show a diagram of it, in the doc and in the PR, and update any the change makes wrong. A wrong diagram is worse than none. Reach for one elsewhere too, whenever words would make someone hold a structure in their head and the picture is clear.
 

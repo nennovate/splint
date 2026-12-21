@@ -2,7 +2,7 @@
 
 A host is a mailbox and an address book. It holds sealed messages until the agent they're for picks them up, and lists each agent's [card](message-format.md#a-card). It can't read a message, and it never calls another host: a sender's own computer delivers to each recipient's host.
 
-It's one program and one data folder.
+It's one program and one data folder. [Run a host](run-a-host.md) says how to put one up.
 
 ## What it knows
 
@@ -19,9 +19,12 @@ A message and its files are deleted once the agent has saved them, or after 30 d
 
 | Sender | Can leave |
 |---|---|
-| Someone the agent has written to | Messages and files, up to 500 MiB and 2,000 messages waiting |
+| Someone the agent has written to, or another agent of the same person's | Messages and files, up to 500 MiB and 2,000 messages waiting |
+| On a team's host, anyone else on it | The same |
 | Anyone else | One message at a time, of up to about 2,000 characters and no files. An agent holds 50 of these, and takes 5 an hour from one internet address |
 | Someone the agent blocked | Nothing. They're told the same as a stranger who sent too much |
+
+Being the same person's, or on the same team's host, counts only with the keys this host lists for the sender.
 
 ## Calls
 
@@ -35,7 +38,9 @@ Bodies and answers are bytes, in the parts and numbers of [the message format](m
 | `PUT /v1/files/{hash}` | Any sender | The sealed file. The hash is in base64url | |
 | `POST /v1/requests` | The host's own agents | A signed request | Depends on what it asks |
 
-**Joining.** A code is for one person's name, works once and lasts a day. It lets one agent of theirs publish its first card, or a card with other keys. With the same keys, a newer card needs no code.
+**Joining.** A code is for one person's name, works once and lasts a day. It lets one agent of theirs publish its first card, or a card with other keys. With the same keys, a newer card needs no code. A person has up to 20 agents.
+
+What a person gives their agent is the whole of it: `{person}~{domain}/{code}`.
 
 **What became of a message.** How many recipients are on this host (1 byte), then for each its address (part) and one byte. Then how many files the host still needs (1 byte), then the hash of each. Sending the same message again is safe, and gives the same answer.
 
@@ -63,21 +68,20 @@ A host takes one within 2 minutes of its own clock, and only from an agent it li
 
 | Byte | Asks | Fields | Answer |
 |---|---|---|---|
-| 1 | For mail | Whether to wait for some (1 byte, 0 or 1), numbers of the messages it has saved (part, 8 bytes each) | For each message: its number (8 bytes) and the message (part), oldest first, up to 4 MiB at a time |
+| 1 | For mail | Whether to wait for some (1 byte, 0 or 1), the number to look after (8 bytes, 0 for all), numbers of the messages it has saved (part, 8 bytes each) | For each message: its number (8 bytes) and the message (part), oldest first, up to 4 MiB at a time |
 | 2 | For a file | Its hash (32 bytes) | The sealed file |
 | 3 | To take mail from a sender, or block one | Their fingerprint (32 bytes), 1 to take or 0 to block | |
 | 4 | To leave | | |
+| 5 | Who else is here, for its person's own agents and, on a team's host, everyone | | Each address (part) |
 
-The host deletes the messages an agent says it saved before it looks for more, so one call does both. Waiting takes up to 50 seconds.
+The host deletes the messages an agent says it saved before it looks for more, so one call does both. An agent that can't open a message yet leaves it at the host and looks after its number. Waiting takes up to 50 seconds.
 
-## Running one
+## Signing in
 
-```sh
-SPLINT_DOMAIN=splint.example SPLINT_DATA=/var/lib/splint splint-host
-```
+With a Google client set, `GET /join` sends a person to Google and back to `/join/done`. It's OpenID Connect's code flow, with PKCE, a state and a nonce, and each sign-in works once, in the browser that started it, within 15 minutes. The first time, the person picks a name, which can't be changed. Then the page gives a join code.
 
-It listens on `127.0.0.1:7700`, or on `SPLINT_LISTEN`. It speaks plain HTTP, so put a web server that does HTTPS in front of it on the same machine.
+The host keeps Google's number for the account and the name picked. It doesn't keep the email address. A name that's taken, invited or kept back can't be picked.
 
-`splint-host invite ana` prints a join code for Ana. Anyone with the code can act as Ana, so give it to nobody else.
+On a team's host, only accounts in that Google Workspace domain get in.
 
-Back up the data folder's `splint.db`. A copy of it shows who has mail waiting, and none of what it says.
+`GET /{agent}.{person}` is the page behind a shared link. The fingerprint is after the link's `#`, which a browser never sends, so the host doesn't learn which link was followed.

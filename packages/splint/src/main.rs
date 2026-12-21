@@ -72,13 +72,6 @@ pub fn thread_id(text: &str) -> Result<Id> {
         .ok_or_else(|| Trouble::say("that isn't a thread. `read` shows them"))
 }
 
-fn is_session(text: &str) -> bool {
-    (1..=64).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
 fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Splint> {
     if !is_name(name) {
         return Err(Trouble::say(
@@ -91,7 +84,7 @@ fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Splin
         name: name.to_owned(),
         home: Home::open(&home.join(".splint").join("v1").join(name))?,
         web: Web::new(patience),
-        session: session.filter(|session| is_session(session)),
+        session: session.filter(|session| !session.is_empty()),
         skipped: Mutex::default(),
     })
 }
@@ -102,9 +95,7 @@ fn session_of_hook() -> Result<Option<String>> {
     io::stdin().take(1024 * 1024).read_to_string(&mut given)?;
     let given: Value = serde_json::from_str(&given).unwrap_or_default();
     let session = given.get("session_id").and_then(Value::as_str);
-    Ok(session
-        .filter(|session| is_session(session))
-        .map(str::to_owned))
+    Ok(session.map(str::to_owned))
 }
 
 fn run(args: &[&str]) -> Result<ExitCode> {

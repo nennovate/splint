@@ -9,3 +9,4 @@ __pycache__/
 .claude/worktrees/
 pr_summary.md
 sim/runs/
+/dist/

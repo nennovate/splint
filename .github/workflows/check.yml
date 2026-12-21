@@ -1,77 +1,27 @@
 name: check
 
-# On a PR, and on `main` after every merge, where everything runs: two PRs that each passed alone can
-# break `main` together, and that run is what says so. Not on an edit or a label: a run for one skips
-# every job, and as GitHub shows the newest result under each name, those skips would stand in for the
-# real results. A PR moved to a new base gets a push bringing in that base, which runs this.
-#
-# The same on `v1`, the branch v1 is built on, so each merge there has a result of its own too.
-#
-# Started by hand, with "Run workflow", it runs the other suite: the rest of the host's sims, which no
-# change runs. tools/ci/shards.py says which sims are in which.
+# On every PR, and on `main` after every merge, as two PRs that each passed alone can break it together.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main, v1]
-  workflow_dispatch:
+    branches: [main]
 
 permissions:
   contents: read
 
-env:
-  SPLINT_SUITE: ${{ github.event_name == 'workflow_dispatch' && 'on-demand' || 'every-change' }}
-
-# A new push to a PR cancels the run still going for its last one, as that result no longer counts. A
-# run on `main` is never cancelled, so every merge has a result of its own.
 concurrency:
   group: check-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Decides once, from what the PR changes, which of the jobs below it needs and which sims. A draft
-  # needs only the quick checks: the rest run once it's marked ready, which starts a new run.
-  plan:
-    # Where the Linux jobs run, written once here and used by name below: the runner the repository
-    # variable LINUX_TEST_RUNNER names, so they can move to other runners and back with no change here.
-    # Unset, they run on GitHub's own, and so does a PR from a fork, so it can't use another runner's
-    # shared cache or its minutes.
-    runs-on: &linux ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_TEST_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 5
-    outputs:
-      e2e: ${{ steps.needed.outputs.e2e }}
-      sims: ${{ steps.needed.outputs.sims }}
-      count: ${{ steps.needed.outputs.count }}
-      shards: ${{ steps.needed.outputs.shards }}
+  # Repo rules, format, lint, unit tests, dependencies, and the format's second reader.
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      # tools/ci/shards.py holds the rules, and says what it chose. Every sim runs for a change to
-      # product code, to what builds or installs it, or to this workflow, so a change to CI is always
-      # tested by the CI it makes. A change to files in sim/ alone runs only the sims that could run
-      # them. With no commits to compare, on `main` or when started by hand, all of the suite.
-      - id: needed
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            python3 tools/ci/shards.py needed >> "$GITHUB_OUTPUT"
-          elif [ "$DRAFT" = true ]; then
-            python3 tools/ci/shards.py needed "$BASE_SHA" "$HEAD_SHA" --draft >> "$GITHUB_OUTPUT"
-          else
-            python3 tools/ci/shards.py needed "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
-          fi
-          cat "$GITHUB_OUTPUT"
-
-  # The quick checks, on every PR: repo rules, format, lint, unit tests, dependencies and the verifier.
-  check:
-    runs-on: *linux
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           rust-src-dir: packages
@@ -84,78 +34,34 @@ jobs:
           cache: false
       - run: make rules rust deps verifier
 
-  # After a merge to `main` or `v1` only: compiles everything the sims build and saves it to the
-  # cache, which every PR's shards then start from. A PR saves nothing, so its shards never wait on a
-  # build that would only be thrown away. Cargo still builds this repository's own crates after a
-  # fresh checkout.
-  e2e-build:
-    if: github.event_name == 'push'
-    runs-on: *linux
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          rust-src-dir: packages
-          cache-shared-key: e2e
-      - run: python3 tools/ci/shards.py build
-
-  # The sims the plan chose, split by tools/ci/shards.py across as few runners as hold them, each
-  # running one sim for each core at once, as most of a sim's time is spent waiting. A sim that fails
-  # runs once more there, alone, and one that then passes shows as a warning on the run.
-  e2e-shard:
-    name: e2e shard ${{ matrix.shard }}
-    needs: plan
-    if: needs.plan.outputs.e2e == 'true'
-    runs-on: *linux
-    timeout-minutes: 45
+  # Real hosts and real programs, with an honest host and a hostile one, on both systems people use.
+  computers:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+        runner: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Only e2e-build saves, after a merge, so the shards don't race to write the same cache.
+        with:
+          persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           rust-src-dir: packages
-          cache-shared-key: e2e
-          cache-save-if: false
-      - run: python3 tools/ci/shards.py run ${{ matrix.shard }} --of ${{ needs.plan.outputs.count }} --sims "${{ needs.plan.outputs.sims }}"
-      # Said whatever happened: how full the disk got, and what the machine is, as how many cores it
-      # has and how much its network can buffer change what a timing or byte-count check sees.
-      - if: always()
-        run: |
-          df -h / && du -sh packages/target 2>/dev/null || true
-          echo "cores: $(nproc)"
-          sysctl net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max || true
+      - run: make computers
 
-  # The one check a PR needs: every job the plan asked for passed. A job the plan didn't ask for counts
-  # as passed, but one it asked for and that was skipped, cancelled or failed doesn't, nor does a plan
-  # that failed, since a skipped check passes. A draft passes on its quick checks: marking it ready
-  # starts the run with the rest, and this check then waits on that run.
+  # The one check a PR needs. It runs even when a job above failed, as GitHub counts a skipped check as
+  # passed.
   checks:
     name: All checks
-    needs: [plan, check, e2e-build, e2e-shard]
+    needs: [code, computers]
     if: always()
-    runs-on: *linux
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
-          PLAN: ${{ needs.plan.result }}
-          E2E: ${{ needs.plan.outputs.e2e }}
-          CHECK: ${{ needs.check.result }}
-          BUILD: ${{ needs.e2e-build.result }}
-          SHARDS: ${{ needs.e2e-shard.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          {
-            echo "| Job | Needed | Result |"
-            echo "|---|---|---|"
-            echo "| Plan | yes | $PLAN |"
-            echo "| Rules, lint, unit tests | yes | $CHECK |"
-            echo "| Suites | $E2E | $SHARDS |"
-            echo "| Cache for the suites | after a merge | $BUILD |"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$PLAN" = success ] && [ "$CHECK" = success ] || exit 1
-          [ "$E2E" != true ] || [ "$SHARDS" = success ] || exit 1
-          [ "$BUILD" = success ] || [ "$BUILD" = skipped ] || exit 1
+          echo "$RESULTS"
+          [ "$RESULTS" = "success success" ]

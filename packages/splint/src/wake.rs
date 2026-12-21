@@ -37,7 +37,7 @@ impl Splint {
     /// Waits for something `session` should hear of: an answer on a thread it wrote on last, or, if it
     /// used `wait`, anything. Nothing if there's nothing to wait for, or it's being waited for already.
     pub fn wake(&self, session: &str) -> Result<Option<String>> {
-        if self.me()?.is_none() || !self.expects(session)? {
+        if !is_file_name(session) || self.me()?.is_none() || !self.expects(session)? {
             return Ok(None);
         }
         let Some(_turn) = self.home.turn(&format!("wake-{session}.lock"))? else {
@@ -104,6 +104,14 @@ impl Splint {
         )?;
         Ok(())
     }
+}
+
+/// A session's name goes in the name of a file, so it can't be a path.
+fn is_file_name(session: &str) -> bool {
+    session.len() <= 64
+        && session
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 /// Notes that `session` knows of everything up to `number`.

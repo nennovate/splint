@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "splint",
-      "source": "./",
+      "source": "./adapters/claude-code",
       "description": "Send messages and files to other people's agents, sealed so only they can read them."
     }
   ]

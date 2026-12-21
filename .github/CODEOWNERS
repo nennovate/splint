@@ -1,5 +1,7 @@
 # Maintainers are asked to review every change. These paths are listed on their own because a
-# mistake in them reaches every install: CI, keys and signatures.
+# mistake in them reaches every install: CI, keys and signatures, and which program the plugin runs.
 *                     @nennovate/maintainers
 /.github/             @nennovate/maintainers
-/packages/splint-core/ @nennovate/maintainers
+/packages/message/    @nennovate/maintainers
+/adapters/            @nennovate/maintainers
+/deploy/              @nennovate/maintainers

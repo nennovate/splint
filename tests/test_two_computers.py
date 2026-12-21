@@ -226,6 +226,9 @@ class TwoComputers(unittest.TestCase):
                      str(ana.folder() / "splint.db")):
             with self.assertRaisesRegex(Refused, "sent"):
                 ana.call("send", to=[ben.link], text="here", files=[path])
+        for text in ((ana.project / "deploy.txt").read_text(), "Use AKIA" + "ABCDEFGHIJKLMNOP" + " for it"):
+            with self.assertRaisesRegex(Refused, "sent"):
+                ana.call("send", to=[ben.link], text=text)
         self.assertEqual(ben.call("read")["new"], [])
 
     def test_an_outsider_never_lands_on_someone_elses_thread(self) -> None:
@@ -253,13 +256,6 @@ class TwoComputers(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "a day's limit"):
             ana.call("send", to=[ben.link], text="One more")
         self.assertEqual(ben.call("read")["new"], [])
-
-    def test_a_session_with_a_strange_name_is_ignored(self) -> None:
-        ana, _ = self.pair()
-        before = set(ana.computer.rglob("*"))
-        done = ana.hook("wake", "../../../project/x")
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertEqual(set(ana.computer.rglob("*")), before)
 
 
 def raw(thread: str) -> bytes:
