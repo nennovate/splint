@@ -18,12 +18,9 @@ pub const MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 pub const MAX_AHEAD_SECS: u64 = 120;
 const SEALED_KEY_LEN: usize = 32 + SEALING_ADDS;
 const MAX_BODY_BYTES: usize = MAX_TEXT_BYTES + MAX_FILES * (MAX_NAME_BYTES + 36) + 512;
-/// No message is longer, so a host needs to read no further.
-pub const MAX_MESSAGE_BYTES: usize = MAX_BODY_BYTES
-    + SIGNATURES_LEN
-    + (MAX_RECIPIENTS + 1) * (MAX_ADDRESS_LEN + 40 + SEALED_KEY_LEN)
-    + MAX_FILES * 40
-    + 128;
+/// No message is longer, as everything in one at its limit comes to a little less. So a host needs to
+/// read no further.
+pub const MAX_MESSAGE_BYTES: usize = 300 * 1024;
 const MESSAGE: &str = "splint/1 message";
 pub(crate) const KEY: &str = "splint/1 key";
 const COMMITMENT: &str = "splint/1 commitment";

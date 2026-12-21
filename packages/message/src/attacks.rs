@@ -447,7 +447,7 @@ fn a_reader_keeps_the_limits_a_sender_skips() {
     };
     assert_eq!(read(receipt(0, 0), Vec::new()), None);
     assert_eq!(read(receipt(4, 4), Vec::new()), None);
-    for (count, places) in [(5, 5), (255, 5), (1, 2), (0, 1)] {
+    for (count, places) in [(5, 5), (255, 5), (1, 2), (0, 1), (2, 1), (1, 0)] {
         assert_eq!(
             read(receipt(count, places), Vec::new()),
             Some(Error::Malformed)

@@ -30,11 +30,8 @@ struct Vectors {
     file: String,
     sealed_file: String,
     message: String,
-    /// The Go reader's own don't have these two until it reads them.
-    #[serde(default)]
-    cover: Option<String>,
+    cover: String,
     receipt: String,
-    #[serde(default)]
     places: Vec<SocketAddr>,
 }
 
@@ -95,9 +92,10 @@ fn both_makers_messages_open() {
             let file = open_file(&files[0], bytes(&made.sealed_file)).unwrap();
             assert_eq!(file, bytes(&made.file));
         }
-        if let Some(cover) = &made.cover {
-            assert!(agents[1].uncover(&bytes(cover)).unwrap() == sent, "{name}");
-        }
+        assert!(
+            agents[1].uncover(&bytes(&made.cover)).unwrap() == sent,
+            "{name}"
+        );
         let receipt = bytes(&made.receipt);
         let opened = agents[0]
             .open(&Message::read(&receipt).unwrap(), &cards[1], made.now)
@@ -158,7 +156,7 @@ fn write() {
         file: STANDARD.encode(file),
         sealed_file: STANDARD.encode(sealed_file),
         message: STANDARD.encode(message),
-        cover: Some(STANDARD.encode(cover)),
+        cover: STANDARD.encode(cover),
         receipt: STANDARD.encode(receipt),
         places,
     };

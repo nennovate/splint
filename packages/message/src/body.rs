@@ -66,6 +66,9 @@ impl Body {
                 out.extend_from_slice(id);
                 out.push(u8::try_from(places.len()).map_err(|_| Error::Crypto)?);
                 for place in places {
+                    if place.port() == 0 {
+                        return Err(Error::CantSend("a place has a port to call"));
+                    }
                     let ip = match place.ip() {
                         IpAddr::V4(ip) => ip.to_ipv6_mapped(),
                         IpAddr::V6(ip) => ip,
@@ -113,7 +116,9 @@ fn places(reader: &mut Reader<'_>) -> Result<Vec<SocketAddr>, Error> {
     }
     let place = |_| {
         let ip = Ipv6Addr::from(reader.array::<16>()?).to_canonical();
-        Ok(SocketAddr::new(ip, u16::from_be_bytes(reader.array()?)))
+        let place = SocketAddr::new(ip, u16::from_be_bytes(reader.array()?));
+        // Padding would be one at port 0, after a count that's too high.
+        (place.port() > 0).then_some(place).ok_or(Error::Malformed)
     };
     (0..count).map(place).collect()
 }

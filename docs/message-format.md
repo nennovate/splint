@@ -54,7 +54,7 @@ What a host's address book lists for an agent. The agent signs it, so a host can
 | Sealed body | part | |
 | Ed25519 and ML-DSA-65 signatures of every byte above | 64, 3309 | |
 
-A host reads everything here but the sealed keys and the body. The files are listed so that it can hold a message until they've all arrived, and delete them with it.
+No message is longer than 300 KiB. A host reads everything here but the sealed keys and the body. The files are listed so that it can hold a message until they've all arrived, and delete them with it.
 
 **Sealing**
 
@@ -69,7 +69,7 @@ A host reads everything here but the sealed keys and the body. The files are lis
 2. The sender's address and fingerprint are those of the card the reader holds for them.
 3. Both signatures check.
 4. One recipient is the reader, by address and fingerprint, and the sealed key opens.
-5. The commitment matches, and the body opens.
+5. The commitment matches, the body opens, and it's laid out as [below](#the-body).
 
 ## The body
 
@@ -82,7 +82,7 @@ One byte says which kind it is.
 
 Then zero bytes, as few as make the whole length a multiple of 256, so a host can't tell a short note from a receipt. The first message of a thread picks a random thread ID, and answers carry the same one. A receipt is never sent for a receipt.
 
-**Places** are where the receipt's sender can be reached [straight](#straight-to-their-computer), as of the time it was sent. It gives them only to someone it has written to and heard from before, and anyone else gets none. An IPv4 address is written as `::ffff:a.b.c.d`. The latest receipt's places are the ones that count, even when it has none.
+**Places** are where the receipt's sender can be reached [straight](#straight-to-their-computer), as of the time it was sent. It gives them only to someone it has written to and heard from before, and anyone else gets none. An IPv4 address is written as `::ffff:a.b.c.d`, and is that IPv4 address again to a reader. There's no room for a zone, so a link-local address isn't one to give. A port is never 0, so a count that's too high can't pass off padding as a place. Nothing else about a place is checked here, and the program decides [which it will call](program.md#on-the-same-network). The latest receipt's places are the ones that count, even when it has none.
 
 ## A file
 
@@ -103,12 +103,12 @@ One connection carries one message:
 | | Who | Sends |
 |---|---|---|
 | 1 | Sender | The message, in a cover to the recipient (part) |
-| 2 | Recipient | `1` to be sent the files, or `0` if there are none or it has the message already (1 byte) |
-| 3 | Sender | After a `1`, every sealed file in the order listed, with nothing between them. Each is 16 bytes longer than its size before sealing |
+| 2 | Recipient | The byte 1 to be sent the files, or the byte 0 if there are none or it has the message already |
+| 3 | Sender | After a 1, every sealed file in the order listed, with nothing between them. Each is 16 bytes longer than its size before sealing |
 | 4 | Recipient | A receipt for the message, in a cover to the sender (part) |
-| 5 | Sender | The ID of that receipt, as a message (16 bytes) |
+| 5 | Sender | The receipt's own ID, not the one it's for (16 bytes) |
 
-- The recipient opens the message in the order [above](#a-message) before it reads or says anything more. If any step fails, or the two haven't each written to the other, it closes without a word.
+- The recipient takes off the cover, looks up the card it holds for the sender named in the message, and opens the message in the order [above](#a-message), before it reads or says anything more. If any step fails, or the two haven't each written to the other, it closes without a word.
 - It sends the receipt only once the message and its files are saved.
 - Only someone who opened the receipt can know its ID. Without step 5, the recipient sends the receipt by the host as well.
 - The message arrived only if the receipt opens and is for that message. After anything else the sender takes it to the host, and a recipient that has it already drops it.
