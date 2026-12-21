@@ -31,12 +31,14 @@ const TAILSCALE: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 100);
 const ANYWHERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 const DOOR: &str = "door.lock";
-/// How often the door looks for a caller.
-const ANSWERS: Duration = Duration::from_millis(50);
+/// How often the door looks for a caller. More often would keep a laptop's processor from resting.
+const ANSWERS: Duration = Duration::from_millis(200);
 /// How often it looks at which networks this computer is on.
 const LOOKS: Duration = Duration::from_secs(5);
 /// Callers past this many are turned away, and their messages come by the host.
 const AT_ONCE: usize = 4;
+/// How many it sees at each look, so a flood of them takes little of this computer.
+const SEEN: usize = 16;
 /// A computer on the same network answers well within this.
 const CONNECTS: Duration = Duration::from_millis(400);
 /// How long either side waits for the other's next byte.
@@ -256,17 +258,14 @@ impl Splint {
                 }
             }
             for (_, door) in &doors {
-                let Ok((stream, _)) = door.accept() else {
-                    continue;
-                };
-                // Each look takes one caller, and few are served at once, so a flood of them takes
-                // little of this computer.
-                if Arc::strong_count(&busy) <= AT_ONCE {
-                    let (splint, one) = (self.clone(), busy.clone());
-                    let _ = Builder::new().spawn(move || {
-                        let _ = splint.answer(stream);
-                        drop(one);
-                    });
+                for stream in door.incoming().map_while(io::Result::ok).take(SEEN) {
+                    if Arc::strong_count(&busy) <= AT_ONCE {
+                        let (splint, one) = (self.clone(), busy.clone());
+                        let _ = Builder::new().spawn(move || {
+                            let _ = splint.answer(stream);
+                            drop(one);
+                        });
+                    }
                 }
             }
             sleep(ANSWERS);
