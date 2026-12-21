@@ -1,6 +1,7 @@
 """Agents on the same computer, with no host and nobody signed in."""
 
 import shutil
+import sqlite3
 import threading
 import unittest
 
@@ -18,6 +19,10 @@ class OneComputer(unittest.TestCase):
 
     def two(self) -> tuple[Agent, Agent]:
         return self.all.agent("ana", "desk"), self.all.agent("ana", "helper")
+
+    def senders_known_to(self, host: str) -> int:
+        with sqlite3.connect(self.all.hosts[host].data / "splint.db") as db:
+            return db.execute("SELECT count(*) FROM senders").fetchone()[0]
 
     def test_a_conversation_with_no_host(self) -> None:
         desk, helper = self.two()
@@ -62,7 +67,12 @@ class OneComputer(unittest.TestCase):
         desk.call("join", code=self.all.hosts["a.example"].invite("ana"))
         desk.call("send", thread=thread, text="After")
         self.assertEqual([one["they_wrote"] for one in helper.call("read")["new"]], ["Before", "After"])
-        # Its host hears nothing of who it writes to here.
+        # Its host hears nothing of who it writes to here, and hears of everyone else.
+        ben = self.all.joined("ben", "b.example")
+        desk.call("block", who="helper")
+        desk.call("block", who="helper", undo=True)
+        desk.call("send", to=[ben.link], text="Hello")
+        self.assertEqual(self.senders_known_to("a.example"), 1)
         self.all.hosts["a.example"].stop()
         self.assertEqual(desk.call("send", to=["helper"], text="Offline")["to"], {"helper": "sent"})
         self.assertEqual(helper.call("read")["new"][0]["they_wrote"], "Offline")
