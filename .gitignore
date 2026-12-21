@@ -10,5 +10,4 @@ __pycache__/
 .claude/settings.local.json
 .claude/worktrees/
 pr_summary.md
-sim/runs/
 /dist/

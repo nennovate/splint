@@ -15,7 +15,7 @@ A good report has:
 - what an attacker controls, and which [rule](AGENTS.md#what-has-to-stay-true) breaks;
 - steps to reproduce, with made-up keys and data.
 
-Remove real keys, tokens, recovery codes and anyone's messages from what you send.
+Remove real keys, tokens, join codes and anyone's messages from what you send.
 
 ## What happens next
 
