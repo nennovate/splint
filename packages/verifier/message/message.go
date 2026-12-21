@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"net/netip"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -30,6 +31,7 @@ const (
 	maxAddress    = 319
 	maxText       = 256 * 1024
 	maxFile       = 25 * 1024 * 1024
+	maxPlaces     = 4
 )
 
 var errRefused = errors.New("refused")
@@ -59,12 +61,14 @@ type File struct {
 	Key  [32]byte
 }
 
-// Body is words when GotIt is nil, and otherwise a receipt for that message.
+// Body is words when GotIt is nil, and otherwise a receipt for that message. Places are where a
+// receipt's sender can be reached straight.
 type Body struct {
 	Thread [16]byte
 	Text   string
 	Files  []File
 	GotIt  *[16]byte
+	Places []netip.AddrPort
 }
 
 func derive(secret []byte, label string) []byte {
@@ -235,7 +239,11 @@ func keyInfo(start []byte, address string, print []byte) []byte {
 func (b *Body) written() []byte {
 	var out []byte
 	if b.GotIt != nil {
-		out = append([]byte{2}, b.GotIt[:]...)
+		out = append(append([]byte{2}, b.GotIt[:]...), byte(len(b.Places)))
+		for _, place := range b.Places {
+			address := place.Addr().As16()
+			out = binary.BigEndian.AppendUint16(append(out, address[:]...), place.Port())
+		}
 	} else {
 		out = part(append([]byte{1}, b.Thread[:]...), []byte(b.Text))
 		for _, file := range b.Files {
@@ -247,6 +255,9 @@ func (b *Body) written() []byte {
 
 // Seal is a message with this body to these agents.
 func (a *Agent) Seal(to []*Card, body *Body, now uint64) ([]byte, error) {
+	if len(body.Places) > maxPlaces {
+		return nil, errRefused
+	}
 	print := a.Fingerprint()
 	var id [16]byte
 	secret := make([]byte, 32)
@@ -345,7 +356,14 @@ func readBody(body []byte, files []File) (*Body, error) {
 	case 2:
 		read.GotIt = new([16]byte)
 		copy(read.GotIt[:], r.take(16))
-		r.bad = r.bad || len(files) > 0
+		count := r.number(1)
+		r.bad = r.bad || len(files) > 0 || count > maxPlaces
+		for range count {
+			var address [16]byte
+			copy(address[:], r.take(16))
+			port := uint16(r.number(2))
+			read.Places = append(read.Places, netip.AddrPortFrom(netip.AddrFrom16(address).Unmap(), port))
+		}
 	default:
 		return nil, errRefused
 	}
@@ -354,6 +372,22 @@ func readBody(body []byte, files []File) (*Body, error) {
 		return nil, errRefused
 	}
 	return read, nil
+}
+
+func coverInfo(address string, print []byte) []byte {
+	return append(part(part(nil, []byte("splint/1 direct")), []byte(address)), print...)
+}
+
+// Cover is a whole message sealed once more to this agent, so the network sees nothing of who it's
+// from or for.
+func (c *Card) Cover(message []byte) ([]byte, error) {
+	return hpke.Seal(c.xwing, hpke.HKDFSHA256(), hpke.AES256GCM(), coverInfo(c.Address, c.Fingerprint[:]), message)
+}
+
+// Uncover is what a cover to this agent holds. Anyone can make a cover, so that still has to Open.
+func (a *Agent) Uncover(cover []byte) ([]byte, error) {
+	mine := a.Fingerprint()
+	return hpke.Open(a.xwing, hpke.HKDFSHA256(), hpke.AES256GCM(), coverInfo(a.Address, mine[:]), cover)
 }
 
 // SealFile is the bytes to store, and what the message says of them.
