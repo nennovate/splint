@@ -20,8 +20,8 @@ pub use address::{Address, is_domain, is_name};
 pub use agent::{Agent, Card, Fingerprint, SECRET_LEN};
 pub use body::{Body, MAX_FILES, MAX_TEXT_BYTES};
 pub use calls::{
-    Ask, Became, Delivered, MAX_SAVED, Request, card_and_message, code_and_card, pair, read_mail,
-    write_mail,
+    Ask, Became, Delivered, MAX_SAVED, Request, card_and_message, code_and_card, pair,
+    read_addresses, read_mail, write_addresses, write_mail,
 };
 pub use file::{FileRef, Listed, MAX_FILE_BYTES, is_safe_name, open_file, seal_file};
 pub use message::{

@@ -15,7 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use splint_message::{
     Address, Ask, Card, Error, MAX_AHEAD_SECS, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, Message, Request,
-    card_and_message, code_and_card, write_mail,
+    card_and_message, code_and_card, write_addresses, write_mail,
 };
 use tokio::sync::{Semaphore, broadcast};
 use tokio::task::spawn_blocking;
@@ -33,6 +33,8 @@ const FILES_AT_ONCE: usize = 8;
 
 pub struct Host {
     domain: String,
+    /// Whether everyone here is on one team, so nobody here is a stranger to anyone else here.
+    team: bool,
     store: Store,
     strangers: Strangers,
     files: Semaphore,
@@ -95,9 +97,10 @@ pub fn now() -> u64 {
 }
 
 impl Host {
-    pub fn new(domain: String, store: Store) -> Arc<Self> {
+    pub fn new(domain: String, team: bool, store: Store) -> Arc<Self> {
         Arc::new(Self {
             domain,
+            team,
             store,
             strangers: Strangers::default(),
             files: Semaphore::new(FILES_AT_ONCE),
@@ -212,9 +215,13 @@ async fn deliver(
         message.is_timely(now())?;
         message.is_signed_by(&Card::read(card)?)?;
         let stranger = |to: &Address| host.strangers.take(from, to, now());
-        let delivered = host
-            .store
-            .deliver(&message, bytes_of_it, &host.domain, now(), stranger)?;
+        let delivered = host.store.deliver(
+            &message,
+            bytes_of_it,
+            (&host.domain, host.team),
+            now(),
+            stranger,
+        )?;
         if delivered.needs.is_empty() {
             for (address, _) in &delivered.to {
                 // An error only says that nobody is waiting.
@@ -289,7 +296,7 @@ async fn answer(State(host): State<Arc<Host>>, body: Bytes) -> Result<Response, 
     })
     .await??;
     match ask {
-        Ask::Mail { wait, saved } => mail(host, agent, saved, wait).await,
+        Ask::Mail { wait, after, saved } => mail(host, agent, after, saved, wait).await,
         Ask::File(hash) => {
             let turning = host.clone();
             let _turn = turning
@@ -313,12 +320,17 @@ async fn answer(State(host): State<Arc<Host>>, body: Bytes) -> Result<Response, 
             spawn_blocking(move || host.store.forget(agent.as_str())).await??;
             Ok(StatusCode::NO_CONTENT.into_response())
         }
+        Ask::Agents => {
+            let agents = spawn_blocking(move || host.store.close_to(&agent, host.team)).await??;
+            Ok(bytes(write_addresses(&agents)?))
+        }
     }
 }
 
 async fn mail(
     host: Arc<Host>,
     agent: Address,
+    after: u64,
     saved: Vec<u64>,
     wait: bool,
 ) -> Result<Response, Refused> {
@@ -326,7 +338,7 @@ async fn mail(
     let mut arrived = host.arrived.subscribe();
     let look = |saved: Vec<u64>| {
         let (host, agent) = (host.clone(), agent.clone());
-        spawn_blocking(move || host.store.mail(&agent, &saved))
+        spawn_blocking(move || host.store.mail(&agent, after, &saved))
     };
     let mut waiting = look(saved).await??;
     if waiting.is_empty() && wait {

@@ -1,0 +1,144 @@
+//! What one agent keeps on this computer: its secret, its contacts and every message it has sent or
+//! got, in one folder only this account can open.
+
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use splint_message::is_safe_name;
+
+use crate::trouble::{Result, Trouble};
+
+const VERSION: i64 = 1;
+const TABLES: &str = "
+CREATE TABLE me (one INTEGER PRIMARY KEY CHECK (one = 1), address TEXT NOT NULL, secret BLOB NOT NULL,
+    checked INTEGER NOT NULL, warning TEXT) STRICT;
+CREATE TABLE contacts (address TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, card BLOB NOT NULL,
+    standing INTEGER NOT NULL, told INTEGER NOT NULL, since INTEGER NOT NULL, changed INTEGER NOT NULL)
+    STRICT, WITHOUT ROWID;
+CREATE TABLE messages (number INTEGER PRIMARY KEY AUTOINCREMENT, sender BLOB NOT NULL, id BLOB NOT NULL,
+    mine INTEGER NOT NULL, author TEXT NOT NULL, others TEXT NOT NULL, thread BLOB NOT NULL,
+    at INTEGER NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL, unread INTEGER NOT NULL,
+    UNIQUE (sender, id)) STRICT;
+CREATE INDEX messages_thread ON messages (thread, number);
+CREATE INDEX messages_unread ON messages (number) WHERE unread = 1;
+CREATE TABLE deliveries (id BLOB NOT NULL, address TEXT NOT NULL, state TEXT NOT NULL,
+    PRIMARY KEY (id, address)) STRICT, WITHOUT ROWID;
+CREATE TABLE outbox (host TEXT NOT NULL, id BLOB NOT NULL, message BLOB NOT NULL, since INTEGER NOT NULL,
+    tries INTEGER NOT NULL, next INTEGER NOT NULL, PRIMARY KEY (host, id)) STRICT;
+CREATE TABLE uploads (id BLOB NOT NULL, hash BLOB NOT NULL, sealed BLOB NOT NULL,
+    PRIMARY KEY (id, hash)) STRICT;
+CREATE TABLE threads (thread BLOB PRIMARY KEY, session TEXT NOT NULL, told INTEGER NOT NULL)
+    STRICT, WITHOUT ROWID;
+CREATE TABLE sessions (session TEXT PRIMARY KEY, told INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+";
+
+pub struct Home {
+    folder: PathBuf,
+    db: Mutex<Connection>,
+}
+
+impl Home {
+    pub fn open(folder: &Path) -> Result<Self> {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+        let path = folder.join("splint.db");
+        // Made before the database opens it, as its other files take their permissions from it.
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)?;
+        let mut db = Connection::open(&path)?;
+        db.busy_timeout(Duration::from_secs(20))?;
+        db.execute_batch(
+            "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
+             PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA trusted_schema = OFF;",
+        )?;
+        // Sessions start together, so the first one in makes the tables for the rest.
+        let work = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = work.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 0 {
+            work.execute_batch(&format!("{TABLES} PRAGMA user_version = {VERSION};"))?;
+        } else if version != VERSION {
+            return Err(Trouble::say(
+                "this computer's Splint folder is from a newer Splint, so update this one",
+            ));
+        }
+        work.commit()?;
+        Ok(Self {
+            folder: folder.to_owned(),
+            db: Mutex::new(db),
+        })
+    }
+
+    pub fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Everything `write` does, or none of it.
+    pub fn change<T>(&self, write: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.db();
+        let work = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let done = write(&work)?;
+        work.commit()?;
+        Ok(done)
+    }
+
+    /// A turn at something only one program here does at a time, unless another has it. It ends when
+    /// dropped, or when the program does.
+    pub fn turn(&self, at: &str) -> Result<Option<File>> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.folder.join(at))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// Saves a file someone sent, in a folder of `message`'s own, and says where. Nothing already there
+    /// is written over.
+    pub fn save(&self, message: &str, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+        if !is_safe_name(name) {
+            return Err(Trouble::Format(splint_message::Error::Malformed));
+        }
+        let folder = self.folder.join("files").join(message);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)?;
+        // Two files can share a name, and on some disks `A` and `a` are the same one.
+        for nth in 1..=100 {
+            let path = folder.join(if nth == 1 {
+                name.to_owned()
+            } else {
+                format!("{nth}-{name}")
+            });
+            let made = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path);
+            match made {
+                Ok(mut file) => {
+                    file.write_all(bytes)?;
+                    file.sync_all()?;
+                    return Ok(path);
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(Trouble::Disk("too many files share a name".into()))
+    }
+}

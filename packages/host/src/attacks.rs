@@ -45,12 +45,17 @@ impl Answer {
 }
 
 fn start() -> Running {
+    start_for(false)
+}
+
+fn start_for(team: bool) -> Running {
     static NTH: AtomicU32 = AtomicU32::new(0);
     let nth = NTH.fetch_add(1, Ordering::Relaxed);
     let folder = env::temp_dir().join(format!("splint-host-{}-{nth}", process::id()));
     fs::create_dir_all(&folder).unwrap();
     let host = Host::new(
         "a.example".into(),
+        team,
         Store::open(&folder.join("splint.db")).unwrap(),
     );
     let runtime = Runtime::new().unwrap();
@@ -150,6 +155,7 @@ impl Running {
             agent,
             &Ask::Mail {
                 wait: false,
+                after: 0,
                 saved: saved.to_vec(),
             },
         );
@@ -281,6 +287,7 @@ fn only_an_agent_reads_or_empties_its_own_mailbox() {
     let impostor = Agent::from_secret(ana.address().clone(), eve.secret()).unwrap();
     let ask = Ask::Mail {
         wait: false,
+        after: 0,
         saved: vec![number],
     };
     for ask in [ask.clone(), Ask::File(hash), Ask::Leave] {
@@ -516,6 +523,7 @@ fn waiting_ends_as_soon_as_mail_lands() {
         .request(
             &Ask::Mail {
                 wait: true,
+                after: 0,
                 saved: vec![],
             },
             now(),

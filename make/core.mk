@@ -1,6 +1,6 @@
-.PHONY: check rules rust deps verifier message-vectors
+.PHONY: check rules rust deps verifier computers message-vectors
 
-check: rules rust deps verifier
+check: rules rust deps verifier computers
 
 rules:
 	python3 tools/checks/test_check_repo_rules.py
@@ -25,3 +25,7 @@ message-vectors:
 verifier:
 	cd packages/verifier && test -z "$$(gofmt -l message)"
 	cd packages/verifier && go vet ./message && go test -count=1 ./message
+
+# Real hosts and real programs on this machine, with an honest host and a hostile one.
+computers:
+	python3 tests/run.py

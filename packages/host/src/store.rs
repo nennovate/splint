@@ -96,6 +96,20 @@ impl Store {
         listed.query_map([person], |row| row.get(0))?.collect()
     }
 
+    /// The other agents here that take mail from this one as it is: its person's, or on a team's host
+    /// everyone's.
+    pub fn close_to(&self, agent: &Address, team: bool) -> rusqlite::Result<Vec<String>> {
+        let db = self.db();
+        let mut listed = db.prepare(
+            "SELECT address FROM agents WHERE (?1 OR person = ?2) AND address <> ?3 ORDER BY address LIMIT 1000",
+        )?;
+        listed
+            .query_map(params![team, agent.person(), agent.as_str()], |row| {
+                row.get(0)
+            })?
+            .collect()
+    }
+
     /// Lists `card`. New keys for an address need a code, and newer details of the same keys don't.
     pub fn publish(
         &self,
@@ -170,15 +184,24 @@ impl Store {
         &self,
         message: &Message<'_>,
         bytes: &[u8],
-        here: &str,
+        (here, team): (&str, bool),
         now: u64,
         stranger: impl Fn(&Address) -> bool,
     ) -> rusqlite::Result<Delivered> {
         let mut db = self.db();
         let work = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The keys are looked up too, as an address in a message is only the sender's word.
+        let from = message.from();
+        let listed: bool = work.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agents WHERE address = ? AND fingerprint = ?)",
+            params![from.as_str(), message.fingerprint().to_bytes()],
+            |row| row.get(0),
+        )?;
+        let is_new = |to: &Address| !listed || (!team && to.person() != from.person());
         let mut to = Vec::new();
         for (address, keys) in message.to().filter(|(address, _)| address.domain() == here) {
-            let became = put(&work, message, bytes, (address, keys), now, &stranger)?;
+            let stranger = is_new(address).then_some(&stranger);
+            let became = put(&work, message, bytes, (address, keys), now, stranger)?;
             to.push((address.clone(), became));
         }
         let mut needs = Vec::new();
@@ -223,7 +246,12 @@ impl Store {
     }
 
     /// Forgets what the agent has saved, then gives the oldest of what's waiting.
-    pub fn mail(&self, agent: &Address, saved: &[u64]) -> rusqlite::Result<Vec<(u64, Vec<u8>)>> {
+    pub fn mail(
+        &self,
+        agent: &Address,
+        after: u64,
+        saved: &[u64],
+    ) -> rusqlite::Result<Vec<(u64, Vec<u8>)>> {
         let mut db = self.db();
         if !saved.is_empty() {
             let work = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -240,9 +268,11 @@ impl Store {
             work.commit()?;
         }
         let mut waiting = db.prepare(&format!(
-            "SELECT number, message FROM messages m WHERE agent = ? AND {WHOLE} ORDER BY number"
+            "SELECT number, message FROM messages m WHERE agent = ? AND number > ? AND {WHOLE} ORDER BY number"
         ))?;
-        let mut rows = waiting.query([agent.as_str()])?;
+        // A number past what the database counts to is past every message.
+        let after = i64::try_from(after).unwrap_or(i64::MAX);
+        let mut rows = waiting.query(params![agent.as_str(), after])?;
         let (mut mail, mut held) = (Vec::new(), 0);
         while let Some(row) = rows.next()? {
             let message: Vec<u8> = row.get(1)?;
@@ -346,14 +376,14 @@ fn waits_for(work: &Transaction<'_>, file: &Listed) -> rusqlite::Result<bool> {
     )
 }
 
-/// One recipient's copy.
+/// One recipient's copy. `stranger` is there when nothing but the recipient can vouch for the sender.
 fn put(
     work: &Transaction<'_>,
     message: &Message<'_>,
     bytes: &[u8],
     (address, sealed_to): (&Address, Fingerprint),
     now: u64,
-    stranger: &impl Fn(&Address) -> bool,
+    stranger: Option<&impl Fn(&Address) -> bool>,
 ) -> rusqlite::Result<Became> {
     let agent = address.as_str();
     let sender = message.fingerprint().to_bytes();
@@ -384,8 +414,11 @@ fn put(
             |row| row.get(0),
         )
         .optional()?;
-    let is_stranger = takes.is_none();
-    if is_stranger {
+    if takes == Some(false) {
+        return Ok(Became::NotTaken);
+    }
+    let stranger = stranger.filter(|_| takes.is_none());
+    if let Some(may_leave_one) = stranger {
         let (theirs, all): (bool, u64) = work.query_row(
             "SELECT coalesce(max(sender = ?), 0), count(*) FROM messages WHERE agent = ? AND stranger = 1",
             params![sender, agent],
@@ -394,11 +427,9 @@ fn put(
         if theirs || !message.files().is_empty() || message.body_len() > STRANGER_BODY_BYTES {
             return Ok(Became::NotTaken);
         }
-        if all >= STRANGERS_WAITING || !stranger(address) {
+        if all >= STRANGERS_WAITING || !may_leave_one(address) {
             return Ok(Became::Full);
         }
-    } else if takes == Some(false) {
-        return Ok(Became::NotTaken);
     }
     let room = message
         .files()
@@ -415,7 +446,7 @@ fn put(
     }
     work.execute(
         "INSERT INTO messages (agent, sender, id, stranger, arrived, room, message) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        params![agent, sender, message.id(), is_stranger, now, room, bytes],
+        params![agent, sender, message.id(), stranger.is_some(), now, room, bytes],
     )?;
     let number = work.last_insert_rowid();
     for file in message.files() {

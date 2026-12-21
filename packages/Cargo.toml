@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["message", "host"]
+members = ["message", "host", "splint"]
 
 [workspace.package]
 version = "0.0.0"
@@ -20,10 +20,13 @@ hpke = { version = "0.15", default-features = false, features = ["aes", "alloc",
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Named only for post-quantum key exchange first. ureq brings it anyway.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 zeroize = "1"
 
 [workspace.lints.rust]

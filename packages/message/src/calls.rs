@@ -16,18 +16,25 @@ const MAIL: u8 = 1;
 const FILE: u8 = 2;
 const SENDER: u8 = 3;
 const LEAVE: u8 = 4;
+const AGENTS: u8 = 5;
 
 /// What an agent can ask its own host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
-    /// For what's waiting, after dropping what it has saved.
-    Mail { wait: bool, saved: Vec<u64> },
+    /// For what's waiting past number `after`, once what it has saved is dropped.
+    Mail {
+        wait: bool,
+        after: u64,
+        saved: Vec<u64>,
+    },
     /// For the sealed file with this hash, on a message in its mailbox.
     File([u8; 32]),
     /// To take mail from this sender, or to block them.
     Sender { who: Fingerprint, take: bool },
     /// To be forgotten.
     Leave,
+    /// For the addresses of the agents it can write to here without being a stranger.
+    Agents,
 }
 
 /// Something an agent asks its host. It holds nothing proven until [`Request::signed_by`].
@@ -47,11 +54,12 @@ impl Agent {
         put_part(&mut out, self.address().as_str().as_bytes())?;
         out.extend_from_slice(&now.to_be_bytes());
         match ask {
-            Ask::Mail { wait, saved } => {
+            Ask::Mail { wait, after, saved } => {
                 if saved.len() > MAX_SAVED {
                     return Err(Error::CantSend("that's too many messages at once"));
                 }
                 out.extend_from_slice(&[MAIL, u8::from(*wait)]);
+                out.extend_from_slice(&after.to_be_bytes());
                 let numbers: Vec<u8> = saved.iter().flat_map(|one| one.to_be_bytes()).collect();
                 put_part(&mut out, &numbers)?;
             }
@@ -65,6 +73,7 @@ impl Agent {
                 out.push(u8::from(*take));
             }
             Ask::Leave => out.push(LEAVE),
+            Ask::Agents => out.push(AGENTS),
         }
         self.sign(&mut out)?;
         Ok(out)
@@ -80,6 +89,7 @@ impl<'a> Request<'a> {
         let ask = match reader.byte()? {
             MAIL => Ask::Mail {
                 wait: yes_or_no(&mut reader)?,
+                after: reader.number()?,
                 saved: numbers(reader.part(MAX_SAVED * 8)?)?,
             },
             FILE => Ask::File(reader.array()?),
@@ -88,6 +98,7 @@ impl<'a> Request<'a> {
                 take: yes_or_no(&mut reader)?,
             },
             LEAVE => Ask::Leave,
+            AGENTS => Ask::Agents,
             _ => return Err(Error::Malformed),
         };
         let above = reader.so_far();
@@ -201,6 +212,24 @@ impl Delivered {
         reader.finish()?;
         Ok(Self { to, needs })
     }
+}
+
+/// The agents a host lists for one of its own.
+pub fn write_addresses(addresses: &[String]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    for address in addresses {
+        put_part(&mut out, address.as_bytes())?;
+    }
+    Ok(out)
+}
+
+pub fn read_addresses(bytes: &[u8]) -> Result<Vec<Address>, Error> {
+    let mut reader = Reader::new(bytes);
+    let mut addresses = Vec::new();
+    while !reader.rest().is_empty() {
+        addresses.push(Address::parse(reader.text(MAX_ADDRESS_LEN)?)?);
+    }
+    Ok(addresses)
 }
 
 /// Two parts, as `POST /v1/cards` and `POST /v1/messages` take them.

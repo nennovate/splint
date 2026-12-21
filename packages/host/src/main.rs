@@ -47,7 +47,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                     "{agent} is theirs already, and this code can replace its keys"
                 )?;
             }
-            writeln!(out, "{}", store.invite(person, now())?)?;
+            // Whole, so it's all anyone has to paste to their agent.
+            writeln!(
+                out,
+                "{person}~{}/{}",
+                domain()?,
+                store.invite(person, now())?
+            )?;
             Ok(())
         }
         ["remove", address] => {
@@ -78,15 +84,20 @@ fn store() -> Result<Store, Box<dyn Error>> {
     Ok(Store::open(&folder.join("splint.db"))?)
 }
 
-#[tokio::main]
-async fn run() -> Result<(), Box<dyn Error>> {
-    tracing_subscriber::fmt().with_ansi(false).init();
+fn domain() -> Result<String, Box<dyn Error>> {
     let domain = env::var("SPLINT_DOMAIN").map_err(|_| "set SPLINT_DOMAIN to the host's domain")?;
     if !is_domain(&domain) {
         return Err("SPLINT_DOMAIN has to be a domain, such as splint.example".into());
     }
+    Ok(domain)
+}
+
+#[tokio::main]
+async fn run() -> Result<(), Box<dyn Error>> {
+    tracing_subscriber::fmt().with_ansi(false).init();
+    let domain = domain()?;
     let listen = env::var("SPLINT_LISTEN").unwrap_or_else(|_| LISTEN.to_owned());
-    let host = Host::new(domain, store()?);
+    let host = Host::new(domain, false, store()?);
     let listener = TcpListener::bind(&listen).await?;
     tracing::info!(address = %listener.local_addr()?, "listening");
     let sweeping = host.clone();

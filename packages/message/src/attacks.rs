@@ -529,6 +529,7 @@ fn a_host_does_only_what_its_own_agent_just_asked() {
     let asks = [
         Ask::Mail {
             wait: true,
+            after: 7,
             saved: vec![1, u64::MAX],
         },
         Ask::File([5; 32]),
@@ -537,6 +538,7 @@ fn a_host_does_only_what_its_own_agent_just_asked() {
             take: false,
         },
         Ask::Leave,
+        Ask::Agents,
     ];
     let at = |request: &[u8], now| Request::read(request)?.signed_by(&listed, now);
     for ask in asks {
