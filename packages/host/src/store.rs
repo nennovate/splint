@@ -21,6 +21,7 @@ use crate::limits::{
 const VERSION: i64 = 1;
 const TABLES: &str = "
 CREATE TABLE codes (hash BLOB PRIMARY KEY, person TEXT NOT NULL, until INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+CREATE TABLE people (subject TEXT PRIMARY KEY, person TEXT NOT NULL UNIQUE) STRICT, WITHOUT ROWID;
 CREATE TABLE agents (address TEXT PRIMARY KEY, person TEXT NOT NULL, fingerprint BLOB NOT NULL,
     made INTEGER NOT NULL, card BLOB NOT NULL) STRICT, WITHOUT ROWID;
 CREATE INDEX agents_person ON agents (person);
@@ -50,7 +51,38 @@ pub enum CardRefused {
     TooMany,
 }
 
-pub struct Store(Mutex<Connection>);
+/// Whether someone got the name they picked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Person {
+    Named,
+    Taken,
+}
+
+/// Names nobody gets by asking, as an agent of theirs would read as the host's own.
+const KEPT_BACK: [&str; 16] = [
+    "admin",
+    "administrator",
+    "billing",
+    "everyone",
+    "help",
+    "host",
+    "info",
+    "me",
+    "operator",
+    "root",
+    "security",
+    "splint",
+    "support",
+    "system",
+    "team",
+    "you",
+];
+
+pub struct Store {
+    db: Mutex<Connection>,
+    /// More names nobody gets by asking, from `reserved-names` beside the database, one a line.
+    kept_back: Vec<String>,
+}
 
 impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -69,12 +101,68 @@ impl Store {
         } else if version != VERSION {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        Ok(Self(Mutex::new(db)))
+        let kept_back = std::fs::read_to_string(path.with_file_name("reserved-names"));
+        let kept_back = kept_back.unwrap_or_default();
+        let names = kept_back.lines().map(|line| line.trim().to_owned());
+        Ok(Self {
+            db: Mutex::new(db),
+            kept_back: names.filter(|line| !line.is_empty()).collect(),
+        })
     }
 
     /// A transaction is rolled back if its holder stops, so what a lost holder leaves is sound.
     fn db(&self) -> MutexGuard<'_, Connection> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The name someone who signed in has here, if they've picked one.
+    pub fn person(&self, subject: &str) -> rusqlite::Result<Option<String>> {
+        self.db()
+            .query_row(
+                "SELECT person FROM people WHERE subject = ?",
+                [subject],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    /// Gives someone who signed in the name they picked, unless anyone has it, or was invited under it.
+    pub fn name_person(&self, subject: &str, person: &str, now: u64) -> rusqlite::Result<Person> {
+        if KEPT_BACK.contains(&person) || self.kept_back.iter().any(|name| name == person) {
+            return Ok(Person::Taken);
+        }
+        let named = self.db().execute(
+            "INSERT INTO people SELECT ?1, ?2
+             WHERE NOT EXISTS (SELECT 1 FROM people WHERE subject = ?1 OR person = ?2)
+             AND NOT EXISTS (SELECT 1 FROM agents WHERE person = ?2)
+             AND NOT EXISTS (SELECT 1 FROM codes WHERE person = ?2 AND until > ?3)",
+            params![subject, person, now],
+        )?;
+        Ok(if named > 0 {
+            Person::Named
+        } else {
+            Person::Taken
+        })
+    }
+
+    /// Every agent here, for whoever runs the host.
+    pub fn agents(&self) -> rusqlite::Result<Vec<String>> {
+        let db = self.db();
+        let mut listed = db.prepare("SELECT address FROM agents ORDER BY person, address")?;
+        listed.query_map([], |row| row.get(0))?.collect()
+    }
+
+    /// Forgets a person: their sign-in, their codes, and every agent of theirs with its mail.
+    pub fn forget_person(&self, person: &str) -> rusqlite::Result<bool> {
+        let mut db = self.db();
+        let work = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut there = 0;
+        for table in ["people", "codes", "agents"] {
+            there += work.execute(&format!("DELETE FROM {table} WHERE person = ?"), [person])?;
+        }
+        drop_loose_files(&work)?;
+        work.commit()?;
+        Ok(there > 0)
     }
 
     /// A code that lets one agent of `person`'s publish its keys. Only its hash is kept.

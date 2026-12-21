@@ -56,6 +56,7 @@ fn start_for(team: bool) -> Running {
     let host = Host::new(
         "a.example".into(),
         team,
+        None,
         Store::open(&folder.join("splint.db")).unwrap(),
     );
     let runtime = Runtime::new().unwrap();

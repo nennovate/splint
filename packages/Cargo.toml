@@ -13,7 +13,7 @@ license = "Apache-2.0"
 splint-message = { path = "message" }
 # ML-DSA left its unstable module in 1.18.
 aws-lc-rs = "1.18"
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "query", "tokio"] }
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 # X-Wing, which is X25519 and ML-KEM-768 in one, and HPKE around it.
 hpke = { version = "0.15", default-features = false, features = ["aes", "alloc", "getrandom", "hkdfsha2", "mlkem", "x25519"] }
@@ -26,7 +26,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
-ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
+ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls"] }
 zeroize = "1"
 
 [workspace.lints.rust]

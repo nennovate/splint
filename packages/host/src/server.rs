@@ -22,6 +22,8 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::limits::Strangers;
+use crate::pages;
+use crate::sign_in::{self, SignIn};
 use crate::store::{CardRefused, Store};
 
 /// Long enough for a large file on a slow line, and no call goes on for longer.
@@ -32,10 +34,12 @@ const CARD_BYTES: usize = 16 * 1024;
 const FILES_AT_ONCE: usize = 8;
 
 pub struct Host {
-    domain: String,
+    pub domain: String,
     /// Whether everyone here is on one team, so nobody here is a stranger to anyone else here.
     team: bool,
     store: Store,
+    /// Set when people can get a join code by signing in.
+    pub sign_in: Option<SignIn>,
     strangers: Strangers,
     files: Semaphore,
     /// The address of each agent as it gets mail, for whoever is waiting on it.
@@ -97,11 +101,12 @@ pub fn now() -> u64 {
 }
 
 impl Host {
-    pub fn new(domain: String, team: bool, store: Store) -> Arc<Self> {
+    pub fn new(domain: String, team: bool, sign_in: Option<SignIn>, store: Store) -> Arc<Self> {
         Arc::new(Self {
             domain,
             team,
             store,
+            sign_in,
             strangers: Strangers::default(),
             files: Semaphore::new(FILES_AT_ONCE),
             arrived: broadcast::channel(1024).0,
@@ -126,7 +131,11 @@ impl Host {
 
 pub fn routes(host: Arc<Host>) -> Router {
     Router::new()
-        .route("/", get(|| async { "This is a Splint host.\n" }))
+        .route("/", get(front))
+        .route("/{name}", get(shared))
+        .route("/join", get(sign_in::start))
+        .route("/join/done", get(sign_in::done))
+        .route("/join/name", post(sign_in::name))
         .route("/v1/cards/{address}", get(card))
         .route(
             "/v1/cards",
@@ -159,6 +168,18 @@ fn bytes(bytes: Vec<u8>) -> Response {
         (header::CACHE_CONTROL, "no-store"),
     ];
     (headers, bytes).into_response()
+}
+
+async fn front(State(host): State<Arc<Host>>) -> Response {
+    pages::front(&host.domain)
+}
+
+/// The page behind a link to an agent, whether or not there's one.
+async fn shared(State(host): State<Arc<Host>>, Path(name): Path<String>) -> Response {
+    match Address::parse(&format!("{name}~{}", host.domain)) {
+        Ok(_) => pages::shared(&name),
+        Err(_) => (StatusCode::NOT_FOUND, "there's nothing here").into_response(),
+    }
 }
 
 async fn card(

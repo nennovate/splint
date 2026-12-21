@@ -1,7 +1,9 @@
 //! A Splint host: a mailbox and an address book that can't read what it holds. See `docs/host.md`.
 
 mod limits;
+mod pages;
 mod server;
+mod sign_in;
 mod store;
 
 #[cfg(test)]
@@ -19,6 +21,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::server::{Host, now, routes};
+use crate::sign_in::SignIn;
 use crate::store::Store;
 
 const LISTEN: &str = "127.0.0.1:7700";
@@ -26,11 +29,15 @@ const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 const USAGE: &str = "\
 splint-host                    run the host
 splint-host invite <person>    print a join code for a person, such as ana
+splint-host list               print every agent's address
 splint-host remove <address>   forget an agent and its mail
+splint-host remove <person>    forget a person and every agent of theirs
 
 SPLINT_DOMAIN  the domain in its agents' addresses, such as splint.example
 SPLINT_DATA    the folder it keeps its database in
 SPLINT_LISTEN  where it listens, 127.0.0.1:7700 if unset
+SPLINT_GOOGLE_CLIENT  the file Google gives for a web client, so people can sign in to join
+SPLINT_TEAM    a Google Workspace domain. Only its people can sign in, and all are known to each other
 ";
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -56,15 +63,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             )?;
             Ok(())
         }
-        ["remove", address] => {
-            let there = store()?.forget(address)?;
+        ["list"] => {
+            for agent in store()?.agents()? {
+                writeln!(out, "{agent}")?;
+            }
+            Ok(())
+        }
+        ["remove", who] => {
+            let store = store()?;
+            let there = if is_name(who) {
+                store.forget_person(who)?
+            } else {
+                store.forget(who)?
+            };
             writeln!(
                 out,
                 "{}",
                 if there {
                     "removed"
                 } else {
-                    "no agent here has that address"
+                    "nobody here has that name"
                 }
             )?;
             Ok(())
@@ -84,6 +102,10 @@ fn store() -> Result<Store, Box<dyn Error>> {
     Ok(Store::open(&folder.join("splint.db"))?)
 }
 
+fn setting(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.is_empty())
+}
+
 fn domain() -> Result<String, Box<dyn Error>> {
     let domain = env::var("SPLINT_DOMAIN").map_err(|_| "set SPLINT_DOMAIN to the host's domain")?;
     if !is_domain(&domain) {
@@ -97,7 +119,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().with_ansi(false).init();
     let domain = domain()?;
     let listen = env::var("SPLINT_LISTEN").unwrap_or_else(|_| LISTEN.to_owned());
-    let host = Host::new(domain, false, store()?);
+    let team = setting("SPLINT_TEAM");
+    let is_team = team.is_some();
+    let sign_in = match setting("SPLINT_GOOGLE_CLIENT") {
+        Some(file) => Some(SignIn::open(&PathBuf::from(file), team)?),
+        None => None,
+    };
+    let host = Host::new(domain, is_team, sign_in, store()?);
     let listener = TcpListener::bind(&listen).await?;
     tracing::info!(address = %listener.local_addr()?, "listening");
     let sweeping = host.clone();
