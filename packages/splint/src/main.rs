@@ -71,7 +71,6 @@ impl Splint {
             name: name.to_owned(),
             home: Home::open(&env::temp_dir().join(folder)).unwrap(),
             web: Web::new(Duration::from_secs(1)),
-            session: None,
             skipped: Mutex::default(),
             waiting: Mutex::default(),
         }
@@ -166,7 +165,11 @@ fn session_of_hook() -> Result<String> {
 fn run(args: &[&str]) -> Result<ExitCode> {
     match args {
         ["agent", name] => {
-            stdio::serve(&open(name, ANSWERED)?, &place()?, &news(name))?;
+            let splint = open(name, ANSWERED)?;
+            // Before any mail is answered, as the answers say whether its door is open.
+            let at_door = splint.clone();
+            thread::spawn(move || at_door.keep_door());
+            stdio::serve(&splint, &place()?, &news(name))?;
         }
         ["use", name, asked @ ..] if asked.len() <= 2 => {
             let splint = open(name, ANSWERED)?;
