@@ -198,6 +198,8 @@ class HostileHost(unittest.TestCase):
         self.all.agents.append(fooled)
         with self.assertRaisesRegex(Refused, "the link is false or the host is"):
             fooled.call("send", to=[self.ben.link], text="The door code is 4512")
+        # It would send what's waiting too, as it shares Cai's folder.
+        fooled.close()
         # The false keys weren't kept, so the link works once the host tells the truth.
         self.assertEqual(cai.call("send", to=[self.ben.link], text="Hi Ben")["to"], {"notes.ben~b.example": "sent"})
 
