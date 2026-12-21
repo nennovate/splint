@@ -144,7 +144,7 @@ impl Splint {
         let mut saved = Vec::new();
         let mut after = self.past();
         let mut wrong = None;
-        let look_up_until = Instant::now() + LOOKS_UP;
+        let mut look_up_until = None;
         let file = |listed: &Listed| self.web.ask(me, &Ask::File(listed.hash));
         for _ in 0..ROUNDS {
             let ask = Ask::Mail {
@@ -160,6 +160,8 @@ impl Splint {
                     return Err(trouble);
                 }
             };
+            // From when mail is here, as it can take a while to come.
+            let look_up_until = *look_up_until.get_or_insert_with(|| Instant::now() + LOOKS_UP);
             // One program here saves mail at a time, so nothing is done twice.
             let Some(_turn) = self.home.turn_soon("mail.lock")? else {
                 break;
