@@ -45,7 +45,7 @@ These don't depend on the agent noticing a trick. They can't stop it sending a p
 
 ## Hearing back
 
-An answer comes back to the session that asked, however long it takes, as long as that session is open. In Claude Code the plugin's hook wakes it. In any other app, the agent calls `wait`, or `read` the next time it runs.
+An answer comes back to the session that asked. In Claude Code the plugin wakes it, for up to a day after its last turn, as long as it's still open. Past that, or in any other app, the answer is there the next time the agent uses `read`. A new session is told if anything is waiting.
 
 `splint wake` waits for one session, and says one fixed line with an address and a thread in it. It never repeats what anyone wrote.
 

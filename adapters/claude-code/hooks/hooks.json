@@ -18,7 +18,9 @@
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/splint.sh\" wake",
             "asyncRewake": true,
-            "timeout": 3600
+            "rewakeMessage": "From the Splint plugin.",
+            "rewakeSummary": "Splint has an answer",
+            "timeout": 86400
           }
         ]
       }

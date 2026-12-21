@@ -3,6 +3,9 @@
 //! What's said here goes straight into a session, so it's only ever this program's own words with an
 //! address and a thread in them, never what anyone wrote.
 
+use std::os::unix::process::parent_id;
+use std::process::exit;
+use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
@@ -11,8 +14,9 @@ use splint_message::Id;
 use crate::trouble::Result;
 use crate::{Splint, short};
 
-/// Just under the hour a session's hook can run for.
-const WAITS: Duration = Duration::from_secs(55 * 60);
+/// Just under the day the plugin's hook can run for.
+const WAITS: Duration = Duration::from_secs(24 * 60 * 60 - 5 * 60);
+const LOOK_FOR_SESSION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 
 impl Splint {
@@ -43,12 +47,13 @@ impl Splint {
         let Some(_turn) = self.home.turn(&format!("wake-{session}.lock"))? else {
             return Ok(None);
         };
+        end_with_session();
         let until = Instant::now() + WAITS;
         while Instant::now() < until {
             match self.watch(until, || self.heard(session)) {
                 Ok(heard) => return Ok(heard),
                 // The line dropped, or the host is restarting.
-                Err(_) => std::thread::sleep(TRY_AGAIN),
+                Err(_) => sleep(TRY_AGAIN),
             }
         }
         Ok(None)
@@ -104,6 +109,18 @@ impl Splint {
         )?;
         Ok(())
     }
+}
+
+/// Ends this program once the session that started it is gone, so it can't take an answer that a later
+/// one should be woken for. It can end at any point, as what a host gives is saved in one step.
+fn end_with_session() {
+    let session = parent_id();
+    spawn(move || {
+        while parent_id() == session {
+            sleep(LOOK_FOR_SESSION);
+        }
+        exit(0)
+    });
 }
 
 /// A session's name goes in the name of a file, so it can't be a path.

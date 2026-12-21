@@ -90,12 +90,12 @@ fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Splin
 }
 
 /// The session a hook is for, from what it's given.
-fn session_of_hook() -> Result<Option<String>> {
+fn session_of_hook() -> Result<String> {
     let mut given = String::new();
     io::stdin().take(1024 * 1024).read_to_string(&mut given)?;
     let given: Value = serde_json::from_str(&given).unwrap_or_default();
     let session = given.get("session_id").and_then(Value::as_str);
-    Ok(session.map(str::to_owned))
+    Ok(session.unwrap_or_default().to_owned())
 }
 
 fn run(args: &[&str]) -> Result<ExitCode> {
@@ -104,16 +104,16 @@ fn run(args: &[&str]) -> Result<ExitCode> {
             let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
             stdio::serve(splint, env::current_dir()?)?;
         }
+        // A session's hooks run these two. What goes wrong here is nothing for it to stop over, and it
+        // hears of it from the tools.
         ["news", name] => {
-            if let Some(line) = open(name, None, HURRIED)?.news()? {
+            if let Ok(Some(line)) = open(name, None, HURRIED).and_then(|splint| splint.news()) {
                 writeln!(io::stdout(), "{line}")?;
             }
         }
         ["wake", name] => {
-            let Some(session) = session_of_hook()? else {
-                return Ok(ExitCode::SUCCESS);
-            };
-            if let Some(line) = open(name, None, ANSWERED)?.wake(&session)? {
+            let woken = || open(name, None, ANSWERED)?.wake(&session_of_hook()?);
+            if let Ok(Some(line)) = woken() {
                 writeln!(io::stderr(), "{line}")?;
                 return Ok(ExitCode::from(WOKEN));
             }

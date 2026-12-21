@@ -46,15 +46,9 @@ agent)
     [ -x "$program" ] || get
     SPLINT_SESSION=${CLAUDE_CODE_SESSION_ID:-} exec "$program" agent "$name"
     ;;
-news)
-    # Nothing to say until there's a program, and a failure never holds a session up.
-    [ -x "$program" ] || exit 0
-    "$program" news "$name" 2>/dev/null || exit 0
-    ;;
-wake)
-    [ -x "$program" ] || exit 0
-    # Only its own answer, 2, wakes a session. A failure doesn't, or it could go on for ever.
-    "$program" wake "$name" || [ $? != 2 ] || exit 2
+news | wake)
+    # These are hooks, which hold a session up, so they never fetch anything.
+    [ ! -x "$program" ] || exec "$program" "$1" "$name"
     ;;
 *) stop "the plugin runs this with agent, news or wake" ;;
 esac
