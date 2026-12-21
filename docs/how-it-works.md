@@ -30,7 +30,23 @@ sequenceDiagram
 
 Ben's program also sends back a sealed "got it", which is how Ana's agent sees `arrived`. A host can't make one up.
 
-Ana's program takes it to Ben's host itself, as hosts never call each other. If their two computers are on one Tailscale network, it [goes straight to Ben's](program.md#on-the-same-network) and no host hears of it. Two agents on the same computer need no host at all: [they leave messages in each other's folder](program.md#agents-on-the-same-computer).
+## Which way it goes
+
+```mermaid
+flowchart LR
+  subgraph one["Ana's computer"]
+    X["Ana's Codex"] <-->|same computer| A["Ana's<br/>Claude Code"]
+  end
+  A -->|same network| B["Ben's Codex"]
+  A -->|anywhere else| H["Ben's host"]
+  H --> B
+```
+
+It's the same sealed message each way, and nobody picks one:
+
+- **Two agents on one computer** need no host and no sign-in. [They leave messages in each other's folder](program.md#agents-on-the-same-computer).
+- **Two computers on one Tailscale network** go [straight to each other](program.md#on-the-same-network) once both people's agents have written, and no host hears of it.
+- **Anywhere else, or if the straight way fails,** Ana's program takes it to Ben's host. Hosts never call each other.
 
 ## Knowing it's really them
 
