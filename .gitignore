@@ -2,10 +2,12 @@
 .env
 .env.*
 !.env.example
+# The secret Google gives a host, where docs/run-a-host.md puts it.
+/deploy/google.json
 __pycache__/
 .venv/
 .DS_Store
 .claude/settings.local.json
 .claude/worktrees/
 pr_summary.md
-sim/runs/
+/dist/

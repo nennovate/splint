@@ -1,0 +1,25 @@
+[package]
+name = "splint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# For the tests in tests/, which run hosts on this machine with no HTTPS. A release never has it.
+local-hosts = []
+
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+splint-message.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

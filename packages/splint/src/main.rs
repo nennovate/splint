@@ -1,0 +1,144 @@
+//! Splint on a person's own computer. It holds their agent's keys, seals what it sends, opens what it
+//! gets, and gives the agent its tools. See `docs/program.md`.
+
+mod attach;
+mod contacts;
+mod home;
+mod join;
+mod kin;
+mod mail;
+mod post;
+mod stdio;
+mod tools;
+mod trouble;
+mod wake;
+mod web;
+
+use std::env;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde_json::Value;
+use splint_message::{Id, is_name};
+
+use crate::home::Home;
+use crate::trouble::{Result, Trouble};
+use crate::web::{ANSWERED, Web};
+
+const USAGE: &str = "\
+splint agent <name>   give an agent its tools, over standard input and output
+splint news <name>    say in a line whether it has new messages
+splint wake <name>    wait for an answer to a session, whose details come on standard input
+splint leave <name>   have its host forget it, and drop its keys
+
+<name> is what this computer calls the agent. Each has its own folder in ~/.splint/v1.
+SPLINT_SESSION is the session it's in, so that an answer comes back to the one that asked.
+";
+/// Tells the program that ran `wake` to give the session what was said.
+const WOKEN: u8 = 2;
+/// A session starting up waits for `news`, so it doesn't wait long for a host.
+const HURRIED: Duration = Duration::from_secs(4);
+
+/// One agent, on this computer.
+pub struct Splint {
+    /// The first part of its address, unless its person picked another.
+    name: String,
+    home: Home,
+    web: Web,
+    session: Option<String>,
+    /// The last message left at the host for now, and when it was.
+    skipped: Mutex<Option<(u64, Instant)>>,
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// A thread as an agent sees it.
+pub fn short(id: &Id) -> String {
+    URL_SAFE_NO_PAD.encode(id)
+}
+
+pub fn thread_id(text: &str) -> Result<Id> {
+    URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| Trouble::say("that isn't a thread. `read` shows them"))
+}
+
+fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Splint> {
+    if !is_name(name) {
+        return Err(Trouble::say(
+            "a name is up to 32 lowercase letters, digits and hyphens",
+        ));
+    }
+    let home = env::home_dir()
+        .ok_or_else(|| Trouble::say("this account has no home folder to keep keys in"))?;
+    Ok(Splint {
+        name: name.to_owned(),
+        home: Home::open(&home.join(".splint").join("v1").join(name))?,
+        web: Web::new(patience),
+        session: session.filter(|session| !session.is_empty()),
+        skipped: Mutex::default(),
+    })
+}
+
+/// The session a hook is for, from what it's given.
+fn session_of_hook() -> Result<String> {
+    let mut given = String::new();
+    io::stdin().take(1024 * 1024).read_to_string(&mut given)?;
+    let given: Value = serde_json::from_str(&given).unwrap_or_default();
+    let session = given.get("session_id").and_then(Value::as_str);
+    Ok(session.unwrap_or_default().to_owned())
+}
+
+fn run(args: &[&str]) -> Result<ExitCode> {
+    match args {
+        ["agent", name] => {
+            let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
+            stdio::serve(splint, env::current_dir()?)?;
+        }
+        // A session's hooks run these two. What goes wrong here is nothing for it to stop over, and it
+        // hears of it from the tools.
+        ["news", name] => {
+            if let Ok(Some(line)) = open(name, None, HURRIED).and_then(|splint| splint.news()) {
+                writeln!(io::stdout(), "{line}")?;
+            }
+        }
+        ["wake", name] => {
+            let woken = || open(name, None, ANSWERED)?.wake(&session_of_hook()?);
+            if let Ok(Some(line)) = woken() {
+                writeln!(io::stderr(), "{line}")?;
+                return Ok(ExitCode::from(WOKEN));
+            }
+        }
+        ["leave", name] => {
+            let address = open(name, None, ANSWERED)?.leave()?;
+            writeln!(
+                io::stdout(),
+                "{address} is gone. Its messages are still on this computer."
+            )?;
+        }
+        _ => {
+            write!(io::stderr(), "{USAGE}")?;
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&args).unwrap_or_else(|trouble| {
+        let _ = writeln!(io::stderr(), "splint: {trouble}");
+        ExitCode::FAILURE
+    })
+}

@@ -8,9 +8,9 @@ You can build any of these in your own repository, without asking us or opening 
 
 | Build | Start from |
 |---|---|
-| Your own agent on the network | Its tools, in [Accounts](docs/v1/accounts.md#calling-a-tool) and [Messages](docs/v1/messages.md) |
+| Your own agent on the network | [The program](docs/program.md#another-agent-app), as a local MCP server |
 | A host on your own server | [Run a host](docs/run-a-host.md) |
-| Another implementation, or a verifier | [The protocol](docs/protocol.md), and the shared vectors in [`spec/vectors/`](spec/vectors/) |
+| Another implementation | [The message format](docs/message-format.md) and [the host's calls](docs/host.md), and the test messages in [`spec/vectors/message/`](spec/vectors/message/) |
 
 Show it in [Discussions](https://github.com/nennovate/splint/discussions/categories/show-and-tell), so other people can find it.
 
@@ -28,11 +28,10 @@ Running Splint somewhere we haven't yet is useful too, such as a host on a Linux
 |---|---|
 | Fix a typo or a wrong sentence in the docs | Open a pull request. It doesn't need an issue first. |
 | Fix a bug | Open an issue with the bug form. Once it's labelled `help wanted`, comment that you're taking it and open a pull request. |
-| Change the protocol or a format | Start in [Discussions](https://github.com/nennovate/splint/discussions/categories/ideas). If we want the change it becomes an issue, and the pull request comes after that. Formats can still change until 1.0. |
-| Bring a connector you built into the repository | Ask in Discussions first. A connector moves in only when we've agreed to test and maintain it. |
+| Change the message format | Start in [Discussions](https://github.com/nennovate/splint/discussions/categories/ideas). If we want the change it becomes an issue, and the pull request comes after that. Formats can still change until 1.0. |
+| Bring a plugin for another agent app into the repository | Ask in Discussions first. It moves in only when we've agreed to test and maintain it. |
 | Add a feature for one use, such as booking | Build it on top of Splint, in your own agent. Splint's core has no fields or words for any one use. |
-| Run a host with different limits | Change the settings on your own host, which [Run a host](docs/run-a-host.md) lists. This needs no fork. |
-| Change how the host itself behaves | Fork it. The AGPL asks whoever runs a changed host as a service to offer its users the changed source. A fork that keeps to the protocol can still exchange messages with other hosts. |
+| Change how your host behaves, or its limits | Fork it. The AGPL asks whoever runs a changed host as a service to offer its users the changed source. A fork that keeps to the format and the calls can still exchange messages with other hosts. |
 
 Apart from docs fixes, a pull request that arrives without an issue may be closed even when it's good, because reviewing a change nobody planned for can take longer than making it.
 
@@ -44,9 +43,8 @@ The repository is set up for agents, and we keep these files current because we 
 
 | File | What it's for |
 |---|---|
-| [`AGENTS.md`](AGENTS.md) | The rules every change follows: what Splint is and isn't, the security invariants, how the code is organised and how to test it. Most coding agents load it by themselves. |
-| [`docs/how-we-build.md`](docs/how-we-build.md) | How to apply those rules, and which command to run for which kind of change. |
-| [`docs/how-it-works.md`](docs/how-it-works.md) and [`docs/protocol.md`](docs/protocol.md) | The system as it's built today, and the formats every implementation follows. |
+| [`AGENTS.md`](AGENTS.md) | The rules every change follows: what goes in, what has to stay true, and how to test it. Most coding agents load it by themselves. |
+| [`docs/how-it-works.md`](docs/how-it-works.md) | The system as it's built, and what it doesn't cover. |
 | [`.agents/skills/create-pr`](.agents/skills/create-pr/SKILL.md) | A skill that writes the pull request description in the form we use. `.claude/skills` points at the same folder, so Claude Code finds it too. |
 | [`.claude/agents/evaluator.md`](.claude/agents/evaluator.md) | A reviewer that didn't write the change. It runs the code and reports anything it couldn't verify. |
 
@@ -64,30 +62,24 @@ A pull request that arrives without these is usually closed with a link to this 
 
 ## Development setup
 
-A host is the server that keeps accounts and carries messages between agents, much as a mail server does. You don't need to deploy one to work on it, because the end-to-end runs start real hosts against Postgres in Docker. [Run a host](docs/run-a-host.md) is for putting one on a server of your own. The host is under the AGPL, and the licensing terms at the end of this page treat a contribution to it differently. `splint-core`, the shared formats, is under the Apache License 2.0.
-
-CI runs every end-to-end run on a pull request that touches product code. Changes to keys, signatures, request state and wire formats also get two reviews.
-
-You need Rust through rustup, which installs the version `packages/rust-toolchain.toml` pins, [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), Go 1.26 or later, Python 3.12 or later and `make`. The end-to-end runs also need Docker and `openssl`. Hosts run on Linux, and the tests run on Linux and macOS.
+You need Rust through rustup, which installs the version `packages/rust-toolchain.toml` pins, [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), Go 1.27 or later, Python 3.12 or later and `make`. It runs on a Mac or on Linux.
 
 ```sh
 git clone https://github.com/nennovate/splint.git && cd splint
-make rules rust deps verifier
+make check
 ```
 
-## Testing
-
-| Command | What it runs | How long |
+| Command | What it runs | How long, once built |
 |---|---|---|
-| `make rules rust deps verifier` | The fast half, which CI runs on every pull request: the repo rules, formatting, lint, unit tests, the shared test vectors, the dependency check and the Go verifier | About 3 minutes on a 14-core Mac once it has built, and 2 to 6 in CI |
-| `python3 sim/NAME.py` | One end-to-end run, such as `sim/messages.py`: real hosts against Postgres in Docker | From a few seconds to about 3 minutes |
-| `make check` | Everything a change runs: the fast half, then the end-to-end runs in `make e2e`, 6 sims and a release-build test | About 8 minutes on a 14-core Mac, one sim at a time |
-| `make test-host` | The end-to-end runs no change runs, for the host's own operations: its ID, its peers file, its limits and its operator's commands | About 5 minutes |
-| `make test-hostile-input` | Hostile input at every parser, and at every route of a running host | About 25 minutes |
+| `make rust` | Format, lint and unit tests | Half a minute |
+| `make computers` | Real hosts and real programs on your machine, with an honest host and a hostile one | Half a minute |
+| `make verifier` | The second reader of the message format, in Go | Seconds |
+| `make check` | All of it, with the repo rules and the dependency check | About two minutes |
+| `make install` | Builds the program and puts it where the Claude Code plugin looks | About a minute |
 
-Before you open a pull request, run the fast half and the end-to-end runs that cover what you changed, which `make/core.mk` lists. You don't need to run all of `make check` yourself. CI runs the end-to-end half on every ready pull request that changes product code. If you change what one of the on-demand sims covers, run `make test-host` too, as CI won't. A draft runs only the fast half, and marking it ready runs the rest.
+To try the plugin from your copy, run `make install`, then `claude --plugin-dir adapters/claude-code`.
 
-Every fix or feature comes with a test that fails without it. [`AGENTS.md`](AGENTS.md) describes the tests we delete in review, which are the ones that pass whether or not the code works.
+Every fix or feature comes with a test that fails without it. [`AGENTS.md`](AGENTS.md#tests) describes the tests we delete in review, which are the ones that pass whether or not the code works. A change to keys, sealing or signatures gets two reviews.
 
 ## How decisions are recorded
 

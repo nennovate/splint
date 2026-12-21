@@ -35,8 +35,9 @@ body:
     attributes:
       label: Which piece
       options:
+        - The plugin, or what an agent saw
+        - The program on my computer
         - Host
-        - Setting up a server (deploy/)
         - Docs
         - Not sure
     validations:
@@ -45,7 +46,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: The commit you built from, or what the host's /v0/release says.
+      description: The version line in the plugin's `release` file, or the commit you built from.
     validations:
       required: true
   - type: input

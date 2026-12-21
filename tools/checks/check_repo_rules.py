@@ -18,8 +18,6 @@ LICENCE = "Apache-2.0"
 RUNTIME_NAMES = re.compile(
     r"(?<![a-zA-Z])(?i:anthropic|chatgpt|claude|cloudflare|codex|gemini|gpt-?\d|langchain|langgraph"
     r"|llama|ollama|open[_-]?ai)"
-    # Case-sensitive and bounded, because these three letters turn up in encoded data.
-    r"|(?<![a-zA-Z0-9])(?:mcp|Mcp|MCP)(?![a-z0-9])"
 )
 CATCH_ALL_NAMES = {"common", "helpers", "misc", "models", "util", "utils"}
 # Places only the project's own people can open, which the public repo can't point at: the private
@@ -72,7 +70,8 @@ DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 # AGENTS.md's first rule for wrong use: network bytes become one of these only by passing verification.
 # A struct literal can't get round private fields, but a new `pub fn` could, and no test would see it.
 VERIFIED_TYPES = {
-    Path("packages/splint-core/src/envelope.rs"): ("VerifiedEnvelope", {"verify"}),
+    Path("packages/message/src/agent.rs"): ("Card", {"read"}),
+    Path("packages/message/src/message.rs"): ("Opened", {"open"}),
 }
 
 

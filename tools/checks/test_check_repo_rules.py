@@ -48,23 +48,23 @@ class RepoRules(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(complaint, result.stderr)
 
-    def test_a_new_way_to_make_a_verified_envelope_is_refused(self) -> None:
+    def test_a_new_way_to_make_an_opened_message_is_refused(self) -> None:
         source = (
-            "impl VerifiedEnvelope {\n"
-            "    pub fn verify(c: &str) -> Result<Self, Error> { todo!() }\n"
+            "impl Opened {\n"
+            "    pub fn open(c: &str) -> Result<Self, Error> { todo!() }\n"
             "    pub fn from_bytes(c: &str) -> Self { todo!() }\n"
             "}\n"
         )
-        self.assert_refused({"packages/splint-core/src/envelope.rs": source}, "from_bytes makes a VerifiedEnvelope")
+        self.assert_refused({"packages/message/src/message.rs": source}, "from_bytes makes a Opened")
 
-    def test_the_way_to_verify_an_envelope_is_fine(self) -> None:
+    def test_the_way_to_open_a_message_is_fine(self) -> None:
         source = (
-            "impl VerifiedEnvelope {\n"
-            "    pub fn verify(c: &str) -> Result<Self, Error> { todo!() }\n"
-            "    pub fn id(&self) -> &MessageId { todo!() }\n"
+            "impl Opened {\n"
+            "    pub fn open(c: &str) -> Result<Self, Error> { todo!() }\n"
+            "    pub fn id(&self) -> &Id { todo!() }\n"
             "}\n"
         )
-        result = run_check({"packages/splint-core/src/envelope.rs": source})
+        result = run_check({"packages/message/src/message.rs": source})
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_clean_repo_passes(self) -> None:

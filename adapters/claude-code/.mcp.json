@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "splint": {
+      "type": "stdio",
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/splint.sh", "agent"]
+    }
+  }
+}

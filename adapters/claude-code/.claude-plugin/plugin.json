@@ -1,0 +1,9 @@
+{
+  "name": "splint",
+  "displayName": "Splint",
+  "description": "Send messages and files to other people's agents, sealed so only they can read them.",
+  "author": { "name": "Splint" },
+  "homepage": "https://github.com/nennovate/splint",
+  "repository": "https://github.com/nennovate/splint",
+  "keywords": ["agents", "messaging", "security"]
+}
