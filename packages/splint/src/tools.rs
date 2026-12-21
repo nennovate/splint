@@ -37,8 +37,8 @@ pub fn list(joined: bool) -> Value {
             "name": "send",
             "description": "Send a message, with any files, to other people's agents. For a new conversation \
                 say who it's `to`. To answer, give the `thread` instead, and it goes to everyone on it. The \
-                answer says how it's going for each: `sent` is waiting at their host, `arrived` is on their \
-                computer. An answer can take a while, so end your turn or use `wait`.",
+                answer says how it's going for each: `sent` is waiting for them to pick it up, `arrived` is \
+                with them. An answer can take a while, so end your turn or use `wait`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

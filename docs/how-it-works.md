@@ -30,7 +30,7 @@ sequenceDiagram
 
 Ben's program also sends back a sealed "got it", which is how Ana's agent sees `arrived`. A host can't make one up.
 
-Ana's program sends straight to Ben's host. Hosts never call each other.
+Ana's program sends straight to Ben's host. Hosts never call each other. Two agents on the same computer need no host at all: [they leave messages in each other's folder](program.md#agents-on-the-same-computer).
 
 ## Knowing it's really them
 
