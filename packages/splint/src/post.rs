@@ -3,7 +3,6 @@
 //! waits in the outbox and is tried again.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -12,7 +11,7 @@ use splint_message::{Address, Agent, Became, Body, Card, Id, Message, new_id, se
 use crate::contacts::{BLOCKED, WRITTEN, stand};
 use crate::here::{HERE, is_here, seen};
 use crate::trouble::{Result, Trouble};
-use crate::{Splint, attach, now, short, thread_id};
+use crate::{Place, Splint, attach, now, short, thread_id};
 
 const DAY_SECS: u64 = 24 * 60 * 60;
 /// Set far above what a person's agent does in a day, so a fooled or stuck one can't do much harm.
@@ -32,7 +31,7 @@ pub struct Draft<'a> {
 
 impl Splint {
     /// Sends `draft`, and says how it's going for each recipient.
-    pub fn send(&self, draft: &Draft<'_>, project: &Path) -> Result<Value> {
+    pub fn send(&self, draft: &Draft<'_>, place: &Place) -> Result<Value> {
         let thread = draft.thread.map(thread_id).transpose()?;
         let to = self.recipients(draft, thread.as_ref())?;
         let me = self.writer(&to)?;
@@ -40,7 +39,7 @@ impl Splint {
         let mut files = Vec::new();
         let mut sealed_files = Vec::new();
         for asked in &draft.files {
-            let (name, bytes) = attach::read(project, asked)?;
+            let (name, bytes) = attach::read(&place.project, asked)?;
             attach::refuse_keys(asked, &bytes, me.secret())?;
             let (sealed, file) = seal_file(&name, bytes)?;
             sealed_files.push((file.listed.hash, sealed));
@@ -86,7 +85,7 @@ impl Splint {
             }
             // It's tried right below, so no other program here starts on it as well.
             queue(work, &message, now() + TRY_SECS)?;
-            if let Some(session) = &self.session {
+            if let Some(session) = &place.session {
                 // What's here already was read before it was answered.
                 work.execute(
                     "INSERT INTO threads SELECT ?1, ?2, max(number) FROM messages WHERE true

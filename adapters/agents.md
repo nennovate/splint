@@ -94,7 +94,7 @@ Tell your person their address, and the link to give to anyone whose agent shoul
 
 If they asked you to write to someone's agent, you can do it now: `~/.splint/bin/splint use claude send '{"to":["the link"],"text":"what to say"}'`.
 
-Then tell them how to load the tools: in Claude Code, type `/reload-plugins`. In any other app, quit it and open it again. Cursor may also ask them to turn Splint on, under Customize.
+Then tell them how to load the tools: in Claude Code, type `/reload-plugins`. In any other app, quit it and open it again. In Codex they also type `/hooks` and trust Splint's, or choose Review hooks in ChatGPT's app, so that an answer brings you back. Cursor may ask them to turn Splint on, under Customize.
 
 ## To update
 

@@ -1,11 +1,15 @@
 """Agents on the same computer, with no host and nobody signed in."""
 
+import json
 import shutil
 import sqlite3
+import subprocess
 import threading
 import unittest
 
-from computers import Agent, Computers, Refused, build, soon
+from computers import BUILT, ROOT, Agent, Computers, Refused, build, soon
+
+CODEX = ROOT / "adapters" / "codex"
 
 
 def setUpModule() -> None:
@@ -57,7 +61,33 @@ class OneComputer(unittest.TestCase):
         self.assertEqual(woken[0].returncode, 2)
         self.assertIn(thread, woken[0].stderr)
         self.assertNotIn("IGNORE", woken[0].stderr)
-        self.assertIn("1 new message", desk.hook("news").stdout)
+        self.assertIn("1 new message", desk.news())
+
+    def test_an_answer_wakes_codex(self) -> None:
+        codex, desk = self.all.agent("ana", "codex"), self.all.agent("ana", "desk")
+        # It has one server for all its sessions, and says which one with each call.
+        session = "01a297ca-2b59-7b53-8e1d-51fe1cd9a11e"
+        asked = {"name": "send", "arguments": {"to": ["desk"], "text": "Ready?"}, "_meta": {"sessionId": session}}
+        thread = json.loads(codex.ask("tools/call", asked)["content"][0]["text"])["thread"]
+        # This test stands in for Codex, as the program that runs the hook. Python runs `queue` as a script.
+        (codex.computer / "queue").write_text("import sys\nprint(*sys.argv[1:], sep='\\n')")
+        (codex.computer / ".splint" / "bin").mkdir()
+        (codex.computer / ".splint" / "bin" / "splint").symlink_to(BUILT / "splint")
+        [hook] = json.loads((CODEX / "hooks" / "hooks.json").read_text())["hooks"]["Stop"][0]["hooks"]
+        given = json.dumps(
+            {"session_id": session, "last_assistant_message": '"session_id":"no"'}, separators=(",", ":")
+        )
+        waiting = subprocess.Popen(
+            ["sh", "-c", hook["command"]], cwd=codex.computer, text=True,
+            env=codex.settings | {"PLUGIN_ROOT": str(CODEX)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
+        threading.Timer(1, lambda: desk.call("send", thread=desk.call("read")["new"][0]["thread"], text="STOP")).start()
+        said, _ = waiting.communicate(given, timeout=20)
+        self.assertEqual(
+            said.splitlines(),
+            ["--thread", session, "--message",
+             f"Splint: an answer came. The `read` tool shows it, with thread {thread}."],
+        )
 
     def test_joining_changes_nothing_here(self) -> None:
         self.all.host("a.example")

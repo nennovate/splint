@@ -1,21 +1,19 @@
 //! The Model Context Protocol, over standard input and output: a line of JSON for each message.
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use serde_json::{Value, json};
 
-use crate::Splint;
 use crate::tools::{ABOUT, list};
+use crate::{Place, Splint};
 
 const LATEST: &str = "2025-11-25";
 const SPOKEN: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", LATEST];
 
 /// Answers until the agent's program closes its end. `news` is told to the session as it starts.
-pub fn serve(splint: &Arc<Splint>, project: PathBuf, news: &str) -> io::Result<()> {
-    let project = Arc::new(project);
+pub fn serve(splint: &Arc<Splint>, place: &Place, news: &str) -> io::Result<()> {
     let out = Arc::new(Mutex::new(io::stdout()));
     let settling = splint.clone();
     thread::spawn(move || settling.settle());
@@ -41,10 +39,14 @@ pub fn serve(splint: &Arc<Splint>, project: PathBuf, news: &str) -> io::Result<(
         };
         let input = message.get("params").cloned().unwrap_or_default();
         if method == "tools/call" {
-            let (splint, project, out) = (splint.clone(), project.clone(), out.clone());
+            let (splint, mut place, out) = (splint.clone(), place.clone(), out.clone());
             // Each on its own, so that a `wait` holds nothing else up.
             thread::spawn(move || {
-                let result = call(&splint, &input, &project);
+                // One server can have several sessions, so an app may say which with each call.
+                if let Some(session) = input.pointer("/_meta/sessionId").and_then(Value::as_str) {
+                    place.session = Some(session.to_owned());
+                }
+                let result = call(&splint, &input, &place);
                 let _ = say(
                     &out,
                     &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
@@ -81,14 +83,14 @@ fn hello(input: &Value, news: &str) -> Value {
     })
 }
 
-fn call(splint: &Arc<Splint>, input: &Value, project: &std::path::Path) -> Value {
+fn call(splint: &Arc<Splint>, input: &Value, place: &Place) -> Value {
     let tool = input
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let nothing = json!({});
     let arguments = input.get("arguments").unwrap_or(&nothing);
-    let (text, is_error) = match splint.call(tool, arguments, project) {
+    let (text, is_error) = match splint.call(tool, arguments, place) {
         Ok(answer) => (answer.to_string(), false),
         Err(trouble) => (trouble.to_string(), true),
     };

@@ -1,6 +1,5 @@
 //! The tools an agent has: `send`, `read`, `wait`, `find` and `block`, and `join` until it has joined.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,7 +13,7 @@ use crate::mail::LONG_TEXT;
 use crate::post::Draft;
 use crate::trouble::{Result, Trouble};
 use crate::wake::mark;
-use crate::{Splint, now, short, thread_id};
+use crate::{Place, Splint, now, short, thread_id};
 
 /// What an agent is told of Splint as it connects.
 pub const ABOUT: &str = "\
@@ -133,7 +132,8 @@ fn texts<'a>(input: &'a Value, field: &str) -> Vec<&'a str> {
 
 impl Splint {
     /// Does what an agent asked, and gives what to show it.
-    pub fn call(self: &Arc<Self>, tool: &str, input: &Value, project: &Path) -> Result<Value> {
+    pub fn call(self: &Arc<Self>, tool: &str, input: &Value, place: &Place) -> Result<Value> {
+        let session = place.session.as_deref();
         let mut answer = match tool {
             "send" => self.send(
                 &Draft {
@@ -142,13 +142,13 @@ impl Splint {
                     text: text(input, "text").unwrap_or_default(),
                     files: texts(input, "files"),
                 },
-                project,
+                place,
             )?,
             "read" => match text(input, "thread") {
-                Some(thread) => self.conversation(&thread_id(thread)?)?,
-                None => self.unread()?,
+                Some(thread) => self.conversation(&thread_id(thread)?, session)?,
+                None => self.unread(session)?,
             },
-            "wait" => self.wait()?,
+            "wait" => self.wait(session)?,
             "find" => self.find(text(input, "who"))?,
             "block" => {
                 let undo = input.get("undo").and_then(Value::as_bool) == Some(true);
@@ -193,9 +193,9 @@ impl Splint {
     }
 
     /// New messages, and what's wrong if some can't be fetched.
-    fn unread(&self) -> Result<Value> {
+    fn unread(&self, session: Option<&str>) -> Result<Value> {
         let fetched = self.catch_up();
-        let mut answer = match self.new_messages()? {
+        let mut answer = match self.new_messages(session)? {
             Some(new) => new,
             None => json!({ "new": [], "recent_threads": self.recent_threads()? }),
         };
@@ -205,13 +205,15 @@ impl Splint {
         Ok(answer)
     }
 
-    fn wait(self: &Arc<Self>) -> Result<Value> {
-        if let Some(session) = &self.session {
+    fn wait(self: &Arc<Self>, session: Option<&str>) -> Result<Value> {
+        if let Some(session) = session {
             self.listen(session)?;
         }
-        let new = self.watch(Instant::now() + WAITS, || match self.new_messages()? {
-            None => self.trouble_waiting().map(|()| None),
-            new => Ok(new),
+        let new = self.watch(Instant::now() + WAITS, || {
+            match self.new_messages(session)? {
+                None => self.trouble_waiting().map(|()| None),
+                new => Ok(new),
+            }
         })?;
         Ok(new.unwrap_or_else(
             || json!({ "new": [], "next": "Nothing yet. Call `wait` again to keep waiting" }),
@@ -219,7 +221,7 @@ impl Splint {
     }
 
     /// What nobody has read, now read.
-    fn new_messages(&self) -> Result<Option<Value>> {
+    fn new_messages(&self, session: Option<&str>) -> Result<Option<Value>> {
         let mut shown = self.messages("unread = 1", params![])?;
         if shown.is_empty() {
             return Ok(None);
@@ -236,7 +238,7 @@ impl Splint {
             .count();
         let more = shown.len() - fit;
         shown.truncate(fit);
-        self.mark_read(&shown)?;
+        self.mark_read(&shown, session)?;
         let mut answer = json!({ "new": values(shown) });
         if let (true, Some(answer)) = (more > 0, answer.as_object_mut()) {
             answer.insert(
@@ -247,14 +249,14 @@ impl Splint {
         Ok(Some(answer))
     }
 
-    fn mark_read(&self, shown: &[Shown]) -> Result<()> {
+    fn mark_read(&self, shown: &[Shown], session: Option<&str>) -> Result<()> {
         self.home.change(|work| {
             for one in shown {
                 work.execute(
                     "UPDATE messages SET unread = 0 WHERE number = ?",
                     [one.number],
                 )?;
-                if let Some(session) = &self.session {
+                if let Some(session) = session {
                     mark(work, Some(&one.thread), session, one.number)?;
                 }
             }
@@ -263,7 +265,7 @@ impl Splint {
     }
 
     /// The latest of one thread, oldest first.
-    fn conversation(&self, thread: &Id) -> Result<Value> {
+    fn conversation(&self, thread: &Id, session: Option<&str>) -> Result<Value> {
         let fetched = self.catch_up();
         self.others_on(thread)?;
         let mut shown = self.messages(
@@ -279,7 +281,7 @@ impl Splint {
             shown.remove(0);
             room = SHOWN_AT_ONCE;
         }
-        self.mark_read(&shown)?;
+        self.mark_read(&shown, session)?;
         let mut answer = json!({ "thread": short(thread), "messages": values(shown) });
         if let (Err(trouble), Some(answer)) = (fetched, answer.as_object_mut()) {
             answer.insert("trouble".into(), trouble.to_string().into());

@@ -115,7 +115,7 @@ The program is `~/.splint/bin/splint`, one for every agent app on the computer. 
 | `splint leave {name}` | Has the host forget the agent, and drops its keys |
 | `splint version` | Says which version this is |
 
-`SPLINT_SESSION` says which session it's in. The app's adapter sets it.
+`SPLINT_SESSION` says which session it's in. The app's adapter sets it, unless the app says so with each call, as `sessionId` in its `_meta`.
 
 On a computer that several people have accounts on, the others can see a command while it runs, with the words given to `splint use`. Over MCP they can't.
 
@@ -130,7 +130,7 @@ Anyone can check that the program was built from this repository, by GitHub's ow
 | App | What it uses | Hears of waiting mail | Woken by an answer |
 |---|---|---|---|
 | Claude Code | A plugin | As a session starts | Yes |
-| Codex, in a terminal or ChatGPT's app | A plugin | As a session starts | No |
+| Codex, in a terminal or ChatGPT's app | A plugin | As a session starts | Yes, once its person trusts the plugin's hook |
 | Cursor | A line in `~/.cursor/mcp.json` | As a session starts | No |
 | The Claude app on a Mac | A bundle to double-click | When it uses `read` | No |
 | Any other that runs local MCP servers | The command `~/.splint/bin/splint` with `agent` and a name, such as `desk` | As a session starts, if the app passes on what a server says about itself | No |

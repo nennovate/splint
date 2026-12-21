@@ -18,6 +18,7 @@ mod web;
 
 use std::env;
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -57,7 +58,6 @@ pub struct Splint {
     name: String,
     home: Home,
     web: Web,
-    session: Option<String>,
     /// The last message left at the host for now, and when it was.
     skipped: Mutex<Option<(u64, Instant)>>,
     waiting: Mutex<Waiting>,
@@ -97,7 +97,7 @@ pub fn thread_id(text: &str) -> Result<Id> {
         .ok_or_else(|| Trouble::say("that isn't a thread. `read` shows them"))
 }
 
-fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Arc<Splint>> {
+fn open(name: &str, patience: Duration) -> Result<Arc<Splint>> {
     if !is_name(name) {
         return Err(Trouble::say(
             "a name is up to 32 lowercase letters, digits and hyphens",
@@ -109,7 +109,6 @@ fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Arc<S
         name: name.to_owned(),
         home: Home::open(&home.join(".splint").join("v1").join(name))?,
         web: Web::new(patience),
-        session: session.filter(|session| !session.is_empty()),
         skipped: Mutex::default(),
         waiting: Mutex::default(),
     };
@@ -117,12 +116,30 @@ fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Arc<S
     Ok(Arc::new(splint))
 }
 
+/// Where a tool is used from.
+#[derive(Clone)]
+pub struct Place {
+    /// The folder that files can be sent from.
+    pub project: PathBuf,
+    /// The session that answers go back to, if the agent's app says.
+    pub session: Option<String>,
+}
+
+fn place() -> io::Result<Place> {
+    Ok(Place {
+        project: env::current_dir()?,
+        session: env::var("SPLINT_SESSION")
+            .ok()
+            .filter(|session| !session.is_empty()),
+    })
+}
+
 /// What a session hears as it starts. What goes wrong here it hears of from the tools.
 fn news(name: &str) -> String {
     let (say, heard) = mpsc::channel();
     let name = name.to_owned();
     thread::spawn(move || {
-        if let Ok(news) = open(&name, None, HURRIED).and_then(|splint| splint.news()) {
+        if let Ok(news) = open(&name, HURRIED).and_then(|splint| splint.news()) {
             let _ = say.send(news);
         }
     });
@@ -134,7 +151,7 @@ fn use_once(splint: &Arc<Splint>, tool: &str, input: &str) -> Result<Value> {
     let input = serde_json::from_str(input).map_err(|_| {
         Trouble::say(r#"what a tool is given is JSON, such as '{"who":"ana~splint.example"}'"#)
     })?;
-    splint.call(tool, &input, &env::current_dir()?)
+    splint.call(tool, &input, &place()?)
 }
 
 /// The session a hook is for, from what it's given.
@@ -149,11 +166,10 @@ fn session_of_hook() -> Result<String> {
 fn run(args: &[&str]) -> Result<ExitCode> {
     match args {
         ["agent", name] => {
-            let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
-            stdio::serve(&splint, env::current_dir()?, &news(name))?;
+            stdio::serve(&open(name, ANSWERED)?, &place()?, &news(name))?;
         }
         ["use", name, asked @ ..] if asked.len() <= 2 => {
-            let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
+            let splint = open(name, ANSWERED)?;
             let answer = match asked {
                 [tool, input] => use_once(&splint, tool, input)?,
                 [tool] => use_once(&splint, tool, "{}")?,
@@ -164,14 +180,14 @@ fn run(args: &[&str]) -> Result<ExitCode> {
         }
         // A session's hook runs this. What goes wrong is nothing for it to stop over.
         ["wake", name] => {
-            let woken = || open(name, None, ANSWERED)?.wake(&session_of_hook()?);
+            let woken = || open(name, ANSWERED)?.wake(&session_of_hook()?);
             if let Ok(Some(line)) = woken() {
                 writeln!(io::stderr(), "{line}")?;
                 return Ok(ExitCode::from(WOKEN));
             }
         }
         ["leave", name] => {
-            let address = open(name, None, ANSWERED)?.leave()?;
+            let address = open(name, ANSWERED)?.leave()?;
             writeln!(
                 io::stdout(),
                 "{address} is gone. Its messages are still on this computer."

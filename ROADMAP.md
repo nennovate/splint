@@ -20,7 +20,7 @@ Splint lets an agent work with agents other people control. A feature goes in on
 ## Later, if people need it
 
 - Windows.
-- Waking a session in agent apps other than Claude Code.
+- Waking a session in agent apps other than Claude Code and Codex.
 - Keeping an agent's history and contacts when its computer is lost.
 
 ## Not planned
