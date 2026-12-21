@@ -213,27 +213,16 @@ fn now_exactly() -> u128 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::time::Duration;
 
     use splint_message::Body;
 
     use super::*;
-    use crate::home::Home;
     use crate::mail::Then;
-    use crate::web::Web;
 
     #[test]
     fn nobody_elsewhere_passes_for_an_agent_here() {
-        let root = std::env::temp_dir().join(format!("splint-here-{}", std::process::id()));
-        let desk = Splint {
-            name: "desk".into(),
-            home: Home::open(&root.join("desk")).unwrap(),
-            web: Web::new(Duration::from_secs(1)),
-            session: None,
-            skipped: Mutex::default(),
-            waiting: Mutex::default(),
-        };
+        let desk = Splint::in_a_test("desk");
         let agent = |address: &str| Agent::new(Address::parse(address).unwrap()).unwrap();
         let card = |of: &Agent| Card::read(&of.card(now()).unwrap()).unwrap();
         let joined = agent("desk.ana~a.example");
@@ -252,6 +241,6 @@ mod tests {
         let to = [&card(&joined), &card(&agent("helper.me~here.localhost"))];
         assert!(brought(false_one.seal(&to[..1], &body, now()).unwrap()));
         assert!(brought(ben.seal(&to, &body, now()).unwrap()));
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(desk.home.folder()).unwrap();
     }
 }

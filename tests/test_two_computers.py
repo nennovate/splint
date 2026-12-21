@@ -1,9 +1,7 @@
 """Two people's agents on two computers, at two hosts."""
 
 import base64
-import contextlib
 import os
-import sqlite3
 import stat
 import subprocess
 import threading
@@ -11,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from computers import BUILT, Agent, Computers, Refused, build, look_again, soon
+from computers import BUILT, Agent, Computers, Refused, build, change, look_again, soon
 
 
 def setUpModule() -> None:
@@ -379,15 +377,6 @@ def running(process: int) -> bool:
 
 def raw(thread: str) -> bytes:
     return base64.urlsafe_b64decode(thread + "==")
-
-
-@contextlib.contextmanager
-def change(agent):
-    """The program's own database, as someone who changes their own program could write to it."""
-    db = sqlite3.connect(agent.folder() / "splint.db", timeout=10)
-    yield db
-    db.commit()
-    db.close()
 
 
 if __name__ == "__main__":

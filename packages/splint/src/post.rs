@@ -1,5 +1,6 @@
-//! Sending: words and files are sealed here, then handed to each recipient's own host, or to the agent
-//! itself on this computer. What can't be handed over yet waits in the outbox and is tried again.
+//! Sending: words and files are sealed here, then handed to each recipient's own computer if it can be
+//! reached, to their host if not, or to the agent itself on this computer. What can't be handed over yet
+//! waits in the outbox and is tried again.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -207,6 +208,7 @@ impl Splint {
             let id = Message::read(&message)?.id();
             let handed = match &card {
                 _ if host == HERE => self.hand_out_here(&message, &id).map(|()| true),
+                Some(_) if self.hand_straight(&host, &message, &id).unwrap_or(false) => Ok(true),
                 Some(card) => self.hand_over(&host, card, &message, &id),
                 // It left, and nobody is there to sign for what's still here.
                 None => Ok(false),

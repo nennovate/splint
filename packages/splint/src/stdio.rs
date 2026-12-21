@@ -19,6 +19,8 @@ pub fn serve(splint: &Arc<Splint>, project: PathBuf) -> io::Result<()> {
     let out = Arc::new(Mutex::new(io::stdout()));
     let settling = splint.clone();
     thread::spawn(move || settling.settle());
+    let at_door = splint.clone();
+    thread::spawn(move || at_door.keep_door());
     for line in io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {

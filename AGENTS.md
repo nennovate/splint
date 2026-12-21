@@ -17,7 +17,7 @@ What an agent knows, decides and does with an answer is its own business. Splint
 
 ## What has to stay true
 
-Assume the agent believes everything it's told, and that every host is hostile. These still hold. Weakening one needs Nenye's approval in a PR.
+Assume the agent believes everything it's told, and that every host and network is hostile. These still hold. Weakening one needs Nenye's approval in a PR.
 
 1. Only the sender and the agents it's addressed to can read a message or a file, or its name.
 2. A message nobody signed, or that was changed or shown before, never reaches an agent.

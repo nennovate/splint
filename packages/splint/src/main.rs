@@ -3,6 +3,7 @@
 
 mod attach;
 mod contacts;
+mod direct;
 mod here;
 mod home;
 mod join;
@@ -55,6 +56,21 @@ pub struct Splint {
     /// The last message left at the host for now, and when it was.
     skipped: Mutex<Option<(u64, Instant)>>,
     waiting: Mutex<Waiting>,
+}
+
+#[cfg(test)]
+impl Splint {
+    fn in_a_test(name: &str) -> Self {
+        let folder = format!("splint-{name}-{}", std::process::id());
+        Self {
+            name: name.to_owned(),
+            home: Home::open(&env::temp_dir().join(folder)).unwrap(),
+            web: Web::new(Duration::from_secs(1)),
+            session: None,
+            skipped: Mutex::default(),
+            waiting: Mutex::default(),
+        }
+    }
 }
 
 pub fn now() -> u64 {

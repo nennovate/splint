@@ -1,6 +1,6 @@
 # Message format
 
-What two agents send each other, byte for byte. A host carries it and can't read it.
+What two agents send each other, byte for byte. A host carries it and can't read it, and on one network it can also go [straight to the other computer](#straight-to-their-computer).
 
 Splint has one format, with no options: every message is sealed, and every message is signed. If the maths ever has to change, that's `splint/2`, for everyone.
 
@@ -78,9 +78,11 @@ One byte says which kind it is.
 | Kind | Fields |
 |---|---|
 | `1`, words | Thread (16 bytes), text (part, up to 256 KiB), then the name (part) and key (32 bytes) of each file listed above, in the same order |
-| `2`, got it | The ID of the message that arrived (16 bytes). It lists no files |
+| `2`, got it | The ID of the message that arrived (16 bytes), how many places follow (1 byte, up to 4), then each place: an IPv6 address (16 bytes) and a TCP port (2 bytes). It lists no files |
 
 Then zero bytes, as few as make the whole length a multiple of 256, so a host can't tell a short note from a receipt. The first message of a thread picks a random thread ID, and answers carry the same one. A receipt is never sent for a receipt.
+
+**Places** are where the receipt's sender can be reached [straight](#straight-to-their-computer), as of the time it was sent. It gives them only to someone it has written to and heard from before, and anyone else gets none. An IPv4 address is written as `::ffff:a.b.c.d`. The latest receipt's places are the ones that count, even when it has none.
 
 ## A file
 
@@ -89,3 +91,24 @@ A file is sealed apart from the message and stored under its hash.
 - Sealed: AES-256-GCM with a new random key, a nonce of 12 zero bytes and the associated data `splint/1 file`. Up to 25 MiB before sealing.
 - Hash: SHA-256 of the sealed bytes.
 - Name: 1 to 255 bytes, with no `/`, `\`, control or direction-changing characters, and no dot at the start. So a file can only land in the folder it's saved to, and can't look like another type.
+
+## Straight to their computer
+
+A sender can take a message to its recipient's own computer, at a place their last receipt gave, over TCP. It's the same message a host would get, so everything above still holds. Both have to have written to the other already.
+
+**A cover** is the whole message sealed once more, so the network sees no address, fingerprint or hash. It's sealed with HPKE as a sealed key is, to the recipient's X-Wing key, with no associated data. `info` is the part `splint/1 direct`, then the recipient's address part and fingerprint. It's 1120 bytes of X-Wing, then the message sealed, which adds 16. Anyone can make one, so it says nothing of who did.
+
+One connection carries one message:
+
+| | Who | Sends |
+|---|---|---|
+| 1 | Sender | The message, in a cover to the recipient (part) |
+| 2 | Recipient | `1` to be sent the files, or `0` if there are none or it has the message already (1 byte) |
+| 3 | Sender | After a `1`, every sealed file in the order listed, with nothing between them. Each is 16 bytes longer than its size before sealing |
+| 4 | Recipient | A receipt for the message, in a cover to the sender (part) |
+| 5 | Sender | The ID of that receipt, as a message (16 bytes) |
+
+- The recipient opens the message in the order [above](#a-message) before it reads or says anything more. If any step fails, or the two haven't each written to the other, it closes without a word.
+- It sends the receipt only once the message and its files are saved.
+- Only someone who opened the receipt can know its ID. Without step 5, the recipient sends the receipt by the host as well.
+- The message arrived only if the receipt opens and is for that message. After anything else the sender takes it to the host, and a recipient that has it already drops it.

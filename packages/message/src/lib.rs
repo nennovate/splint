@@ -10,6 +10,7 @@ mod bytes;
 mod calls;
 mod file;
 mod message;
+mod sealing;
 
 #[cfg(test)]
 mod attacks;
@@ -27,6 +28,7 @@ pub use file::{FileRef, Listed, MAX_FILE_BYTES, is_safe_name, open_file, seal_fi
 pub use message::{
     MAX_AGE_SECS, MAX_AHEAD_SECS, MAX_MESSAGE_BYTES, MAX_RECIPIENTS, Message, Opened,
 };
+pub use sealing::MAX_COVER_BYTES;
 
 /// Names a message or a thread: 16 random bytes.
 pub type Id = [u8; 16];

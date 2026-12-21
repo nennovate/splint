@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use splint_message::{
-    Address, Agent, Ask, Body, Card, Listed, MAX_SAVED, Message, Opened, new_id, open_file,
+    Address, Agent, Ask, Body, Card, Id, Listed, MAX_SAVED, Message, Opened, new_id, open_file,
     read_mail,
 };
 
@@ -33,6 +33,8 @@ pub const LONG_TEXT: usize = 20_000;
 /// Whether whoever holds a message for this agent can forget it.
 #[derive(PartialEq)]
 pub enum Then {
+    /// It's new, and it's saved. This is the receipt for it, which is in the outbox too.
+    Saved(Vec<u8>),
     Forget,
     Keep,
 }
@@ -173,7 +175,7 @@ impl Splint {
             }
             for (number, bytes) in mail.into_iter().take(MAX_SAVED) {
                 match self.take_in(me, bytes, &file, look_up_until) {
-                    Ok(Then::Forget) => saved.push(number),
+                    Ok(Then::Saved(_) | Then::Forget) => saved.push(number),
                     Ok(Then::Keep) => {
                         let mut skipped =
                             self.skipped.lock().unwrap_or_else(PoisonError::into_inner);
@@ -254,23 +256,32 @@ impl Splint {
             return Ok(Then::Forget);
         };
         match &opened.body {
-            Body::GotIt(id) => {
+            Body::GotIt { id, places } => {
                 self.home.db().execute(
                     "UPDATE deliveries SET state = 'arrived' WHERE id = ? AND address = ?",
                     params![id, opened.from.as_str()],
                 )?;
+                self.note_places(&opened.from, opened.sent, places)?;
                 Ok(Then::Forget)
             }
             Body::Words { .. } => self.save(me, &card, &opened, files),
         }
     }
 
-    fn has(&self, message: &Message<'_>) -> Result<bool> {
+    pub fn has(&self, message: &Message<'_>) -> Result<bool> {
         Ok(self.home.db().query_row(
             "SELECT EXISTS (SELECT 1 FROM messages WHERE sender = ? AND id = ?)",
             params![message.fingerprint().to_bytes(), message.id()],
             |row| row.get(0),
         )?)
+    }
+
+    /// What tells `to` that their message `id` is saved here.
+    pub fn receipt(&self, me: &Agent, to: &Card, id: Id) -> Result<Vec<u8>> {
+        // A receipt matters more than where it says to call.
+        let places = self.places_for(me.address(), to.address());
+        let places = places.unwrap_or_default();
+        Ok(me.seal(&[to], &Body::GotIt { id, places }, now())?)
     }
 
     fn save(&self, me: &Agent, card: &Card, opened: &Opened, files: Files<'_>) -> Result<Then> {
@@ -315,8 +326,8 @@ impl Splint {
             .filter(|address| *address != me.address())
             .map(Address::as_str)
             .collect();
-        let receipt = me.seal(&[card], &Body::GotIt(opened.id), now())?;
-        self.home.change(|work| {
+        let receipt = self.receipt(me, card, opened.id)?;
+        let new = self.home.change(|work| {
             let new = work.execute(
                 "INSERT OR IGNORE INTO messages
                  (sender, id, mine, author, others, thread, at, text, files, unread)
@@ -335,9 +346,13 @@ impl Splint {
             if new > 0 {
                 queue(work, &receipt)?;
             }
-            Ok(())
+            Ok(new > 0)
         })?;
-        Ok(Then::Forget)
+        Ok(if new {
+            Then::Saved(receipt)
+        } else {
+            Then::Forget
+        })
     }
 
     /// Looks this agent up as anyone else would, now and then, so a host that hands out other keys for
