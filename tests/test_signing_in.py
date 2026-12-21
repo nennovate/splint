@@ -9,6 +9,7 @@ import re
 import resource
 import secrets
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
@@ -268,6 +269,19 @@ class SigningIn(unittest.TestCase):
         browser, _ = self.signed_in(google, BEN)
         self.assertIn("taken", browser.go("/join", {"name": "ana"})[1])
 
+    def test_a_name_that_is_spoken_for_is_never_picked(self) -> None:
+        provider = self.provider()
+        (self.all.root / "a.example").mkdir()
+        (self.all.root / "a.example" / "reserved-names").write_text("Acme\nbay-4\n")
+        host = self.host(provider.entry())
+        host.invite("ben")
+        with sqlite3.connect(host.data / "splint.db") as db:
+            db.execute("DELETE FROM codes")
+        eve, _ = self.signed_in(provider, {"sub": "666"})
+        for name in ("acme", "bay-4", "ben"):
+            self.assertIn("taken", eve.go("/join", {"name": name})[1], name)
+        self.assertIn("eve~a.example", eve.go("/join", {"name": "eve"})[1])
+
     def test_a_sign_in_works_only_in_its_own_browser_and_once(self) -> None:
         google = self.provider()
         self.host(google.entry())
@@ -279,10 +293,19 @@ class SigningIn(unittest.TestCase):
         self.assertIn(NOT_HERE, other.go("/join", {"name": "eve"})[1])
         # Before the provider has said who it is, there's no name to pick.
         self.assertIn(NOT_HERE, browser.go("/join", {"name": "eve"})[1])
-        self.assertIn(NOT_HERE, browser.go(back)[1])
-        browser, _ = self.signed_in(google, ANA)
-        browser.go("/join", {"name": "ana"})
+        browser.go(back)
+        self.assertIn("ana~a.example", browser.go("/join", {"name": "ana"})[1])
         self.assertIn(NOT_HERE, browser.go("/join", {"name": "eve"})[1])
+        # Eve signs in as a browser without a cookie would, and gives Ben the link.
+        hashed = lambda text: encoded(hashlib.sha256(text.encode()).digest())
+        asked = {name: one for name, [one] in parse_qs(urlsplit(browser.go("/join")[2]["location"]).query).items()}
+        asked |= {"state": hashed("state id "), "nonce": hashed("nonce id ")}
+        asked["code_challenge"] = hashed(hashed("verifier id "))
+        eves = google.sign_in(f"{google.base}/authorize?{urlencode(asked)}", {"sub": "666"})
+        for cookie in ("", "__Host-splint-join="):
+            ben = self.browser()
+            ben.cookie = cookie
+            self.assertIn(NOT_HERE, ben.go(eves)[1])
 
     def test_several_providers_are_kept_apart(self) -> None:
         one, bad, down = self.provider("One"), self.provider("Bad", basic=True), self.provider("Down")

@@ -1,9 +1,9 @@
 //! Signing in, which gives a person the same join code an invite does.
 //!
 //! It's the code flow of OAuth 2 with PKCE and a state, and a nonce where there's a token to hold it.
-//! Everything about a sign-in is in this host's memory for a quarter of an hour, under a cookie only
-//! that browser has. Each provider sends people back to an address of its own, so a code from one is
-//! never taken to another (RFC 9700 4.4.2.2).
+//! All three come from a cookie only that browser has, so one that's begun and never finished takes up
+//! nothing here. Each provider sends people back to an address of its own, so a code from one is never
+//! taken to another (RFC 9700 4.4.2.2).
 
 use std::collections::HashMap;
 use std::fs;
@@ -27,7 +27,7 @@ use crate::store::Person;
 /// Browsers take a cookie with this start only over HTTPS, and only from this very host.
 const COOKIE: &str = "__Host-splint-join";
 const LASTS: Duration = Duration::from_secs(15 * 60);
-/// Sign-ins going on at once, so they can't fill memory.
+/// People picking a name at once, so they can't fill memory.
 const AT_ONCE: usize = 20_000;
 
 /// Who people can sign in with. By default nobody, and they need a code from whoever runs the host.
@@ -36,21 +36,34 @@ pub struct SignIn {
     providers: Vec<Arc<Provider>>,
     /// Whether everyone here is on one team, so nobody here is a stranger to anyone else here.
     pub team: bool,
-    going_on: Mutex<HashMap<String, GoingOn>>,
+    /// Who signed in and has no name yet, each under the hash of their browser's cookie.
+    nameless: Mutex<HashMap<String, Nameless>>,
 }
 
-struct GoingOn {
+struct Nameless {
     since: Instant,
-    with: Arc<Provider>,
-    asked: Asked,
-    who: Option<Who>,
+    who: Who,
 }
 
 /// What a provider was asked with, which it has to be asked with again to say who signed in.
 pub struct Asked {
     pub redirect: String,
+    pub state: String,
     pub nonce: String,
     pub verifier: String,
+}
+
+impl Asked {
+    /// The same each time for one browser and one provider, and nobody else can work it out.
+    fn new(domain: &str, at: &str, cookie: &str) -> Self {
+        let part = |what: &str| hash(&format!("{what} {at} {cookie}"));
+        Self {
+            redirect: format!("https://{domain}/join/{at}/done"),
+            state: part("state"),
+            nonce: part("nonce"),
+            verifier: part("verifier"),
+        }
+    }
 }
 
 impl SignIn {
@@ -61,25 +74,25 @@ impl SignIn {
         Ok(Self {
             providers,
             team,
-            going_on: Mutex::default(),
+            nameless: Mutex::default(),
         })
     }
 
-    /// Keeps a sign-in under its cookie's hash, which is what `state` says. Says whether there was room.
-    fn put(&self, cookie: &str, one: GoingOn) -> bool {
-        let mut going_on = self.going_on.lock().unwrap_or_else(PoisonError::into_inner);
-        going_on.retain(|_, one| one.since.elapsed() < LASTS);
-        let room = going_on.len() < AT_ONCE;
+    /// Keeps who signed in until they've picked a name. Says whether there was room.
+    fn put(&self, cookie: &str, one: Nameless) -> bool {
+        let mut nameless = self.nameless.lock().unwrap_or_else(PoisonError::into_inner);
+        nameless.retain(|_, one| one.since.elapsed() < LASTS);
+        let room = nameless.len() < AT_ONCE;
         if room {
-            going_on.insert(hash(cookie), one);
+            nameless.insert(hash(cookie), one);
         }
         room
     }
 
-    /// Takes the sign-in a browser's cookie is for, so that nothing can use it twice.
-    fn take(&self, cookie: &str) -> Option<GoingOn> {
-        let mut going_on = self.going_on.lock().unwrap_or_else(PoisonError::into_inner);
-        going_on
+    /// Takes who signed in with this cookie, so that nothing can use it twice.
+    fn take(&self, cookie: &str) -> Option<Nameless> {
+        let mut nameless = self.nameless.lock().unwrap_or_else(PoisonError::into_inner);
+        nameless
             .remove(&hash(cookie))
             .filter(|one| one.since.elapsed() < LASTS)
     }
@@ -95,14 +108,16 @@ pub fn hash(text: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, text.as_bytes()))
 }
 
-fn cookie(headers: &HeaderMap) -> &str {
+/// This browser's cookie, if it has one. Without one there's no secret to go by.
+fn cookie(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|line| line.to_str().ok())
         .flat_map(|line| line.split(';'))
         .find_map(|one| one.trim().strip_prefix(COOKIE)?.strip_prefix('='))
-        .unwrap_or_default()
+        .filter(|cookie| !cookie.is_empty())
+        .map(str::to_owned)
 }
 
 fn stopped(why: &str) -> Response {
@@ -138,27 +153,11 @@ pub async fn start(
 
 async fn begin(host: Arc<Host>, with: Arc<Provider>) -> Result<Response, Refused> {
     asking(with.clone(), move || {
-        let (Some(cookie), Some(nonce), Some(verifier)) = (random(), random(), random()) else {
-            return Err(Refused::Broken("no randomness".into()));
-        };
-        let asked = Asked {
-            redirect: format!("https://{}/join/{}/done", host.domain, with.at),
-            nonce,
-            verifier,
-        };
-        let to = match with.link(&asked, &hash(&cookie)) {
+        let cookie = random().ok_or_else(|| Refused::Broken("no randomness".into()))?;
+        let to = match with.link(&Asked::new(&host.domain, &with.at, &cookie)) {
             Ok(to) => to,
             Err(why) => return Ok(stopped(&why)),
         };
-        let one = GoingOn {
-            since: Instant::now(),
-            with,
-            asked,
-            who: None,
-        };
-        if !host.sign_in.put(&cookie, one) {
-            return Ok(stopped("Too many people are joining right now."));
-        }
         let lasts = LASTS.as_secs();
         let set =
             format!("{COOKIE}={cookie}; Path=/; Max-Age={lasts}; Secure; HttpOnly; SameSite=Lax");
@@ -191,19 +190,19 @@ pub async fn done(
     Query(said): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, Refused> {
-    let cookie = cookie(&headers).to_owned();
-    if said.get("state") != Some(&hash(&cookie)) {
-        return Ok(stopped(NOT_THIS_BROWSER));
-    }
-    let Some(mut one) = host.sign_in.take(&cookie).filter(|one| one.with.at == at) else {
+    let with = host.sign_in.providers.iter().find(|one| one.at == at);
+    let (Some(with), Some(cookie)) = (with.cloned(), cookie(&headers)) else {
         return Ok(stopped(NOT_THIS_BROWSER));
     };
-    let with = one.with.clone();
+    let asked = Asked::new(&host.domain, &at, &cookie);
+    if said.get("state") != Some(&asked.state) {
+        return Ok(stopped(NOT_THIS_BROWSER));
+    }
     asking(with.clone(), move || {
-        let Some(code) = said.get("code").filter(|_| one.who.is_none()) else {
+        let Some(code) = said.get("code") else {
             return Ok(stopped(&format!("{} didn't sign you in.", with.name)));
         };
-        let who = match with.redeem(&one.asked, code) {
+        let who = match with.redeem(&asked, code) {
             Ok(who) => who,
             Err(why) => return Ok(stopped(&why)),
         };
@@ -211,8 +210,10 @@ pub async fn done(
             return give_code(&host, &person);
         }
         let page = pages::pick_name(&host.domain, &who.suggested, None);
-        one.who = Some(who);
-        host.sign_in.put(&cookie, one);
+        let since = Instant::now();
+        if !host.sign_in.put(&cookie, Nameless { since, who }) {
+            return Ok(stopped("Too many people are joining right now."));
+        }
         Ok(page)
     })
     .await
@@ -223,18 +224,15 @@ pub async fn name(
     headers: HeaderMap,
     Form(said): Form<HashMap<String, String>>,
 ) -> Result<Response, Refused> {
-    let cookie = cookie(&headers).to_owned();
+    let cookie = cookie(&headers).unwrap_or_default();
     spawn_blocking(move || {
-        let one = host.sign_in.take(&cookie);
-        let Some((who, one)) = one.and_then(|one| Some((one.who.clone()?, one))) else {
+        let Some(one) = host.sign_in.take(&cookie) else {
             return Ok(stopped(NOT_THIS_BROWSER));
         };
+        let who = &one.who;
         let name = said.get("name").map(|name| name.trim()).unwrap_or_default();
         let (suggested, wrong) = if is_name(name) {
-            match host
-                .store()
-                .name_person(&who.issuer, &who.subject, name, now())?
-            {
+            match host.store().name_person(&who.issuer, &who.subject, name)? {
                 Person::Named => return give_code(&host, name),
                 Person::Taken => (name, "That name is taken."),
             }
@@ -242,8 +240,9 @@ pub async fn name(
             let wrong = "A name is up to 32 lowercase letters, digits and hyphens.";
             (who.suggested.as_str(), wrong)
         };
+        let page = pages::pick_name(&host.domain, suggested, Some(wrong));
         host.sign_in.put(&cookie, one);
-        Ok(pages::pick_name(&host.domain, suggested, Some(wrong)))
+        Ok(page)
     })
     .await?
 }
@@ -259,24 +258,11 @@ mod tests {
 
     #[test]
     fn a_sign_in_runs_out() {
-        let entry = r#"[{"with": "google", "id": "us", "secret": "s"}]"#;
-        let (providers, _) = providers::read(entry).unwrap();
         let here = SignIn::default();
         let kept = |cookie: &str, ago: Duration| {
-            let (redirect, nonce, verifier) = Default::default();
-            here.put(
-                cookie,
-                GoingOn {
-                    since: Instant::now().checked_sub(ago).unwrap(),
-                    with: providers[0].clone(),
-                    asked: Asked {
-                        redirect,
-                        nonce,
-                        verifier,
-                    },
-                    who: None,
-                },
-            );
+            let since = Instant::now().checked_sub(ago).unwrap();
+            let who = Who::default();
+            here.put(cookie, Nameless { since, who });
             here.take(cookie).is_some()
         };
         assert!(kept("new", Duration::ZERO));

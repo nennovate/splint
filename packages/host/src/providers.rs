@@ -125,7 +125,7 @@ pub struct Provider {
 }
 
 /// Someone who signed in: who says so, their number there, and a name they might like.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Who {
     pub issuer: String,
     pub subject: String,
@@ -253,7 +253,7 @@ impl Provider {
     }
 
     /// Where to send someone to sign in.
-    pub fn link(&self, asked: &Asked, state: &str) -> Result<String, String> {
+    pub fn link(&self, asked: &Asked) -> Result<String, String> {
         let found = self.found()?;
         let usual = self.entry.oauth.as_ref().map_or("openid email", |_| "");
         let scope = self.entry.scope.as_deref().unwrap_or(usual);
@@ -264,7 +264,7 @@ impl Provider {
             ("client_id", &self.entry.id),
             ("redirect_uri", &asked.redirect),
             ("scope", scope.trim()),
-            ("state", state),
+            ("state", &asked.state),
             ("nonce", &asked.nonce),
             ("code_challenge", &hash(&asked.verifier)),
             ("code_challenge_method", "S256"),
