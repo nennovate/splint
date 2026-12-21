@@ -194,11 +194,16 @@ func TestAReceiptsPlacesAreReadAsWritten(t *testing.T) {
 			t.Fatalf("%d places: %v", count, err)
 		}
 	}
+	for count := range 4 {
+		if _, err := readBody(receipt(byte(count+1), six[:36*count]), nil); err == nil {
+			t.Fatalf("it read %d places and counted %d", count, count+1)
+		}
+	}
 	refused := map[string][]byte{
 		"five places":              receipt(5, six[:36*5]),
 		"more places than counted": receipt(1, two),
 		"a place and none counted": receipt(0, six[:36]),
-		"a place cut short":        receipt(1, two)[:30],
+		"port 0":                   receipt(2, strings.Replace(two, "c3b4", "0000", 1)),
 	}
 	for what, body := range refused {
 		if _, err := readBody(body, nil); err == nil {
@@ -206,9 +211,87 @@ func TestAReceiptsPlacesAreReadAsWritten(t *testing.T) {
 		}
 	}
 	made, agents, cards := load(t, "from-rust.json")
-	sent.Places = append(sent.Places, places[0])
-	if _, err := agents[1].Seal(cards[:1], sent, made.Now); err == nil {
-		t.Fatal("it wrote five places")
+	for what, places := range map[string][]netip.AddrPort{
+		"five places":          append(sent.Places, places[0]),
+		"port 0":               {netip.MustParseAddrPort("192.0.2.7:0")},
+		"a link-local address": {netip.MustParseAddrPort("[fe80::7%en0]:50100")},
+	} {
+		if _, err := agents[1].Seal(cards[:1], &Body{GotIt: new([16]byte), Places: places}, made.Now); err == nil {
+			t.Fatalf("it wrote %s", what)
+		}
+	}
+}
+
+func TestABodyLaidOutAnyOtherWayIsRefused(t *testing.T) {
+	file := File{Name: "menu.txt"}
+	words := (&Body{Text: "Hello", Files: []File{file}}).written()
+	receipt := (&Body{GotIt: new([16]byte)}).written()
+	if _, err := readBody(words, []File{file}); err != nil {
+		t.Fatalf("words should be read: %v", err)
+	}
+	changed := func(body []byte, at int, to byte) []byte {
+		body = bytes.Clone(body)
+		body[at] = to
+		return body
+	}
+	block := make([]byte, 256)
+	for what, refused := range map[string]struct {
+		body  []byte
+		files []File
+	}{
+		"nothing":                       {nil, nil},
+		"kind 0":                        {changed(receipt, 0, 0), nil},
+		"kind 3":                        {changed(receipt, 0, 3), nil},
+		"a byte after the words":        {changed(words, 255, 1), []File{file}},
+		"a byte after a receipt":        {changed(receipt, 255, 1), nil},
+		"more zero bytes than it takes": {append(bytes.Clone(words), block...), []File{file}},
+		"fewer zero bytes":              {words[:255], []File{file}},
+		"text past the end":             {changed(words, 19, 1), []File{file}},
+		"text that isn't UTF-8":         {changed(words, 21, 0xff), []File{file}},
+		"a file that isn't listed":      {words, nil},
+		"a listed file it doesn't name": {words, []File{file, file}},
+		"a receipt that lists a file":   {receipt, []File{file}},
+	} {
+		if _, err := readBody(refused.body, refused.files); err == nil {
+			t.Fatalf("it read %s", what)
+		}
+	}
+}
+
+func TestTheLongestMessageFitsAndNothingLongerDoes(t *testing.T) {
+	made, _, _ := load(t, "from-rust.json")
+	label := strings.Repeat("a", 63)
+	var agents []*Agent
+	var cards []*Card
+	for nth := range byte(20) {
+		address := strings.Repeat("b", 31) + string('a'+rune(nth)) + "." + label[:32] + "~" + strings.Repeat(label+".", 3) + label[:61]
+		agent := must[*Agent](t)(NewAgent(address, bytes.Repeat([]byte{nth}, 32)))
+		agents = append(agents, agent)
+		cards = append(cards, must[*Card](t)(ReadCard(must[[]byte](t)(agent.Card(made.Now)))))
+	}
+	body := &Body{Text: strings.Repeat("a", maxText)}
+	for nth := range byte(20) {
+		body.Files = append(body.Files, File{Hash: [32]byte{nth}, Size: maxFile, Name: strings.Repeat("n", 255)})
+	}
+	message := must[[]byte](t)(agents[0].Seal(cards, body, made.Now))
+	if _, _, err := agents[19].Open(message, cards[0], made.Now); err != nil {
+		t.Fatalf("the longest message, %d bytes, should open: %v", len(message), err)
+	}
+	if _, err := agents[0].Seal(cards, &Body{Text: strings.Repeat("a", maxMessage)}, made.Now); err == nil {
+		t.Fatal("it made a message over 300 KiB")
+	}
+
+	most := make([]byte, maxMessage)
+	if _, err := agents[1].Uncover(must[[]byte](t)(cards[1].Cover(most))); err != nil {
+		t.Fatalf("a cover of 300 KiB should open: %v", err)
+	}
+	if _, err := cards[1].Cover(append(most, 0)); err == nil {
+		t.Fatal("it covered more than 300 KiB")
+	}
+	info := coverInfo(cards[1].Address, cards[1].Fingerprint[:])
+	over := must[[]byte](t)(hpke.Seal(cards[1].xwing, hpke.HKDFSHA256(), hpke.AES256GCM(), info, append(most, 0)))
+	if _, err := agents[1].Uncover(over); err == nil {
+		t.Fatal("it opened a cover of more than 300 KiB")
 	}
 }
 

@@ -32,6 +32,8 @@ const (
 	maxText       = 256 * 1024
 	maxFile       = 25 * 1024 * 1024
 	maxPlaces     = 4
+	maxMessage    = 300 * 1024
+	coverAdds     = 1120 + 16
 )
 
 var errRefused = errors.New("refused")
@@ -258,6 +260,11 @@ func (a *Agent) Seal(to []*Card, body *Body, now uint64) ([]byte, error) {
 	if len(body.Places) > maxPlaces {
 		return nil, errRefused
 	}
+	for _, place := range body.Places {
+		if place.Port() == 0 || place.Addr().IsLinkLocalUnicast() {
+			return nil, errRefused
+		}
+	}
 	print := a.Fingerprint()
 	var id [16]byte
 	secret := make([]byte, 32)
@@ -281,12 +288,16 @@ func (a *Agent) Seal(to []*Card, body *Body, now uint64) ([]byte, error) {
 	}
 	out = append(out, derive(secret, "splint/1 commitment")...)
 	gcm, nonce := once(derive(secret, "splint/1 body"))
-	return a.sign(part(out, gcm.Seal(nil, nonce, body.written(), out)))
+	out = part(out, gcm.Seal(nil, nonce, body.written(), out))
+	if len(out)+signaturesLen > maxMessage {
+		return nil, errRefused
+	}
+	return a.sign(out)
 }
 
 // Open reads a message from the agent whose card this is, and gives its ID and what it says.
 func (a *Agent) Open(message []byte, from *Card, now uint64) ([16]byte, *Body, error) {
-	r := &reader{whole: message}
+	r := &reader{whole: message, bad: len(message) > maxMessage}
 	r.title("splint/1 message")
 	var id [16]byte
 	copy(id[:], r.take(16))
@@ -362,6 +373,7 @@ func readBody(body []byte, files []File) (*Body, error) {
 			var address [16]byte
 			copy(address[:], r.take(16))
 			port := uint16(r.number(2))
+			r.bad = r.bad || port == 0
 			read.Places = append(read.Places, netip.AddrPortFrom(netip.AddrFrom16(address).Unmap(), port))
 		}
 	default:
@@ -381,11 +393,17 @@ func coverInfo(address string, print []byte) []byte {
 // Cover is a whole message sealed once more to this agent, so the network sees nothing of who it's
 // from or for.
 func (c *Card) Cover(message []byte) ([]byte, error) {
+	if len(message) > maxMessage {
+		return nil, errRefused
+	}
 	return hpke.Seal(c.xwing, hpke.HKDFSHA256(), hpke.AES256GCM(), coverInfo(c.Address, c.Fingerprint[:]), message)
 }
 
 // Uncover is what a cover to this agent holds. Anyone can make a cover, so that still has to Open.
 func (a *Agent) Uncover(cover []byte) ([]byte, error) {
+	if len(cover) > maxMessage+coverAdds {
+		return nil, errRefused
+	}
 	mine := a.Fingerprint()
 	return hpke.Open(a.xwing, hpke.HKDFSHA256(), hpke.AES256GCM(), coverInfo(a.Address, mine[:]), cover)
 }
