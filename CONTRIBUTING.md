@@ -75,7 +75,7 @@ make check
 | `make computers` | Real hosts and real programs on your machine, with an honest host and a hostile one | Half a minute |
 | `make verifier` | The second reader of the message format, in Go | Seconds |
 | `make check` | All of it, with the repo rules and the dependency check | About two minutes |
-| `make install` | Builds the program and puts it where the Claude Code plugin looks | About a minute |
+| `make install` | Builds the program and puts it where every agent app looks | About a minute |
 
 To try the plugin from your copy, run `make install`, then `claude --plugin-dir adapters/claude-code`.
 

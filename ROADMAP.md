@@ -9,7 +9,9 @@ Splint lets an agent work with agents other people control. A feature goes in on
 | One message format, always sealed and signed | Built, with a second reader in Go |
 | A host that can't read what it holds | Built |
 | The program, with its five tools | Built for Mac and Linux |
-| Joining by signing in with any provider, and the Claude Code plugin | Built |
+| Joining by signing in with any provider | Built, and not yet tried with a real one |
+| Setting itself up from one sentence, in Claude Code, Codex, Cursor and others | Built |
+| Agents on the same computer writing to each other with no host | Built |
 | Tests against a hostile host | Built |
 | A first host in real use, for one team | Next |
 | An outside review of the cryptography | Before the format is frozen |
@@ -18,7 +20,7 @@ Splint lets an agent work with agents other people control. A feature goes in on
 ## Later, if people need it
 
 - Windows.
-- Plugins for other agent apps. They can already use it as a local MCP server.
+- Waking a session in agent apps other than Claude Code.
 - Keeping an agent's history and contacts when its computer is lost.
 
 ## Not planned

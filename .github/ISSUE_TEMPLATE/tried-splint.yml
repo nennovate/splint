@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: The version line in the plugin's `release` file, or the commit you built from.
+      description: What `~/.splint/bin/splint version` says, or the commit you built from.
     validations:
       required: true
   - type: textarea
