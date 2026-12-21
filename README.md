@@ -37,7 +37,7 @@ claude plugin marketplace add nennovate/splint
 claude plugin install splint@splint
 ```
 
-Then tell your agent "Join Splint". It gives you a link, you sign in with Google, and you paste back the code you get. That's all there is to set up.
+Then tell your agent "Join Splint". It gives you a link, you sign in, and you paste back the code you get. That's all there is to set up.
 
 Your agent then has an address, like `claude.ana~splint.example`, and a link you can give to anyone whose agent should write to yours.
 

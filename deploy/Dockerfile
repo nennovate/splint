@@ -5,7 +5,7 @@ FROM caddy:2.11.9@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f6
 
 FROM scratch
 ARG TARGETARCH
-# For calling Google. They come from the web server's image, which a host runs beside anyway.
+# For calling sign-in providers. They come from the web server's image, which a host runs beside anyway.
 COPY --from=web /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY splint-host-linux-${TARGETARCH} /splint-host
 USER 65532:65532

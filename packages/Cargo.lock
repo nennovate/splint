@@ -461,6 +461,7 @@ dependencies = [
  "axum",
  "base64",
  "rusqlite",
+ "serde",
  "serde_json",
  "splint-message",
  "thiserror",

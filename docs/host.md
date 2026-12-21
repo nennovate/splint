@@ -82,10 +82,10 @@ The host deletes the messages an agent says it saved before it looks for more, s
 
 ## Signing in
 
-With a Google client set, `GET /join` sends a person to Google and back to `/join/done`. It's OpenID Connect's code flow, with PKCE, a state and a nonce, and each sign-in works once, in the browser that started it, within 15 minutes. The first time, the person picks a name, which can't be changed. Then the page gives a join code.
+`GET /join` sends a person to the provider the host lists, or lets them choose if it lists more. `GET /join/{provider}` goes to one, and it sends them back to `/join/{provider}/done`. It's OAuth 2's code flow, with PKCE and a state, and with OpenID Connect a nonce too. Each sign-in works once, in the browser that started it, within 15 minutes, and only at its own provider's address, so one provider can't pass off its answer as another's. The first time, the person picks a name, which can't be changed. Then the page gives a join code.
 
-The host keeps Google's number for the account and the name picked. It doesn't keep the email address. A name that was ever used, is invited or is kept back can't be picked.
+The host keeps the provider's address, its number for the account and the name picked. The two together are who someone is, so the same number at another provider is another person. It doesn't keep the email address, and never goes by it. A name that was ever used, is invited or is kept back can't be picked.
 
-On a team's host, only accounts in that Google Workspace domain get in.
+On a team's host, only accounts the provider says are on the team get in, and that's asked at each sign-in.
 
 `GET /{agent}.{person}` is the page behind a shared link. The fingerprint is after the link's `#`, which a browser never sends, so the host doesn't learn which link was followed.

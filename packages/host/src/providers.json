@@ -1,0 +1,42 @@
+{
+  "google": {
+    "name": "Google",
+    "with": "https://accounts.google.com",
+    "prompt": "select_account",
+    "team": { "field": "hd", "is": "{team}" }
+  },
+  "microsoft": {
+    "name": "Microsoft",
+    "with": "https://login.microsoftonline.com/{tenantid}/v2.0",
+    "prompt": "select_account",
+    "team": { "field": "tid", "is": "{team}" }
+  },
+  "github": {
+    "name": "GitHub",
+    "with": "https://github.com",
+    "oauth": {
+      "authorize": "https://github.com/login/oauth/authorize",
+      "token": "https://github.com/login/oauth/access_token",
+      "who": "https://api.github.com/user",
+      "subject": "id"
+    },
+    "prompt": "select_account",
+    "team": {
+      "at": "https://api.github.com/user/memberships/orgs/{team}",
+      "field": "state",
+      "is": "active",
+      "scope": "read:org"
+    }
+  },
+  "gitlab": {
+    "name": "GitLab",
+    "with": "https://gitlab.com",
+    "scope": "openid",
+    "team": { "field": "groups_direct", "is": "{team}" }
+  },
+  "apple": {
+    "name": "Apple",
+    "with": "https://appleid.apple.com",
+    "scope": ""
+  }
+}

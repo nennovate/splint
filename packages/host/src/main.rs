@@ -2,6 +2,7 @@
 
 mod limits;
 mod pages;
+mod providers;
 mod server;
 mod sign_in;
 mod store;
@@ -33,11 +34,10 @@ splint-host list               print every agent's address
 splint-host remove <address>   forget an agent and its mail
 splint-host remove <person>    forget a person and every agent of theirs
 
-SPLINT_DOMAIN  the domain in its agents' addresses, such as splint.example
-SPLINT_DATA    the folder it keeps its database in
-SPLINT_LISTEN  where it listens, 127.0.0.1:7700 if unset
-SPLINT_GOOGLE_CLIENT  the file Google gives for a web client, so people can sign in to join
-SPLINT_TEAM    a Google Workspace domain. Only its people can sign in, and all are known to each other
+SPLINT_DOMAIN   the domain in its agents' addresses, such as splint.example
+SPLINT_DATA     the folder it keeps its database in
+SPLINT_LISTEN   where it listens, 127.0.0.1:7700 if unset
+SPLINT_SIGN_IN  a file of who people can sign in with to join, as docs/run-a-host.md has it
 ";
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -110,10 +110,6 @@ fn store() -> Result<Store, Box<dyn Error>> {
     Ok(Store::open(&folder.join("splint.db"))?)
 }
 
-fn setting(name: &str) -> Option<String> {
-    env::var(name).ok().filter(|value| !value.is_empty())
-}
-
 fn domain() -> Result<String, Box<dyn Error>> {
     let domain = env::var("SPLINT_DOMAIN").map_err(|_| "set SPLINT_DOMAIN to the host's domain")?;
     if !is_domain(&domain) {
@@ -127,13 +123,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().with_ansi(false).init();
     let domain = domain()?;
     let listen = env::var("SPLINT_LISTEN").unwrap_or_else(|_| LISTEN.to_owned());
-    let team = setting("SPLINT_TEAM");
-    let is_team = team.is_some();
-    let sign_in = match setting("SPLINT_GOOGLE_CLIENT") {
-        Some(file) => Some(SignIn::open(&PathBuf::from(file), team)?),
-        None => None,
+    let sign_in = match env::var("SPLINT_SIGN_IN") {
+        Ok(file) if !file.is_empty() => SignIn::open(&file)?,
+        _ => SignIn::default(),
     };
-    let host = Host::new(domain, is_team, sign_in, store()?);
+    let host = Host::new(domain, sign_in, store()?);
     let listener = TcpListener::bind(&listen).await?;
     tracing::info!(address = %listener.local_addr()?, "listening");
     let sweeping = host.clone();

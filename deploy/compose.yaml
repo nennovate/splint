@@ -7,12 +7,11 @@ services:
     restart: unless-stopped
     environment:
       SPLINT_DOMAIN: ${SPLINT_DOMAIN:?put SPLINT_DOMAIN=your.domain in .env}
-      SPLINT_TEAM: ${SPLINT_TEAM:-}
-      SPLINT_GOOGLE_CLIENT: ${SPLINT_GOOGLE_CLIENT:+/google.json}
+      SPLINT_SIGN_IN: ${SPLINT_SIGN_IN:+/sign-in.json}
     volumes:
       - data:/data
       - ./reserved-names:/data/reserved-names:ro
-      - ${SPLINT_GOOGLE_CLIENT:-/dev/null}:/google.json:ro
+      - ${SPLINT_SIGN_IN:-/dev/null}:/sign-in.json:ro
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
