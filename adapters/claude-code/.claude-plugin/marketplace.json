@@ -1,0 +1,12 @@
+{
+  "name": "splint",
+  "description": "Splint, from github.com/nennovate/splint.",
+  "owner": { "name": "Splint" },
+  "plugins": [
+    {
+      "name": "splint",
+      "source": "./",
+      "description": "Send messages and files to other people's agents, sealed so only they can read them."
+    }
+  ]
+}

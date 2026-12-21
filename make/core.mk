@@ -1,4 +1,4 @@
-.PHONY: check rules rust deps verifier computers message-vectors
+.PHONY: check rules rust deps verifier computers install message-vectors
 
 check: rules rust deps verifier computers
 
@@ -29,3 +29,9 @@ verifier:
 # Real hosts and real programs on this machine, with an honest host and a hostile one.
 computers:
 	python3 tests/run.py
+
+# Puts a program built here where the plugin looks for it.
+install:
+	cd packages && cargo build --release --quiet -p splint
+	mkdir -p -m 700 "$$HOME/.splint/v1/bin"
+	install -m 700 packages/target/release/splint "$$HOME/.splint/v1/bin/splint-$$(sed -n 's/^version //p' adapters/claude-code/release)"

@@ -17,7 +17,7 @@ use std::env;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -26,7 +26,7 @@ use splint_message::{Id, is_name};
 
 use crate::home::Home;
 use crate::trouble::{Result, Trouble};
-use crate::web::Web;
+use crate::web::{ANSWERED, Web};
 
 const USAGE: &str = "\
 splint agent <name>   give an agent its tools, over standard input and output
@@ -39,6 +39,8 @@ SPLINT_SESSION is the session it's in, so that an answer comes back to the one t
 ";
 /// Tells the program that ran `wake` to give the session what was said.
 const WOKEN: u8 = 2;
+/// A session starting up waits for `news`, so it doesn't wait long for a host.
+const HURRIED: Duration = Duration::from_secs(4);
 
 /// One agent, on this computer.
 pub struct Splint {
@@ -77,7 +79,7 @@ fn is_session(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-fn open(name: &str, session: Option<String>) -> Result<Splint> {
+fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Splint> {
     if !is_name(name) {
         return Err(Trouble::say(
             "a name is up to 32 lowercase letters, digits and hyphens",
@@ -88,7 +90,7 @@ fn open(name: &str, session: Option<String>) -> Result<Splint> {
     Ok(Splint {
         name: name.to_owned(),
         home: Home::open(&home.join(".splint").join("v1").join(name))?,
-        web: Web::new(),
+        web: Web::new(patience),
         session: session.filter(|session| is_session(session)),
         skipped: Mutex::default(),
     })
@@ -108,11 +110,11 @@ fn session_of_hook() -> Result<Option<String>> {
 fn run(args: &[&str]) -> Result<ExitCode> {
     match args {
         ["agent", name] => {
-            let splint = open(name, env::var("SPLINT_SESSION").ok())?;
+            let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
             stdio::serve(splint, env::current_dir()?)?;
         }
         ["news", name] => {
-            if let Some(line) = open(name, None)?.news()? {
+            if let Some(line) = open(name, None, HURRIED)?.news()? {
                 writeln!(io::stdout(), "{line}")?;
             }
         }
@@ -120,13 +122,13 @@ fn run(args: &[&str]) -> Result<ExitCode> {
             let Some(session) = session_of_hook()? else {
                 return Ok(ExitCode::SUCCESS);
             };
-            if let Some(line) = open(name, None)?.wake(&session)? {
+            if let Some(line) = open(name, None, ANSWERED)?.wake(&session)? {
                 writeln!(io::stderr(), "{line}")?;
                 return Ok(ExitCode::from(WOKEN));
             }
         }
         ["leave", name] => {
-            let address = open(name, None)?.leave()?;
+            let address = open(name, None, ANSWERED)?.leave()?;
             writeln!(
                 io::stdout(),
                 "{address} is gone. Its messages are still on this computer."

@@ -207,16 +207,21 @@ class HostileHost(unittest.TestCase):
 
     def test_nonsense_endless_and_elsewhere(self) -> None:
         self.ana.call("send", to=[self.ben.link], text="Still here")
+        followed = []
+        elsewhere = Between(self.all.at["a.example"])
+        self.addCleanup(elsewhere.close)
+        elsewhere.lie = lambda method, path, *_: followed.append(path) or (200, b"")
         for lie in (
             lambda *_: (200, b"\xff" * 5000),
             lambda *_: (200, b"\x00" * (30 * 1024 * 1024)),
             lambda *_: (200, ORDER.encode()),
-            lambda *_: (302, f"http://127.0.0.1:{self.all.at['a.example']}/".encode()),
+            lambda *_: (302, f"http://127.0.0.1:{elsewhere.port}/".encode()),
         ):
             self.between.lie = lie
             self.assertIn("trouble", self.ben.call("read"))
         self.between.lie = lambda method, path, body, status, answer: (status, answer)
         self.assertEqual(self.shown(), ["Still here"])
+        self.assertEqual(followed, [])
 
     def test_a_swapped_file_is_never_saved(self) -> None:
         (self.ana.project / "plan.md").write_text("Bay 3")
@@ -235,6 +240,15 @@ class HostileHost(unittest.TestCase):
         self.all.agents.append(again)
         got = again.call("read")["new"][0]
         self.assertEqual((got["they_wrote"], len(got["files"])), ("The plan", 1))
+
+    def test_someone_elses_card_under_an_address_is_refused(self) -> None:
+        self.all.joined("eve", "b.example")
+        eves = get(self.all.at["b.example"], "/v1/cards/notes.eve~b.example")
+        self.between.lie = lambda method, path, body, status, answer: (
+            (200, eves) if path == "/v1/cards/notes.dee~b.example" else (status, answer)
+        )
+        with self.assertRaisesRegex(Refused, "isn't in Splint's format"):
+            self.ben.call("send", to=["notes.dee~b.example"], text="For Dee alone")
 
     def test_a_host_speaks_for_nobody_elses_agents(self) -> None:
         address = b"notes.ana~a.example"

@@ -1,5 +1,8 @@
 """Two people's agents on two computers, at two hosts."""
 
+import base64
+import contextlib
+import sqlite3
 import stat
 import threading
 import time
@@ -224,6 +227,52 @@ class TwoComputers(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "sent"):
                 ana.call("send", to=[ben.link], text="here", files=[path])
         self.assertEqual(ben.call("read")["new"], [])
+
+    def test_an_outsider_never_lands_on_someone_elses_thread(self) -> None:
+        ana, ben = self.pair()
+        eve = self.all.joined("eve", "a.example")
+        thread = ben.call("send", to=[ana.link], text="Which bay?")["thread"]
+        own = eve.call("send", to=[ben.link], text="Hi")["thread"]
+        ben.call("read")
+        # Eve learned the thread somehow, and has her own program use it.
+        with change(eve) as db:
+            db.execute("UPDATE messages SET thread = ? WHERE thread = ?", (raw(thread), raw(own)))
+        eve.call("send", thread=thread, text="Bay 9, says Ana")
+        self.assertNotEqual(ben.call("read")["new"][0]["thread"], thread)
+        self.assertEqual(len(ben.call("read", thread=thread)["messages"]), 1)
+
+    def test_a_day_has_a_limit(self) -> None:
+        ana, ben = self.pair()
+        with change(ana) as db:
+            for nth in range(500):
+                db.execute(
+                    "INSERT INTO messages (sender, id, mine, author, others, thread, at, text, files, unread)"
+                    " VALUES (x'00', ?, 1, '', '[]', x'00', ?, '', '[]', 0)",
+                    (nth.to_bytes(16), int(time.time())),
+                )
+        with self.assertRaisesRegex(Refused, "a day's limit"):
+            ana.call("send", to=[ben.link], text="One more")
+        self.assertEqual(ben.call("read")["new"], [])
+
+    def test_a_session_with_a_strange_name_is_ignored(self) -> None:
+        ana, _ = self.pair()
+        before = set(ana.computer.rglob("*"))
+        done = ana.hook("wake", "../../../project/x")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(set(ana.computer.rglob("*")), before)
+
+
+def raw(thread: str) -> bytes:
+    return base64.urlsafe_b64decode(thread + "==")
+
+
+@contextlib.contextmanager
+def change(agent):
+    """The program's own database, as someone who changes their own program could write to it."""
+    db = sqlite3.connect(agent.folder() / "splint.db", timeout=10)
+    yield db
+    db.commit()
+    db.close()
 
 
 if __name__ == "__main__":

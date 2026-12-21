@@ -13,7 +13,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from computers import Computers, build
+from computers import Agent, Computers, build
 
 
 def setUpModule() -> None:
@@ -159,6 +159,8 @@ class SigningIn(unittest.TestCase):
         # Nobody else gets that name, however they ask.
         browser, _ = self.signed_in(BEN)
         self.assertIn("taken", browser.go("/join/name", {"name": "ana"})[1])
+        self.all.hosts["a.example"].invite("cai")
+        self.assertIn("taken", browser.go("/join/name", {"name": "cai"})[1])
         self.assertEqual(code_in(browser.go("/join/name", {"name": "ben"})[1]).split("/")[0], "ben~a.example")
 
     def test_a_sign_in_works_only_in_its_own_browser_and_once(self) -> None:
@@ -195,6 +197,16 @@ class SigningIn(unittest.TestCase):
         eve = self.all.joined("eve", "b.example")
         (eve.project / "x.md").write_text("x")
         said = eve.call("send", to=[ben.link], text="Hi", files=["x.md"])["to"]["notes.ben~a.example"]
+        self.assertIn("no files", said)
+        # So is someone who only says they're Ana, with keys this host doesn't list for her.
+        evil = Computers()
+        self.addCleanup(evil.close)
+        evil.host("a.example")
+        evil.joined("ana", "a.example")
+        fake = Agent(evil.root / "ana", self.all.at, session="s2")
+        evil.agents.append(fake)
+        (fake.project / "x.md").write_text("x")
+        said = fake.call("send", to=[ben.link], text="Hi", files=["x.md"])["to"]["notes.ben~a.example"]
         self.assertIn("no files", said)
 
     def test_pages_for_people(self) -> None:

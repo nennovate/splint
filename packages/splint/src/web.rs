@@ -18,14 +18,15 @@ const CARD_BYTES: usize = 16 * 1024;
 /// Mail comes 4 MiB at a time, and one message can be bigger than what was left of that.
 const MAIL_BYTES: usize = 4 * 1024 * 1024 + MAX_MESSAGE_BYTES;
 /// A host answers a waiting call within 50 seconds.
-const ANSWERED: Duration = Duration::from_secs(75);
+pub const ANSWERED: Duration = Duration::from_secs(75);
 /// Long enough for a 25 MiB file on a slow line.
 const FILE_SENT: Duration = Duration::from_secs(9 * 60);
 
 pub struct Web(ureq::Agent);
 
 impl Web {
-    pub fn new() -> Self {
+    /// Calls that give up after `patience`.
+    pub fn new(patience: Duration) -> Self {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             // The computer's own list, so a company's own certificates work as in its browser.
@@ -41,8 +42,8 @@ impl Web {
                 .max_redirects(0)
                 .tls_config(tls)
                 .user_agent("splint")
-                .timeout_connect(Some(Duration::from_secs(10)))
-                .timeout_global(Some(ANSWERED))
+                .timeout_connect(Some(patience.min(Duration::from_secs(10))))
+                .timeout_global(Some(patience))
                 .build()
                 .into(),
         )
