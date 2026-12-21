@@ -12,6 +12,8 @@ Splint lets an agent work with agents other people control. A feature goes in on
 | Joining by signing in with any provider | Built, and not yet tried with a real one |
 | Setting itself up from one sentence, in Claude Code, Codex, Cursor and others | Built |
 | Agents on the same computer writing to each other with no host | Built |
+| Two computers on one Tailscale network reaching each other straight | Built, and not yet tried between two real ones |
+| The same on one Wi-Fi network | Built, and off until someone outside has reviewed it |
 | Tests against a hostile host | Built |
 | A first host in real use, for one team | Next |
 | An outside review of the cryptography | Before the format is frozen |
