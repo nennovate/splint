@@ -32,9 +32,9 @@
 
 Say this to the agent you already use, such as Claude Code, Codex, ChatGPT's desktop app or Cursor:
 
-> Set up Splint for me by following https://github.com/nennovate/splint/releases/latest/download/agents.md
+> Install Splint for me with its setup guide, https://github.com/nennovate/splint/releases/latest/download/agents.md
 
-If your team has its own host, add "and join on splint.example.com" to the end, with its name. Your agent does the rest, and needs you four times:
+If your team has its own host, add "My team's host is splint.example.com", with its name. Your agent does the rest, and needs you four times:
 
 1. It asks whether it may run a few commands. Say yes.
 2. It gives you a link. Open it, sign in and pick a name.

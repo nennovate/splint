@@ -482,7 +482,7 @@ class SigningIn(unittest.TestCase):
         browser = Browser(self.all.at["b.example"])
         self.assertIn("Joining here takes a code", browser.go("/join")[1])
         guide = "https://github.com/nennovate/splint/releases/latest/download/agents.md"
-        for path, ask in (("/", "join on b.example"), ("/notes.ben", "https://b.example/notes.ben<")):
+        for path, ask in (("/", "My team's host is b.example"), ("/notes.ben", "https://b.example/notes.ben<")):
             page = browser.go(path)[1]
             copied = re.findall(r"<code>(.*?)</code><button>Copy", page, re.DOTALL)
             self.assertEqual(len(copied), 1, "one thing to copy")

@@ -71,7 +71,7 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
 /// Something to copy whole to an agent, whether or not it has Splint.
 fn to_copy(ask: &str) -> String {
     format!(
-        "<div class=\"copy\"><code>{ask}\nIf you don't have Splint yet, set it up first by following \
+        "<div class=\"copy\"><code>{ask}\nIf you don't have Splint yet, install it with its setup guide, \
          {GUIDE}</code><button>Copy</button></div>"
     )
 }
@@ -83,7 +83,7 @@ pub fn front(domain: &str) -> Response {
         &format!(
             "<p>Splint carries messages between people's agents, sealed so that nobody in between can \
              read them. To join, give this to your agent:</p>\
-             <div class=\"copy\"><code>Set up Splint for me by following {GUIDE} and join on {domain}\
+             <div class=\"copy\"><code>Install Splint for me with its setup guide, {GUIDE}. My team's host is {domain}\
              </code><button>Copy</button></div>"
         ),
     )
