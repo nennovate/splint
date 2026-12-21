@@ -3,7 +3,8 @@
 //! Nothing here reads a request. It caps how many connections are open, keeping files back for the
 //! database and for delivery, and closes a connection that isn't getting on with a request. Bytes
 //! arriving start a request's clock and only an answer stops it, so sending one byte at a time buys
-//! nothing. Who holds how many is the proxy's and the firewall's to limit: everything reaching a real
+//! nothing. Each 128 KiB a request has read gives it a second more, so an upload at that rate or
+//! faster finishes however large, and a small request keeps its 45 seconds. Who holds how many is the proxy's and the firewall's to limit: everything reaching a real
 //! host comes from its proxy, on loopback, so only the proxy knows the caller.
 //!
 //! It also caps what one connection reads ahead of the call that takes it. Left alone that grows to
@@ -35,6 +36,8 @@ const FILES_KEPT_BACK: u64 = 128;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(45);
 /// Longer than the proxy keeps an idle connection, so it's the proxy that closes one it's about to use.
 const IDLE_DEADLINE: Duration = Duration::from_secs(75);
+/// A request earns a second more for each of these it reads.
+const BYTES_PER_EXTRA_SEC: u64 = 128 * 1024;
 /// What a connection reads ahead of the call taking it, which is also the longest a request's first
 /// line and headers can be. A caller's are a few hundred bytes and a browser's a few thousand.
 const MAX_READ_AHEAD: usize = 16 * 1024;
@@ -140,6 +143,9 @@ pub struct GuardedStream<S> {
     deadline: Pin<Box<Sleep>>,
     phase: Phase,
     deadlines: Deadlines,
+    /// When the request now being read started, and how much of it has been read.
+    started: Instant,
+    read: u64,
     _slot: OwnedSemaphorePermit,
 }
 
@@ -150,6 +156,8 @@ impl<S> GuardedStream<S> {
             deadline: Box::pin(tokio::time::sleep(deadlines.request)),
             phase: Phase::WaitingForARequest,
             deadlines,
+            started: Instant::now(),
+            read: 0,
             _slot: slot,
         }
     }
@@ -175,9 +183,22 @@ impl<S: AsyncRead + Unpin> AsyncRead for GuardedStream<S> {
         let before = buf.filled().len();
         match Pin::new(&mut this.inner).poll_read(cx, buf) {
             Poll::Ready(Ok(())) => {
-                if buf.filled().len() > before && this.phase == Phase::WaitingForARequest {
+                let read = u64::try_from(buf.filled().len().saturating_sub(before)).unwrap_or(0);
+                if read > 0 && this.phase == Phase::WaitingForARequest {
                     this.phase = Phase::InARequest;
+                    this.started = Instant::now();
+                    this.read = 0;
                     this.restart_clock(this.deadlines.request);
+                }
+                if read > 0 {
+                    let earned = this.read / BYTES_PER_EXTRA_SEC;
+                    this.read = this.read.saturating_add(read);
+                    let now_earned = this.read / BYTES_PER_EXTRA_SEC;
+                    if now_earned > earned {
+                        let deadline =
+                            this.started + this.deadlines.request + Duration::from_secs(now_earned);
+                        this.deadline.as_mut().reset(deadline);
+                    }
                 }
                 Poll::Ready(Ok(()))
             }

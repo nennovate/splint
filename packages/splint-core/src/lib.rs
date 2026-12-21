@@ -37,10 +37,10 @@ pub use envelope::{
 pub use error::Error;
 pub use identity::{
     Identity, MAX_ADDITIONS, MAX_KEYS, MAX_RECOVERIES, OwnerKey, RecoveryRule, SealPublicKey,
-    SplintId,
+    SplintId, is_sha256_hex,
 };
 pub use keys::{KeepingKey, PublicKey, SigningKey};
-pub use proof::DeliveryProof;
+pub use proof::{DeliveryProof, FileFetch};
 
 /// The longest a message can stay valid. Hosts remember a message until it expires, to refuse
 /// replays, so this also bounds how long they keep that record.

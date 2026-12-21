@@ -21,8 +21,11 @@
 //! a cursor never passes one still to come.
 
 pub mod arrive;
+mod reach;
 pub mod send;
 pub mod view;
+
+pub use reach::{BLOCKS_ADDRESS, BLOCKS_DOMAIN};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,6 +98,9 @@ pub const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS messages_by_thread ON messages (agent, thread, seq);
     CREATE INDEX IF NOT EXISTS messages_mine ON messages (agent, thread, seq) WHERE from_me;
     CREATE INDEX IF NOT EXISTS messages_done ON messages (agent, thread, seq) WHERE done;
+    CREATE INDEX IF NOT EXISTS messages_sent_at ON messages (agent, created_at) WHERE from_me;
+    CREATE INDEX IF NOT EXISTS messages_by_author ON messages (agent, author, seq) WHERE NOT from_me;
+    CREATE INDEX IF NOT EXISTS messages_from_new ON messages (agent, proven_by, seq) WHERE from_new;
     CREATE TABLE IF NOT EXISTS copies (
         message BIGINT NOT NULL REFERENCES messages (seq) ON DELETE CASCADE,
         recipient TEXT NOT NULL,
@@ -127,6 +133,8 @@ pub const SCHEMA: &str = "
 
 /// The only route so far: another Splint host, or this one.
 pub const SPLINT_ROUTE: &str = "splint";
+/// How Postgres's `to_char` writes a time as the tools do, `YYYY-MM-DDTHH:MM:SSZ` in UTC.
+pub const TIME_FORMAT: &str = "YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"";
 /// How a message's author was proven: this agent's own, or signed by a key its host keeps for the
 /// author and delivered with that host's proof, both checked here.
 const PROVEN_SELF: &str = "self";
@@ -141,7 +149,7 @@ const STAND_IN_BYTES: usize = 32;
 /// A short ID for a thread or a message here, 12 base32 characters: 60 random bits, which tools show
 /// and agents name it by. Each is made by this host, so a sender can't choose one that names something
 /// else in an agent's view.
-fn new_short() -> Result<String, ApiError> {
+pub(crate) fn new_short() -> Result<String, ApiError> {
     let mut bytes = [0_u8; 8];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -407,8 +415,8 @@ async fn next_change(
 }
 
 /// Marks a change to one of the agent's threads that its own message didn't make, and tells `waits`
-/// once the caller's transaction commits.
-async fn changed(
+/// once the caller's transaction commits. The caller holds the thread's row lock.
+pub(crate) async fn changed(
     transaction: &mut Transaction<'_, Postgres>,
     agent: &str,
     thread: &str,

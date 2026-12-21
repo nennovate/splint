@@ -13,6 +13,12 @@
 # fails fails the run, removes nothing, and the next run tries again. Then this machine's sets there
 # that are older than SPLINT_BACKUP_KEEP_SECS (30 days unless set) are removed. A set another machine
 # took is never removed, so a new server restored from an old one's set can't remove the old one's.
+#
+# Each set also lists the files the host held when it was taken, by hash, in files.list, which stays
+# plain text so pruning can read every machine's lists. A file's bytes never change, so with a
+# destination each one goes there once, encrypted on its own to files/<sha256>.age, before the set
+# that names it. Once old sets are pruned there, a file no remaining set lists goes too. With no
+# destination, files aren't copied, as a second copy on the same disk adds nothing.
 set -euo pipefail
 umask 077
 backups=/var/backups/splint
@@ -20,6 +26,7 @@ sets=$backups/sets
 recipient=/etc/splint/backup-recipient
 rclone_conf=/etc/splint/backup-rclone.conf
 destination=${SPLINT_BACKUP_TO:-}
+files=${SPLINT_FILES_DIR:-/var/lib/splint/files}
 keep_secs=${SPLINT_BACKUP_KEEP_SECS:-2592000}
 readonly KEEP_HERE_SECS=$((3 * 24 * 3600))
 # A day of sets, which stay in each place whatever their age. A clock that jumps ahead for one run
@@ -83,6 +90,13 @@ pg_dump --format=plain --no-owner --host=/var/run/postgresql --username=splint s
 for file in host.key host.key.identity host.key.accounts; do
     age -R "$recipient" -o "$sets/$taken.partial/$file.age" "/var/lib/splint/$file"
 done
+# Listed after the dump, so each file the dump says is stored is listed, unless it went meanwhile.
+if [ -d "$files" ]; then
+    find "$files" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{64}' -printf '%f\n' |
+        sort >"$sets/$taken.partial/files.list"
+else
+    : >"$sets/$taken.partial/files.list"
+fi
 mv -T "$sets/$taken.partial" "$sets/$taken"
 echo "took set $taken"
 
@@ -106,6 +120,33 @@ if [ -z "$destination" ]; then
 fi
 # The unit gives rclone its time limits, so a destination that stops answering ends the run.
 rclone=(rclone --config "$rclone_conf")
+# The names in a folder at the destination, one a line, or none for a folder that isn't there yet,
+# which rclone answers with 3.
+listed_there() {
+    local status=0 names
+    names=$("${rclone[@]}" lsf --files-only "$1") || status=$?
+    if [ "$status" != 0 ] && [ "$status" != 3 ]; then
+        return 1
+    fi
+    printf '%s\n' "$names" | sed -n 's/\.age$//p' | sort -u
+}
+# Each file a set here lists that the destination lacks, encrypted on its own and copied there whole,
+# before the sets that name it. It's encrypted here first, rather than streamed, so a run cut off
+# partway never leaves part of one there under its full name. One gone from this server since its set
+# was taken is passed over.
+if ! files_there=$(listed_there "$destination/files"); then
+    echo "couldn't list the files at $destination, so nothing was copied. The next run tries again" >&2
+    exit 1
+fi
+sealed=$backups/file.age.partial
+trap 'rm -rf "$sets/$taken.partial" "$sealed"' EXIT
+while IFS= read -r sha; do
+    if [ -f "$files/$sha" ]; then
+        age -R "$recipient" -o "$sealed" "$files/$sha"
+        "${rclone[@]}" copyto "$sealed" "$destination/files/$sha.age"
+        rm -f "$sealed"
+    fi
+done < <(comm -23 <(cat "$sets"/*/files.list 2>/dev/null | sort -u) <(printf '%s\n' "$files_there"))
 # --size-only knows a file is there already by its name and size: a set's files never change, some
 # destinations keep a file's time less finely than this disk does, and on some, such as S3, reading
 # it takes a request for each file. A file there of another size, as an upload cut off partway
@@ -121,3 +162,17 @@ while IFS= read -r folder; do
     "${rclone[@]}" purge "$destination/sets/$folder"
     echo "removed set $folder from $destination, as it was older than $keep_secs seconds"
 done < <(old_sets "$keep_secs" "$machine" <<<"$there")
+
+# Files no set at the destination lists any more, from any machine, go too. If the lists don't name
+# every file this run's set does, they weren't all read, and nothing is removed.
+named=$("${rclone[@]}" cat --include '/*/files.list' "$destination/sets" | sort -u)
+if [ -n "$(comm -23 "$sets/$taken/files.list" <(printf '%s\n' "$named"))" ]; then
+    echo "the file lists at $destination didn't all read, so no file was removed there" >&2
+    exit 0
+fi
+files_there=$(listed_there "$destination/files")
+while IFS= read -r sha; do
+    if [ -n "$sha" ]; then
+        "${rclone[@]}" deletefile "$destination/files/$sha.age"
+    fi
+done < <(comm -23 <(printf '%s\n' "$files_there") <(printf '%s\n' "$named"))

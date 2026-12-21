@@ -9,12 +9,24 @@
 //! and the host one of this agent's copies on that thread was sent to, and name only such copies. One
 //! that breaks any of these is refused as malformed, which is final. A repeat stores nothing, and is
 //! answered as delivered, so its host stops sending it.
+//!
+//! A message that passes is then checked against who may reach the agent, in [`super::reach`],
+//! before anything of it is stored.
+//!
+//! Each file a message names gets a row, by the first of these that fits: larger than this host
+//! takes, it fails `too_large`, while the message is still taken; from an agent on this host, it's
+//! stored at once if that agent still holds it, and otherwise fails `refused`, as a hash alone never
+//! stands for the file; from someone the account doesn't know, it's lazy; and otherwise it's fetched
+//! now from the host that delivered the message.
 
 use splint_core::thread::{Body, Message, Receipt};
 use splint_core::{CopyId, Identity, VerifiedEnvelope, parse_address};
+use sqlx::{Postgres, Transaction};
 
+use super::reach::{self, Arriving};
 use super::{Arrived, PROVEN_BY_HOST, Stored};
 use crate::api_error::ApiError;
+use crate::files::{self, store};
 use crate::{Host, accounts, database};
 
 fn malformed() -> ApiError {
@@ -77,6 +89,27 @@ async fn message_arrived(
     let sender = envelope.sender().as_str();
     let mut taking = database::begin(&host.db).await?;
     super::open_thread(&mut taking, agent.as_str(), message.thread.as_str()).await?;
+    // A repeat is answered as delivered whatever has changed since, as its host has to stop sending it.
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE agent = $1 AND author_id = $2 AND id = $3)",
+    )
+    .bind(agent.as_str())
+    .bind(sender)
+    .bind(message.id.as_str())
+    .fetch_one(&mut *taking)
+    .await?;
+    if held {
+        return Ok(());
+    }
+    let arriving = Arriving {
+        account,
+        agent: agent.as_str(),
+        thread: message.thread.as_str(),
+        from: &message.from,
+        from_host,
+        from_new,
+    };
+    reach::check(&mut taking, host, &arriving).await?;
     let address_changed = super::deal_with(
         &mut taking,
         agent.as_str(),
@@ -106,10 +139,107 @@ async fn message_arrived(
     )
     .await?;
     // A repeat leaves nothing behind, not even a thread it would have started.
-    if stored.is_some() {
-        taking.commit().await?;
+    let Some((seq, _)) = stored else {
+        return Ok(());
+    };
+    let arrived_files = ArrivedFiles {
+        agent: agent.as_str(),
+        account,
+        seq,
+        sender,
+        from_host,
+        from_new,
+    };
+    let fetching = files_arrived(&mut taking, host, &arrived_files, message).await?;
+    taking.commit().await?;
+    if fetching {
+        host.files.wake.notify_one();
     }
     Ok(())
+}
+
+/// Who an arriving message's files are for, and where they came from.
+struct ArrivedFiles<'a> {
+    agent: &'a str,
+    account: &'a str,
+    /// The message as stored here.
+    seq: i64,
+    /// The author's Splint ID.
+    sender: &'a str,
+    from_host: &'a str,
+    from_new: bool,
+}
+
+/// A row for each file an arriving message names, in the transaction that stores it. It gives whether
+/// any is to be fetched now.
+async fn files_arrived(
+    transaction: &mut Transaction<'_, Postgres>,
+    host: &Host,
+    arrived: &ArrivedFiles<'_>,
+    message: &Message,
+) -> Result<bool, ApiError> {
+    let most = files::most_bytes(host);
+    let same_host = arrived.from_host == host.domain;
+    if same_host {
+        let mut hashes: Vec<&str> = message
+            .files
+            .iter()
+            .map(|file| file.sha256.as_str())
+            .collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        for sha256 in hashes {
+            store::hold(transaction, sha256).await?;
+        }
+    }
+    let mut fetching = false;
+    for (place, file) in message.files.iter().enumerate() {
+        let (state, failure, looks_like): (&str, Option<&str>, Option<String>) = if file.size > most
+        {
+            (files::FAILED, Some(files::TOO_LARGE), None)
+        } else if same_host {
+            let held: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT looks_like FROM files WHERE agent = $1 AND sha256 = $2 AND state = 'stored'
+                 LIMIT 1",
+            )
+            .bind(arrived.sender)
+            .bind(&file.sha256)
+            .fetch_optional(&mut **transaction)
+            .await?;
+            match held {
+                Some(looks_like) => (files::STORED, None, looks_like),
+                None => (files::FAILED, Some(files::REFUSED), None),
+            }
+        } else if arrived.from_new {
+            (files::LAZY, None, None)
+        } else {
+            fetching = true;
+            (files::FETCHING, None, None)
+        };
+        sqlx::query(
+            "INSERT INTO files (id, agent, account, thread, message, place, name, declared_type,
+                 looks_like, size, sha256, state, failure, from_host, next_attempt_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                 CASE WHEN $12 = 'fetching' THEN now() END)",
+        )
+        .bind(super::new_short()?)
+        .bind(arrived.agent)
+        .bind(arrived.account)
+        .bind(message.thread.as_str())
+        .bind(arrived.seq)
+        .bind(i32::try_from(place).unwrap_or(i32::MAX))
+        .bind(&file.name)
+        .bind(&file.r#type)
+        .bind(looks_like)
+        .bind(i64::try_from(file.size).unwrap_or(i64::MAX))
+        .bind(&file.sha256)
+        .bind(state)
+        .bind(failure)
+        .bind(arrived.from_host)
+        .execute(&mut **transaction)
+        .await?;
+    }
+    Ok(fetching)
 }
 
 /// One of this agent's copies, as a receipt naming it is checked against it.

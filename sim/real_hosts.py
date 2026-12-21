@@ -535,6 +535,8 @@ class Host:
             "SPLINT_LISTEN": self.domain,
             "SPLINT_DATABASE_URL": run.postgres.create_database(name),
             "SPLINT_HOST_KEY_FILE": str(self.key_file),
+            # Its own, as the folder beside the key would be every host's in this run.
+            "SPLINT_FILES_DIR": str(run.work / f"{name}.files"),
             "SPLINT_PEERS_FILE": str(self.peers_file),
             "SPLINT_CLEANUP_SECS": "1",
             "SPLINT_RESERVED_NAMES": str(RESERVED_NAMES),

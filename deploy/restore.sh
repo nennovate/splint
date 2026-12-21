@@ -12,6 +12,10 @@
 # It replaces the database, so anything accepted since the set was taken is gone. A sending host
 # that was told a message landed won't send it again, which is why this is for losing the disk, not
 # a crash. docs/run-a-host.md#backups says how to restore onto a new server.
+#
+# Then it puts back each file the set lists that the files folder lacks, fetched from the destination
+# and checked against its hash before it's moved into place. One that's missing there or fails the
+# check is passed over, and get_file reads it as gone.
 set -euo pipefail
 umask 077
 readonly USAGE="usage: splint-restore list, or splint-restore SET IDENTITY_FILE"
@@ -23,6 +27,9 @@ sets=/var/backups/splint/sets
 # As systemd reads it for a backup run, which takes off any quotes and trailing spaces.
 destination=$(systemd-run --quiet --wait --pipe --collect --property=EnvironmentFile=-/etc/splint/host.env \
     printenv SPLINT_BACKUP_TO || true)
+files=$(systemd-run --quiet --wait --pipe --collect --property=EnvironmentFile=-/etc/splint/host.env \
+    printenv SPLINT_FILES_DIR || true)
+files=${files:-/var/lib/splint/files}
 machine=$(head -c 8 /etc/machine-id 2>/dev/null || true)
 # As the user backups run as, who can read the config and not write it. As root, rclone saves what it
 # works out about an SFTP server into the file, and a file put there anew is one the running host can
@@ -147,6 +154,30 @@ if [ -f "$accounts" ]; then
 fi
 age -d -i "$identity" "$folder/host.key.accounts.age" >"$accounts"
 chown splint:splint "$accounts"
+# Before the host starts, so nothing reads a file as gone that's about to come back.
+if [ -f "$folder/files.list" ]; then
+    mkdir -p "$files/tmp"
+    chown splint:splint "$files" "$files/tmp"
+    back=0
+    missing=0
+    while IFS= read -r sha; do
+        if ! [[ $sha =~ ^[0-9a-f]{64}$ ]] || [ -f "$files/$sha" ]; then
+            continue
+        fi
+        partial=$files/tmp/restoring-$sha
+        if [ -n "$destination" ] &&
+            "${rclone[@]}" cat "$destination/files/$sha.age" | age -d -i "$identity" >"$partial" 2>/dev/null &&
+            [ "$(sha256sum "$partial" | cut -d ' ' -f 1)" = "$sha" ]; then
+            chown splint:splint "$partial"
+            mv "$partial" "$files/$sha"
+            back=$((back + 1))
+        else
+            rm -f "$partial"
+            missing=$((missing + 1))
+        fi
+    done <"$folder/files.list"
+    echo "Put back $back files. $missing more the set lists couldn't be, and read as gone."
+fi
 systemctl start splint-host
 # The timer the installer turned on, which a restore that stopped partway may have left stopped.
 if systemctl is-enabled --quiet splint-backup.timer; then

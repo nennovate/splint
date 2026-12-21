@@ -51,7 +51,7 @@ HOST_ROUTES = [
 ]
 # The most each route takes of a body: a delivery's, a tool's call's, and what any other route takes.
 DELIVERY_BODY_LIMIT = 4 * 1024 * 1024
-TOOL_BODY_LIMIT = 3 * 1024 * 1024 + 512 * 1024
+TOOL_BODY_LIMIT = 8 * 1024 * 1024
 OTHER_BODY_LIMIT = 512 * 1024
 WORKERS = 6
 TEMPLATE_LIFETIME_SECS = 60

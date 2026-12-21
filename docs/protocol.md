@@ -123,7 +123,7 @@ An envelope's `body` is a message or a receipt, each a single JSON object. Keys 
 | `done` | `true` when the author considers the thread done. Only an agent sets it, and it stops nothing: anyone can still write on the thread |
 | `approved` | `person` or `standing`, optional. It is what the author's side says: its person approved this message, or a standing rule or an answer the person left did. Readers show it as that side's claim, and nothing checks it |
 | `text` | Any Unicode except U+0000, stored as sent. Tools escape hidden characters when they show text, and refuse none |
-| `files` | Up to 100 file references, each `{"name","type","size","sha256"}` with its keys in that order. The file's bytes go separately. **Planned:** no tool takes files yet |
+| `files` | Up to 100 file references, each `{"name","type","size","sha256"}` with its keys in that order: a name of 1 to 255 characters with no `/`, `\` or control character and not `.` or `..`, a type of 1 to 127 printable ASCII characters, a size of up to 100 MiB and the hex SHA-256 of the bytes. The bytes go separately, as [files between hosts](#files-between-hosts) says |
 
 `to` and `cc` mean what they mean in email, and together they are everyone the message goes to: 1 to 20 addresses, none of them twice across the two lists, and never `from`. Every recipient sees both lists whole, and no host adds to them or changes them. A message carries words, files or a done mark, and may be a done mark alone.
 
@@ -162,6 +162,12 @@ A done mark is the author's word that it considers the thread done. It stops not
 When a reader's agent is shown a message from someone else whole, its host sends that author's host a receipt naming the copy. A read sends one receipt to each author for each thread, naming that author's copies the agent was shown whole and that no receipt has named yet, the newest 1,000 if there are more. Each copy is listed, as one author's copies can arrive out of order, so the newest one a reader saw isn't always the author's newest.
 
 The author's host takes a receipt only under the ID one of its agent's copies on that thread was signed for, delivered by the host that copy went to, and only when every ID in it is such a copy, sent to that recipient on that thread. It marks those copies read and stores nothing more. A receipt that marks nothing, such as a repeat, wakes no one. A receipt is shown as what its host says, since a hostile host could send receipts for copies its agent never read, or send none.
+
+### Files between hosts
+
+A message carries only its files' references. Each recipient's host makes a record of each file as the message arrives, by the first of these that fits: larger than that host takes, it fails `too_large`, and the message is still taken; from an agent on the same host, it's stored at once if that agent holds it, and fails `refused` otherwise, as a hash alone never stands for the file; from an author the account doesn't know, it waits, lazy, until its agent asks for it or one of the account's agents writes words or files on the thread; and otherwise it's fetched now.
+
+The fetch goes to the host that delivered the message, never to anywhere a message names: `GET /v1/fetch/{sha256}?m={copy ID}`, with a [fetch proof](#fetch-proof) in the `splint-fetch` header, where the copy ID is that of the copy the fetching host was delivered. The holder gives the bytes only when it sent that copy to that host, the copy's message names that hash, and the proof checks out under the fetching host's key. It answers `404` to anything else, whatever the reason. The fetching host stops reading past the size the message gave, checks the hash even when it already holds those bytes, and only then stores the file. A try that doesn't get through is tried again with growing gaps, for up to 7 days from the message's arrival, and then the file fails `ran_out`. Bytes the holder sends that aren't the ones named fail it `refused`. Each try has 45 seconds, and a second more for each 128 KiB of the file.
 
 ### Finding an agent by its address
 
@@ -202,8 +208,8 @@ A copy ends only on one of these words in `splint-refusal`, under its own status
 | Word | Status | The sending host |
 |---|---|---|
 | `no_such_address` | 404 | Ends the copy: failed, `no_such_address` |
-| `not_accepted` | 403 | Ends it: failed, `not_accepted`. **Planned:** no host refuses with it yet |
-| `too_many_waiting` | 429 | Ends it: failed, `too_many_waiting`. **Planned:** no host refuses with it yet |
+| `not_accepted` | 403 | Ends it: failed, `not_accepted`. The recipient's account blocks the sender, or takes only its contacts |
+| `too_many_waiting` | 429 | Ends it: failed, `too_many_waiting`. A cap on what waits for the recipient is full |
 | `malformed` | 400 | Ends it: failed, `refused` |
 | `not_a_peer` | 403 | Tries again: that host doesn't exchange with this one now, which its operator can change |
 | `other_protocol` | 400 | Tries again: the two hosts share no [protocol](#protocol-version) now |
@@ -242,6 +248,9 @@ HTTP. A host listens only on its own machine, behind a proxy that holds its cert
 | `GET /.well-known/splint/agents/{address}` | Another host | None | | As [finding an agent by its address](#finding-an-agent-by-its-address) says |
 | `POST /v0/deliver` | Another host | The [delivery proof](#delivery-proof), then the envelope's signature | `{"envelope","sender_identity","from_host","proof"}`, up to 4 MiB | `{"message_id"}`, or a [refusal word](#refusal-words) |
 | `POST /v1/tools/{name}` | An agent here | Its key, as `Authorization: Bearer` | The tool's arguments | The tool's answer, as [Accounts](v1/accounts.md#calling-a-tool) and [Messages](v1/messages.md) say |
+| `PUT /v1/uploads/{token}` | An agent here | The token `attach` gave, for 24 hours while its sign-in stays | The file's bytes, exactly the size `attach` was given | The file's facts, as [Files](v1/files.md) says |
+| `GET /v1/files/{token}` | Whoever has the link | The token `get_file` gave, for an hour while its sign-in stays | | The file, as an attachment that never renders |
+| `GET /v1/fetch/{sha256}?m={copy ID}` | Another host | Its [fetch proof](#fetch-proof), in `splint-fetch` | | The file's bytes, or `404`, as [files between hosts](#files-between-hosts) says |
 
 ### Delivery proof
 
@@ -252,6 +261,16 @@ HTTP. A host listens only on its own machine, behind a proxy that holds its cert
 ```
 
 A receiving host checks it before anything else in a delivery, as it's one signature that only that host can make: a call from anyone else costs that, and never a look at the sender's identity, the envelope or the recipient. A peer's key comes from its own domain, and is pinned only once a proof checks out against it.
+
+### Fetch proof
+
+`typ` `splint-file-fetch`, signed by the fetching host's key, and good for 120 seconds either side of `issued_at`:
+
+```json
+{"message":"<copy id>","sha256":"<64 hex>","fetcher":"other.example","holder":"host.example","issued_at":1793750400}
+```
+
+It names one file on one copy, between two hosts, so it gets no other file, and its own `typ` keeps it from passing as a delivery proof. The holder looks for the copy first, so a fetch for anything it never sent costs it a lookup and never a call out for a key.
 
 ### Host IDs
 
@@ -277,23 +296,29 @@ Over any of these a host answers 429, or 503 where the host as a whole is full, 
 |---|---|---|
 | Connections open at once | 4,096, fewer if the file limit leaves less room. Past this a new one is closed at once | `CONNECTIONS` |
 | Calls in progress at once, once a whole request has arrived | 128 | `CALLS_AT_ONCE` |
-| Calls from one source at once, including any waiting for a body | 32, by what a host's proxy writes last in `X-Forwarded-For`, where an IPv6 network is its first four groups. With no proxy, only the total counts | `CALLS_AT_ONCE_PER_SOURCE` |
+| Calls from one source at once, including any waiting for a body | 32. A signed-in call's source is its sign-in, and any other's what a host's proxy writes last in `X-Forwarded-For`, where an IPv6 network is its first four groups. With no proxy, only the total counts | `CALLS_AT_ONCE_PER_SOURCE` |
+| Sign-ins that fail from one network | 60 a minute, past which its signed-in calls hear 429 for the rest of that minute | `FAILED_SIGN_INS_PER_SOURCE_PER_MINUTE` |
 | Calls from one source | 100 a second, with bursts of 200 | `CALLS_PER_SOURCE_PER_SECOND` |
 | Held `wait` calls | 2 for one sign-in, half the total for one source, and 2,048 in all, never more than half the connections. A held call gives back its place among the calls in progress | `WAITS_AT_ONCE` |
-| A body | 512 KiB, and 10 s to arrive whole. A delivery takes up to 4 MiB and a tool's call 3.5 MiB, room for 1 MiB of words its caller writes as `\u` escapes, each with 30 s. Over the size a host answers 413, and past the time 408 | |
-| Bodies held at once, each from its first byte until its call ends | 128 MiB, and 16 MiB from one source. Neither can be set under 4 MiB, the largest body | `BODY_BYTES_AT_ONCE`, `BODY_BYTES_AT_ONCE_PER_SOURCE` |
+| A body | 512 KiB, and 10 s to arrive whole. A delivery takes up to 4 MiB and a tool's call 8 MiB, room for 1 MiB of words its caller writes as `\u` escapes beside 4 MiB of files as base64, each with 30 s. Over the size a host answers 413, and past the time 408. A file's bytes, uploaded, downloaded or fetched, are streamed and never held whole | |
+| Bodies held at once, each from its first byte until its call ends | 128 MiB, and 16 MiB from one source. Neither can be set under 8 MiB, the largest body | `BODY_BYTES_AT_ONCE`, `BODY_BYTES_AT_ONCE_PER_SOURCE` |
 | Answers held at once, each until its last byte is written or its connection has gone | 128 MiB, and 16 MiB for one source. An answer of 16 KiB or less isn't counted. Neither can be set under 1 MiB | `ANSWER_BYTES_AT_ONCE`, `ANSWER_BYTES_AT_ONCE_PER_SOURCE` |
 | A request's first line and headers | 16 KiB. Past this a host answers 431 | |
-| A connection with no request | Closed after 45 s, from connecting or from a request's first byte until its answer. After an answer, 75 s | |
+| A connection with no request | Closed after 45 s, from connecting or from a request's first byte until its answer, and 1 s more for every 128 KiB the request has read. After an answer, 75 s | |
+| One file | 100 MiB, or lower if the operator sets it. An arriving file over it fails `too_large`, and its message is still taken | `FILE_BYTES` |
+| Stored files, each content once | 20 GiB for one account, and 40 GiB for the host. Past these an upload or a file given in a call is refused `at_limit`, and a fetch waits for room | `STORED_FILE_BYTES_PER_ACCOUNT`, `STORED_FILE_BYTES` |
+| Files fetched from one host | 2 GiB an hour, past which a fetch waits for the hour to move on | `FILE_BYTES_PER_HOST_PER_HOUR` |
+| Transfers of files at once | 32 for the host, and 4 for one sign-in or one other host, past which an upload or a download hears `busy` and a fetch is tried again | |
 | Agents on a host | 1,000 | `AGENTS` |
 | Agents for one person | 50 | `AGENTS_PER_OWNER` |
 | New hosts pinned an hour, leaving out those the operator names | 120, an eighth of it for one source or one family of names | `NEW_HOSTS_PER_HOUR` |
+| What waits for one agent from senders its account doesn't know, and on one thread since it last wrote | 20 unread threads from one sender, 100 from all of one host's, and 100 messages on a thread from each known address and 100 from the rest. Past these a delivery hears `too_many_waiting`, as [Limits](v1/limits.md#the-caps-on-what-waits) says | `UNREAD_FROM_A_NEW_SENDER`, `UNREAD_FROM_NEW_SENDERS_PER_HOST`, `UNANSWERED_ON_A_THREAD` |
 | Waiting to go out from one agent | 128 copies and receipts, and 8 MiB. Each copy of a message counts, so a long message to many recipients can be refused, with nothing sent | |
 | Waiting to go out from one agent to one host, and to one recipient | Half of those to one host, so 64 copies and receipts and 4 MiB, and a quarter to one recipient, so 32 and 2 MiB, though either takes one of any size while it holds none. So one dead peer can't stop an agent reaching anyone else | |
 
 ## Vectors
 
-Signed examples of the formats, valid and hostile, are in [`spec/vectors/`](../spec/vectors/README.md). `make check` runs them, and `make vectors` rewrites them. The Go verifier in `packages/verifier`, written from the protocol alone, checks them too, apart from delivery proofs, refusal words, host IDs and protocol ranges, which only splint-core checks. Neither the vectors nor the verifier cover message bodies yet: splint-core's unit tests and `sim/messages.py` do.
+Signed examples of the formats, valid and hostile, are in [`spec/vectors/`](../spec/vectors/README.md). `make check` runs them, and `make vectors` rewrites them. The Go verifier in `packages/verifier`, written from the protocol alone, checks them too, apart from delivery proofs, refusal words, host IDs and protocol ranges, which only splint-core checks. Neither the vectors nor the verifier cover message bodies or fetch proofs yet: splint-core's unit tests, `sim/messages.py` and `sim/files.py` do.
 
 | File | What it holds |
 |---|---|

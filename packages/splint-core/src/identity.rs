@@ -75,7 +75,8 @@ impl SplintId {
     }
 }
 
-pub(crate) fn is_sha256_hex(text: &str) -> bool {
+/// Whether `text` is a SHA-256 hash in its one spelling: 64 lowercase hex.
+pub fn is_sha256_hex(text: &str) -> bool {
     text.len() == SHA256_HEX_LEN
         && text
             .bytes()

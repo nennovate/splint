@@ -240,5 +240,6 @@ async fn beside_the_running_host() -> Result<Host, Stopped> {
         waits: waits::Waits::new(1),
         kept_names: settings.kept_names,
         keeping,
+        files: crate::files::Files::new(settings.files_dir, settings.keep_files),
     })
 }
