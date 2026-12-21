@@ -43,7 +43,8 @@ pub fn list(joined: bool) -> Value {
                     "text": { "type": "string", "description": "What to say" },
                     "files": {
                         "type": "array", "items": { "type": "string" }, "maxItems": 20,
-                        "description": "Paths of files in this project's folder, up to 25 MiB each. Never hidden ones, or keys"
+                        "description": "Paths of files in this project's folder, up to 25 MiB each. Never hidden ones, or keys. \
+                            Someone new may take none until they've answered you"
                     }
                 },
                 "required": ["text"]
