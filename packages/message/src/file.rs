@@ -9,17 +9,36 @@ use crate::agent::same;
 
 pub const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 pub(crate) const MAX_NAME_BYTES: usize = 255;
-const TAG_LEN: usize = 16;
+const TAG_LEN: u64 = 16;
 const FILE: &[u8] = b"splint/1 file";
 
-/// What a message says of a file: enough to fetch it, check it and open it.
+/// What anyone carrying a message can see of a file on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Listed {
+    /// SHA-256 of the sealed bytes, which is also what a host stores them under.
+    pub hash: [u8; 32],
+    /// Before sealing.
+    pub size: u64,
+}
+
+impl Listed {
+    /// Whether these are the bytes it lists.
+    pub fn is(&self, sealed: &[u8]) -> bool {
+        u64::try_from(sealed.len()).is_ok_and(|len| Some(len) == self.sealed_len())
+            && hash_of(sealed).is_ok_and(|hash| same(&hash, &self.hash))
+    }
+
+    pub fn sealed_len(&self) -> Option<u64> {
+        self.size.checked_add(TAG_LEN)
+    }
+}
+
+/// What a message says of a file to those who can open it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileRef {
     pub name: String,
-    pub size: u64,
     pub key: Zeroizing<[u8; 32]>,
-    /// SHA-256 of the sealed bytes, which is also what a host stores them under.
-    pub hash: [u8; 32],
+    pub listed: Listed,
 }
 
 /// The AES key, used for one thing once, so its nonce is always zero.
@@ -51,17 +70,16 @@ pub fn seal_file(name: &str, mut bytes: Vec<u8>) -> Result<(Vec<u8>, FileRef), E
         bytes,
         FileRef {
             name,
-            size,
             key,
-            hash,
+            listed: Listed { hash, size },
         },
     ))
 }
 
 /// The file a message named, from the bytes a host gave.
 pub fn open_file(file: &FileRef, mut sealed: Vec<u8>) -> Result<Vec<u8>, Error> {
-    let len = usize::try_from(file.size).map_err(|_| Error::Unopenable)?;
-    if sealed.len() != len.saturating_add(TAG_LEN) || !same(&hash_of(&sealed)?, &file.hash) {
+    let len = usize::try_from(file.listed.size).map_err(|_| Error::Unopenable)?;
+    if !file.listed.is(&sealed) {
         return Err(Error::Unopenable);
     }
     let (opening, nonce) = once(file.key.as_ref())?;

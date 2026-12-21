@@ -12,9 +12,10 @@ use crate::bytes::put_part;
 use crate::file::once;
 use crate::message::key_info;
 use crate::{
-    Address, Agent, Body, Card, Error, FileRef, Fingerprint, Id, MAX_AGE_SECS, MAX_AHEAD_SECS,
-    MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, MAX_RECIPIENTS, MAX_TEXT_BYTES, Message, Opened,
-    is_safe_name, open_file, seal_file,
+    Address, Agent, Ask, Became, Body, Card, Delivered, Error, FileRef, Fingerprint, Id, Listed,
+    MAX_AGE_SECS, MAX_AHEAD_SECS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, MAX_RECIPIENTS,
+    MAX_TEXT_BYTES, Message, Opened, Request, card_and_message, code_and_card, is_safe_name,
+    open_file, pair, read_mail, seal_file, write_mail,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -50,6 +51,7 @@ fn refusal(reader: &Agent, message: &[u8], from: &Card) -> Error {
 struct Crooked<'a> {
     start: Vec<u8>,
     slots: Vec<(&'a Card, [u8; 32])>,
+    files: Vec<Listed>,
     committed: [u8; 32],
     body_secret: [u8; 32],
     body: Vec<u8>,
@@ -66,6 +68,7 @@ impl<'a> Crooked<'a> {
         Self {
             start,
             slots: vec![(to, [1; 32])],
+            files: Vec::new(),
             committed: [1; 32],
             body_secret: [1; 32],
             body,
@@ -90,6 +93,11 @@ impl<'a> Crooked<'a> {
             out.extend_from_slice(&encapped.to_bytes());
             out.extend_from_slice(&sealed);
         }
+        out.push(u8::try_from(self.files.len()).unwrap());
+        for file in &self.files {
+            out.extend_from_slice(&file.hash);
+            out.extend_from_slice(&file.size.to_be_bytes());
+        }
         out.extend_from_slice(derive(&self.committed, "splint/1 commitment").as_ref());
         let mut body = self.body.clone();
         let (key, nonce) = once(derive(&self.body_secret, "splint/1 body").as_ref()).unwrap();
@@ -110,7 +118,6 @@ fn raw_words(text: &[u8]) -> Vec<u8> {
     let mut body = vec![1];
     body.extend_from_slice(&THREAD);
     put_part(&mut body, text).unwrap();
-    body.push(0);
     body
 }
 
@@ -317,14 +324,11 @@ fn a_sender_can_not_send_a_body_that_reads_two_ways() {
     unknown[0] = 3;
     let mut endless = good.clone();
     endless[17..21].copy_from_slice(&u32::MAX.to_be_bytes());
-    let mut files = good.clone();
-    files[23] = 1;
     for bad in [
         trailing,
         extra_block,
         unknown,
         endless,
-        files,
         good[..255].to_vec(),
         padded(raw_words(&[0xff, 0xfe])),
         Vec::new(),
@@ -353,11 +357,13 @@ fn limits_are_kept_before_sending() {
     assert!(send(&all, &words("hi")).is_err());
     assert!(send(&[&cards[0], &cards[0]], &words("hi")).is_err());
     assert!(send(&all[..1], &words(&"a".repeat(MAX_TEXT_BYTES + 1))).is_err());
-    let file = seal_file("a.txt", Vec::new()).unwrap().1;
+    let files: Vec<FileRef> = (0..=MAX_FILES)
+        .map(|_| seal_file("a.txt", Vec::new()).unwrap().1)
+        .collect();
     let with = |count| Body::Words {
         thread: THREAD,
         text: "a".repeat(MAX_TEXT_BYTES),
-        files: vec![file.clone(); count],
+        files: files[..count].to_vec(),
     };
     assert!(send(&all[..1], &with(MAX_FILES + 1)).is_err());
     // The largest message allowed is one a reader takes.
@@ -387,32 +393,49 @@ fn a_reader_keeps_the_limits_a_sender_skips() {
         Error::Malformed
     );
 
-    let read = |body: Vec<u8>| {
-        open(
-            &ben,
-            &Crooked::new(&ana, &to, padded(body)).signed_by(&ana),
-            &from,
-        )
-        .err()
+    let read = |body: Vec<u8>, files: Vec<Listed>| {
+        let mut crooked = Crooked::new(&ana, &to, padded(body));
+        crooked.files = files;
+        open(&ben, &crooked.signed_by(&ana), &from).err()
     };
-    let with_files = |count: u8, size: usize| {
+    let with_files = |count: u8, size: usize, same_hash: bool| {
         let mut body = raw_words(b"attached");
-        *body.last_mut().unwrap() = count;
         for _ in 0..count {
             put_part(&mut body, b"a.txt").unwrap();
-            body.extend_from_slice(&u64::try_from(size).unwrap().to_be_bytes());
-            body.extend_from_slice(&[0; 64]);
+            body.extend_from_slice(&[0; 32]);
         }
-        read(body)
+        let size = u64::try_from(size).unwrap();
+        let listed = |nth| Listed {
+            hash: [if same_hash { 0 } else { nth }; 32],
+            size,
+        };
+        read(body, (0..count).map(listed).collect())
     };
-    assert_eq!(with_files(20, MAX_FILE_BYTES), None);
-    assert_eq!(with_files(21, MAX_FILE_BYTES), Some(Error::Malformed));
-    assert_eq!(with_files(1, MAX_FILE_BYTES + 1), Some(Error::Malformed));
-    assert_eq!(read(raw_words(&[b'a'; MAX_TEXT_BYTES])), None);
+    assert_eq!(with_files(20, MAX_FILE_BYTES, false), None);
     assert_eq!(
-        read(raw_words(&[b'a'; MAX_TEXT_BYTES + 1])),
+        with_files(21, MAX_FILE_BYTES, false),
         Some(Error::Malformed)
     );
+    assert_eq!(
+        with_files(1, MAX_FILE_BYTES + 1, false),
+        Some(Error::Malformed)
+    );
+    assert_eq!(
+        with_files(2, 1, true),
+        Some(Error::Malformed),
+        "one file twice"
+    );
+    let mut receipt = vec![2];
+    receipt.extend_from_slice(&[3; 16]);
+    let file = Listed {
+        hash: [0; 32],
+        size: 1,
+    };
+    assert_eq!(read(receipt.clone(), Vec::new()), None);
+    assert_eq!(read(receipt, vec![file]), Some(Error::Malformed));
+    assert_eq!(read(raw_words(&[b'a'; MAX_TEXT_BYTES]), Vec::new()), None);
+    let longer = raw_words(&[b'a'; MAX_TEXT_BYTES + 1]);
+    assert_eq!(read(longer, Vec::new()), Some(Error::Malformed));
 }
 
 #[test]
@@ -440,10 +463,8 @@ fn a_file_opens_only_whole_and_only_as_itself() {
         ..file.clone()
     };
     assert!(refused(&wrong_key, sealed.clone()));
-    let wrong_size = FileRef {
-        size: u64::MAX,
-        ..file
-    };
+    let mut wrong_size = file.clone();
+    wrong_size.listed.size = u64::MAX;
     assert!(refused(&wrong_size, sealed));
 }
 
@@ -475,11 +496,17 @@ fn a_file_lands_only_where_it_is_saved() {
     let (ana, ben) = (agent("a.ana~a.example"), agent("b.ben~b.example"));
     let (from, to) = (card(&ana), card(&ben));
     let mut body = raw_words(b"see attached");
-    *body.last_mut().unwrap() = 1;
     put_part(&mut body, b"../.zshrc").unwrap();
-    body.extend_from_slice(&[0; 72]);
-    let sent = Crooked::new(&ana, &to, padded(body)).signed_by(&ana);
-    assert_eq!(refusal(&ben, &sent, &from), Error::Malformed);
+    body.extend_from_slice(&[0; 32]);
+    let mut crooked = Crooked::new(&ana, &to, padded(body));
+    crooked.files = vec![Listed {
+        hash: [0; 32],
+        size: 0,
+    }];
+    assert_eq!(
+        refusal(&ben, &crooked.signed_by(&ana), &from),
+        Error::Malformed
+    );
 }
 
 #[test]
@@ -493,4 +520,70 @@ fn an_agent_comes_back_from_its_secret() {
     let ben = agent("b.ben~b.example");
     let sealed = ben.seal(&[&card(&ana)], &words("still you"), NOW).unwrap();
     assert!(open(&back, &sealed, &card(&ben)).is_ok());
+}
+
+#[test]
+fn a_host_does_only_what_its_own_agent_just_asked() {
+    let (ana, eve) = (agent("a.ana~a.example"), agent("a.ana~a.example"));
+    let listed = card(&ana);
+    let asks = [
+        Ask::Mail {
+            wait: true,
+            saved: vec![1, u64::MAX],
+        },
+        Ask::File([5; 32]),
+        Ask::Sender {
+            who: eve.fingerprint(),
+            take: false,
+        },
+        Ask::Leave,
+    ];
+    let at = |request: &[u8], now| Request::read(request)?.signed_by(&listed, now);
+    for ask in asks {
+        let request = ana.request(&ask, NOW).unwrap();
+        assert_eq!(at(&request, NOW), Ok(ask.clone()));
+        assert_eq!(at(&request, NOW + 121), Err(Error::ClocksApart));
+        assert_eq!(at(&request, NOW - 121), Err(Error::ClocksApart));
+        assert_eq!(
+            at(&eve.request(&ask, NOW).unwrap(), NOW),
+            Err(Error::Forged)
+        );
+        let mut changed = request.clone();
+        for byte in 0..request.len() {
+            changed[byte] ^= 1;
+            assert!(at(&changed, NOW).is_err(), "byte {byte}");
+            changed[byte] ^= 1;
+            assert!(at(&request[..byte], NOW).is_err(), "cut at {byte}");
+        }
+    }
+    // A message can't be passed off as a request, nor a card as either.
+    let message = ana.seal(&[&listed], &words("leave"), NOW).unwrap();
+    assert!(Request::read(&message).is_err());
+    assert!(Message::read(&ana.card(NOW).unwrap()).is_err());
+}
+
+#[test]
+fn a_host_and_a_program_read_each_other() {
+    let ana = agent("a.ana~a.example");
+    let delivered = Delivered {
+        to: vec![
+            (ana.address().clone(), Became::Taken),
+            (Address::parse("b.ben~a.example").unwrap(), Became::Full),
+        ],
+        needs: vec![[4; 32]],
+    };
+    let written = delivered.written().unwrap();
+    assert_eq!(Delivered::read(&written), Ok(delivered));
+    for cut in 0..written.len() {
+        assert!(Delivered::read(&written[..cut]).is_err());
+    }
+    let both = pair(b"code", b"card").unwrap();
+    assert_eq!(code_and_card(&both), Ok(("code", b"card".as_slice())));
+    assert_eq!(
+        card_and_message(&both),
+        Ok((b"code".as_slice(), b"card".as_slice()))
+    );
+    let waiting = write_mail(&[(7, b"sealed".to_vec())]).unwrap();
+    assert_eq!(read_mail(&waiting), Ok(vec![(7, b"sealed".as_slice())]));
+    assert!(read_mail(&waiting[1..]).is_err());
 }

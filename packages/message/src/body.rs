@@ -4,7 +4,7 @@ use zeroize::Zeroizing;
 
 use crate::bytes::{Reader, put_part};
 use crate::file::MAX_NAME_BYTES;
-use crate::{Error, FileRef, Id, MAX_FILE_BYTES, is_safe_name};
+use crate::{Error, FileRef, Id, Listed, is_safe_name};
 
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_FILES: usize = 20;
@@ -28,6 +28,13 @@ pub enum Body {
 }
 
 impl Body {
+    pub(crate) fn files(&self) -> &[FileRef] {
+        match self {
+            Self::Words { files, .. } => files,
+            Self::GotIt(_) => &[],
+        }
+    }
+
     pub(crate) fn written(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
         let mut out = Zeroizing::new(Vec::new());
         match self {
@@ -39,18 +46,12 @@ impl Body {
                 if text.len() > MAX_TEXT_BYTES {
                     return Err(Error::CantSend("a message can be up to 256 KiB of text"));
                 }
-                if files.len() > MAX_FILES {
-                    return Err(Error::CantSend("a message can have up to 20 files"));
-                }
                 out.push(WORDS);
                 out.extend_from_slice(thread);
                 put_part(&mut out, text.as_bytes())?;
-                out.push(u8::try_from(files.len()).map_err(|_| Error::Crypto)?);
                 for file in files {
                     put_part(&mut out, file.name.as_bytes())?;
-                    out.extend_from_slice(&file.size.to_be_bytes());
                     out.extend_from_slice(file.key.as_ref());
-                    out.extend_from_slice(&file.hash);
                 }
             }
             Self::GotIt(id) => {
@@ -63,15 +64,16 @@ impl Body {
         Ok(out)
     }
 
-    pub(crate) fn read(bytes: &[u8]) -> Result<Self, Error> {
+    /// `listed` is what the message says of its files on the outside, which this has the rest of.
+    pub(crate) fn read(bytes: &[u8], listed: &[Listed]) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let body = match reader.byte()? {
             WORDS => Self::Words {
                 thread: reader.array()?,
                 text: reader.text(MAX_TEXT_BYTES)?.to_owned(),
-                files: files(&mut reader)?,
+                files: files(&mut reader, listed)?,
             },
-            GOT_IT => Self::GotIt(reader.array()?),
+            GOT_IT if listed.is_empty() => Self::GotIt(reader.array()?),
             _ => return Err(Error::Malformed),
         };
         let padding = reader.rest();
@@ -85,24 +87,18 @@ impl Body {
     }
 }
 
-fn files(reader: &mut Reader<'_>) -> Result<Vec<FileRef>, Error> {
-    let count = usize::from(reader.byte()?);
-    if count > MAX_FILES {
-        return Err(Error::Malformed);
-    }
-    (0..count)
-        .map(|_| {
+fn files(reader: &mut Reader<'_>, listed: &[Listed]) -> Result<Vec<FileRef>, Error> {
+    listed
+        .iter()
+        .map(|file| {
             let name = reader.text(MAX_NAME_BYTES)?.to_owned();
-            let size = reader.number()?;
-            let fits = usize::try_from(size).is_ok_and(|size| size <= MAX_FILE_BYTES);
-            if !fits || !is_safe_name(&name) {
+            if !is_safe_name(&name) {
                 return Err(Error::Malformed);
             }
             Ok(FileRef {
                 name,
-                size,
                 key: Zeroizing::new(reader.array()?),
-                hash: reader.array()?,
+                listed: *file,
             })
         })
         .collect()

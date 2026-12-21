@@ -48,11 +48,13 @@ What a host's address book lists for an agent. The agent signs it, so a host can
 | Sender's address and fingerprint | part, 32 | |
 | How many recipients | 1 | 1 to 20, each once |
 | For each: address, fingerprint, sealed key | part, 32, 1168 | |
+| How many files | 1 | Up to 20, each once |
+| For each: hash, size before sealing | 32, 8 | Up to 25 MiB |
 | Commitment | 32 | |
 | Sealed body | part | |
 | Ed25519 and ML-DSA-65 signatures of every byte above | 64, 3309 | |
 
-A host reads everything here but the sealed keys and the body.
+A host reads everything here but the sealed keys and the body. The files are listed so that it can hold a message until they've all arrived, and delete them with it.
 
 **Sealing**
 
@@ -75,14 +77,14 @@ One byte says which kind it is.
 
 | Kind | Fields |
 |---|---|
-| `1`, words | Thread (16 bytes), text (part, up to 256 KiB), how many files (1 byte, up to 20), then each file |
-| `2`, got it | The ID of the message that arrived (16 bytes) |
+| `1`, words | Thread (16 bytes), text (part, up to 256 KiB), then the name (part) and key (32 bytes) of each file listed above, in the same order |
+| `2`, got it | The ID of the message that arrived (16 bytes). It lists no files |
 
 Then zero bytes, as few as make the whole length a multiple of 256, so a host can't tell a short note from a receipt. The first message of a thread picks a random thread ID, and answers carry the same one. A receipt is never sent for a receipt.
 
 ## A file
 
-A file is sealed apart from the message and stored under its hash. In the body, it's its name (part), size (8 bytes), key (32 bytes) and hash (32 bytes).
+A file is sealed apart from the message and stored under its hash.
 
 - Sealed: AES-256-GCM with a new random key, a nonce of 12 zero bytes and the associated data `splint/1 file`. Up to 25 MiB before sealing.
 - Hash: SHA-256 of the sealed bytes.

@@ -29,6 +29,12 @@ impl Address {
         &self.0
     }
 
+    /// Whose agent it is: `ana`, in `research.ana~splint.example`.
+    pub fn person(&self) -> &str {
+        let name = self.0.split_once('~').map_or("", |(name, _)| name);
+        name.split_once('.').map_or("", |(_, person)| person)
+    }
+
     /// Where the agent's mailbox is.
     pub fn domain(&self) -> &str {
         self.0.split_once('~').map_or("", |(_, domain)| domain)
@@ -52,12 +58,13 @@ fn is_label(text: &str, max: usize) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn is_name(text: &str) -> bool {
+/// Whether this can be a person's or an agent's name.
+pub fn is_name(text: &str) -> bool {
     is_label(text, MAX_NAME_LEN)
 }
 
 /// At least two labels, the last with a letter, so an IP address or a bare machine name is never one.
-fn is_domain(text: &str) -> bool {
+pub fn is_domain(text: &str) -> bool {
     let last = text.rsplit('.').next().unwrap_or_default();
     text.len() <= MAX_DOMAIN_LEN
         && text.contains('.')

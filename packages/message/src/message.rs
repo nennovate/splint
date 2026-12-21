@@ -12,7 +12,7 @@ use crate::agent::{SIGNATURES_LEN, derive, same};
 use crate::body::{MAX_FILES, MAX_TEXT_BYTES};
 use crate::bytes::{Reader, put_part};
 use crate::file::{MAX_NAME_BYTES, once};
-use crate::{Address, Agent, Body, Card, Error, Fingerprint, Id, new_id};
+use crate::{Address, Agent, Body, Card, Error, Fingerprint, Id, Listed, MAX_FILE_BYTES, new_id};
 
 pub const MAX_RECIPIENTS: usize = 20;
 /// The oldest a message can be, so a reader needs to remember only this far back to know a repeat.
@@ -21,11 +21,12 @@ pub const MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 pub const MAX_AHEAD_SECS: u64 = 120;
 const ENCAPPED_LEN: usize = 1120;
 const SEALED_KEY_LEN: usize = ENCAPPED_LEN + 32 + 16;
-const MAX_BODY_BYTES: usize = MAX_TEXT_BYTES + MAX_FILES * (MAX_NAME_BYTES + 80) + 512;
+const MAX_BODY_BYTES: usize = MAX_TEXT_BYTES + MAX_FILES * (MAX_NAME_BYTES + 36) + 512;
 /// No message is longer, so a host needs to read no further.
 pub const MAX_MESSAGE_BYTES: usize = MAX_BODY_BYTES
     + SIGNATURES_LEN
     + (MAX_RECIPIENTS + 1) * (MAX_ADDRESS_LEN + 40 + SEALED_KEY_LEN)
+    + MAX_FILES * 40
     + 128;
 const MESSAGE: &str = "splint/1 message";
 const KEY: &str = "splint/1 key";
@@ -45,6 +46,7 @@ pub struct Message<'a> {
     start: &'a [u8],
     /// From the start to the commitment.
     head: &'a [u8],
+    files: Vec<Listed>,
     commitment: [u8; 32],
     body: &'a [u8],
     /// Everything the signatures cover.
@@ -95,6 +97,19 @@ impl<'a> Message<'a> {
                 sealed: reader.take(SEALED_KEY_LEN)?,
             });
         }
+        let count = usize::from(reader.byte()?);
+        if count > MAX_FILES {
+            return Err(Error::Malformed);
+        }
+        let mut files: Vec<Listed> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (hash, size) = (reader.array()?, reader.number()?);
+            let fits = usize::try_from(size).is_ok_and(|size| size <= MAX_FILE_BYTES);
+            if !fits || files.iter().any(|one| one.hash == hash) {
+                return Err(Error::Malformed);
+            }
+            files.push(Listed { hash, size });
+        }
         let commitment = reader.array()?;
         let head = reader.so_far();
         let body = reader.part(MAX_BODY_BYTES)?;
@@ -109,6 +124,7 @@ impl<'a> Message<'a> {
             to,
             start,
             head,
+            files,
             commitment,
             body,
             above,
@@ -132,8 +148,18 @@ impl<'a> Message<'a> {
         self.fingerprint
     }
 
-    pub fn to(&self) -> impl Iterator<Item = &Address> {
-        self.to.iter().map(|one| &one.address)
+    /// Everyone it went to, and which keys it was sealed to.
+    pub fn to(&self) -> impl Iterator<Item = (&Address, Fingerprint)> {
+        self.to.iter().map(|one| (&one.address, one.fingerprint))
+    }
+
+    pub fn files(&self) -> &[Listed] {
+        &self.files
+    }
+
+    /// How long the sealed body is.
+    pub fn body_len(&self) -> usize {
+        self.body.len()
     }
 
     /// Whether `card`'s agent sent exactly this. A host can ask too, for a sender its mailbox knows.
@@ -144,7 +170,8 @@ impl<'a> Message<'a> {
         card.check(self.above, self.signatures)
     }
 
-    fn is_timely(&self, now: u64) -> Result<(), Error> {
+    /// Whether it was sent within [`MAX_AGE_SECS`].
+    pub fn is_timely(&self, now: u64) -> Result<(), Error> {
         if self.sent > now.saturating_add(MAX_AHEAD_SECS) {
             Err(Error::FromTheFuture)
         } else if self.sent < now.saturating_sub(MAX_AGE_SECS) {
@@ -207,6 +234,15 @@ impl Agent {
             out.extend_from_slice(&encapped.to_bytes());
             out.extend_from_slice(&sealed);
         }
+        let files = body.files();
+        if files.len() > MAX_FILES {
+            return Err(Error::CantSend("a message can have up to 20 files"));
+        }
+        out.push(u8::try_from(files.len()).map_err(|_| Error::Crypto)?);
+        for file in files {
+            out.extend_from_slice(&file.listed.hash);
+            out.extend_from_slice(&file.listed.size.to_be_bytes());
+        }
         out.extend_from_slice(derive(secret.as_ref(), COMMITMENT).as_ref());
         let mut sealed = body.written()?.to_vec();
         let (key, nonce) = once(derive(secret.as_ref(), BODY).as_ref())?;
@@ -255,8 +291,8 @@ impl Agent {
             id: message.id,
             sent: message.sent,
             from: message.from.clone(),
-            to: message.to().cloned().collect(),
-            body: Body::read(body)?,
+            to: message.to.iter().map(|one| one.address.clone()).collect(),
+            body: Body::read(body, &message.files)?,
         })
     }
 }

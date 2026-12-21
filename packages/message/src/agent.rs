@@ -53,6 +53,10 @@ impl Fingerprint {
             .map_err(|_| Error::Crypto)
     }
 
+    pub fn to_bytes(self) -> [u8; 32] {
+        self.0
+    }
+
     /// As a link ends in it.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let bytes = URL_SAFE_NO_PAD.decode(text).map_err(|_| Error::Malformed)?;

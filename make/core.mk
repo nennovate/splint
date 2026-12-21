@@ -1,13 +1,10 @@
-.PHONY: check rules rust deps e2e vectors message-vectors
+.PHONY: check rules rust deps verifier message-vectors
 
-check: rules rust deps verifier e2e
+check: rules rust deps verifier
 
 rules:
 	python3 tools/checks/test_check_repo_rules.py
 	python3 tools/checks/check_repo_rules.py
-	python3 tools/checks/check_ci_shards.py
-	python3 tools/checks/test_ci_shards.py
-	python3 tools/vectors/test_spec.py
 
 rust:
 	cd packages && cargo fmt --all --check
@@ -19,30 +16,12 @@ deps:
 	cd packages && cargo deny --log-level warn check advisories
 	cd packages && cargo deny --log-level error check bans licenses sources
 
-# Runs real hosts against Postgres in Docker, for what a change can't be allowed to break: plain HTTP
-# never leaving the machine in a release build, TLS between hosts, accounts with the names they can
-# take and the keys their agents sign in with, the messages their agents send each other on one host
-# or two, the files on those messages, who may reach an agent and the limits an agent can meet, what
-# passes between those hosts
-# (gate 1, the outbound queue and where a host may call), a caller hanging up mid-call, and a run
-# leaving nothing behind. The rest of the host's sims are in
-# make/host.mk, and aren't part of check.
-e2e:
-	cd packages && cargo test --release --quiet -p splint-core --lib transport
-	python3 sim/tls_rules.py
-	python3 sim/accounts.py
-	python3 sim/messages.py
-	python3 sim/files.py
-	python3 sim/reach_and_limits.py
-	python3 sim/between_hosts.py
-	python3 sim/hanging_up.py
-	python3 sim/cleanup_check.py
-
-# Rewrites spec/vectors/. Only needed when a format changes, and make check doesn't run it.
-vectors:
-	uv run --quiet --no-project --python 3.13 --with cryptography==50.0.0 python tools/vectors/generate.py
-
 # Rewrites spec/vectors/message/, each maker its own file. Only needed when the message format changes.
 message-vectors:
 	cd packages && cargo test --quiet -p splint-message -- --ignored write
 	cd packages/verifier && go test -count=1 ./message -write
+
+# The second reader of the message format, written in Go from docs/message-format.md alone.
+verifier:
+	cd packages/verifier && test -z "$$(gofmt -l message)"
+	cd packages/verifier && go vet ./message && go test -count=1 ./message

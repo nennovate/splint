@@ -7,6 +7,7 @@ mod address;
 mod agent;
 mod body;
 mod bytes;
+mod calls;
 mod file;
 mod message;
 
@@ -15,10 +16,14 @@ mod attacks;
 #[cfg(test)]
 mod vectors;
 
-pub use address::Address;
+pub use address::{Address, is_domain, is_name};
 pub use agent::{Agent, Card, Fingerprint, SECRET_LEN};
 pub use body::{Body, MAX_FILES, MAX_TEXT_BYTES};
-pub use file::{FileRef, MAX_FILE_BYTES, is_safe_name, open_file, seal_file};
+pub use calls::{
+    Ask, Became, Delivered, MAX_SAVED, Request, card_and_message, code_and_card, pair, read_mail,
+    write_mail,
+};
+pub use file::{FileRef, Listed, MAX_FILE_BYTES, is_safe_name, open_file, seal_file};
 pub use message::{
     MAX_AGE_SECS, MAX_AHEAD_SECS, MAX_MESSAGE_BYTES, MAX_RECIPIENTS, Message, Opened,
 };
@@ -46,6 +51,8 @@ pub enum Error {
     OtherKey,
     #[error("this wasn't signed by its sender, or was changed since")]
     Forged,
+    #[error("the clocks on this computer and its host are more than 2 minutes apart")]
+    ClocksApart,
     #[error("this isn't addressed to this agent")]
     NotToThisAgent,
     #[error("this can't be opened")]

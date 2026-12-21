@@ -51,12 +51,12 @@ type Card struct {
 	xwing       hpke.PublicKey
 }
 
-// File is what a message says of one.
+// File is what a message says of one: its hash and size on the outside, and the rest inside.
 type File struct {
-	Name string
-	Size uint64
-	Key  [32]byte
 	Hash [32]byte
+	Size uint64
+	Name string
+	Key  [32]byte
 }
 
 // Body is words when GotIt is nil, and otherwise a receipt for that message.
@@ -238,10 +238,8 @@ func (b *Body) written() []byte {
 		out = append([]byte{2}, b.GotIt[:]...)
 	} else {
 		out = part(append([]byte{1}, b.Thread[:]...), []byte(b.Text))
-		out = append(out, byte(len(b.Files)))
 		for _, file := range b.Files {
-			out = binary.BigEndian.AppendUint64(part(out, []byte(file.Name)), file.Size)
-			out = append(append(out, file.Key[:]...), file.Hash[:]...)
+			out = append(part(out, []byte(file.Name)), file.Key[:]...)
 		}
 	}
 	return append(out, make([]byte, (256-len(out)%256)%256)...)
@@ -265,6 +263,10 @@ func (a *Agent) Seal(to []*Card, body *Body, now uint64) ([]byte, error) {
 			return nil, err
 		}
 		out = append(append(part(out, []byte(card.Address)), card.Fingerprint[:]...), sealed...)
+	}
+	out = append(out, byte(len(body.Files)))
+	for _, file := range body.Files {
+		out = binary.BigEndian.AppendUint64(append(out, file.Hash[:]...), file.Size)
 	}
 	out = append(out, derive(secret, "splint/1 commitment")...)
 	gcm, nonce := once(derive(secret, "splint/1 body"))
@@ -291,6 +293,15 @@ func (a *Agent) Open(message []byte, from *Card, now uint64) ([16]byte, *Body, e
 			sealed = key
 		}
 	}
+	files := make([]File, r.number(1))
+	r.bad = r.bad || len(files) > 20
+	listed := map[[32]byte]bool{}
+	for nth := range files {
+		copy(files[nth].Hash[:], r.take(32))
+		files[nth].Size = r.number(8)
+		r.bad = r.bad || files[nth].Size > maxFile || listed[files[nth].Hash]
+		listed[files[nth].Hash] = true
+	}
 	commitment := r.take(32)
 	head := message[:r.at]
 	body := r.part(len(message))
@@ -313,29 +324,28 @@ func (a *Agent) Open(message []byte, from *Card, now uint64) ([16]byte, *Body, e
 	if err != nil {
 		return id, nil, err
 	}
-	read, err := readBody(opened)
+	read, err := readBody(opened, files)
 	return id, read, err
 }
 
-func readBody(body []byte) (*Body, error) {
+func readBody(body []byte, files []File) (*Body, error) {
 	r := &reader{whole: body}
 	read := &Body{}
 	switch r.number(1) {
 	case 1:
 		copy(read.Thread[:], r.take(16))
 		read.Text = string(r.part(maxText))
-		count := int(r.number(1))
-		r.bad = r.bad || !utf8.ValidString(read.Text) || count > 20
-		for range count {
-			file := File{Name: string(r.part(255)), Size: r.number(8)}
+		r.bad = r.bad || !utf8.ValidString(read.Text)
+		for _, file := range files {
+			file.Name = string(r.part(255))
 			copy(file.Key[:], r.take(32))
-			copy(file.Hash[:], r.take(32))
-			r.bad = r.bad || !isSafeName(file.Name) || file.Size > maxFile
+			r.bad = r.bad || !isSafeName(file.Name)
 			read.Files = append(read.Files, file)
 		}
 	case 2:
 		read.GotIt = new([16]byte)
 		copy(read.GotIt[:], r.take(16))
+		r.bad = r.bad || len(files) > 0
 	default:
 		return nil, errRefused
 	}
