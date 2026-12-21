@@ -164,6 +164,9 @@ impl Splint {
         if let (Some(warning), Some(answer)) = (warning, answer.as_object_mut()) {
             answer.insert("warning".into(), warning.into());
         }
+        if let (Some(me), Some(answer)) = (self.me()?, answer.as_object_mut()) {
+            self.show_kin(me.address(), answer)?;
+        }
         Ok(answer)
     }
 

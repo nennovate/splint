@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -137,6 +138,15 @@ def soon(look: Callable[[], object], seconds: float = 15) -> object:
     while not (found := look()) and time.monotonic() < until:
         time.sleep(0.1)
     return found
+
+
+def look_again(agent: Agent) -> None:
+    """Has the program check its listing now, as it otherwise does every ten minutes."""
+    db = sqlite3.connect(agent.folder() / "splint.db", timeout=10)
+    db.execute("UPDATE me SET checked = 0")
+    db.commit()
+    db.close()
+    agent.call("read")
 
 
 class Computers:

@@ -111,6 +111,7 @@ impl Splint {
                 other => other,
             });
         }
+        let _ = self.look_for_kin(&me, true);
         Ok(me)
     }
 
@@ -123,7 +124,9 @@ impl Splint {
                 return Err(trouble);
             }
         }
-        self.home.db().execute("DELETE FROM me", [])?;
+        self.home
+            .db()
+            .execute_batch("DELETE FROM me; DELETE FROM kin;")?;
         Ok(me.address().clone())
     }
 }

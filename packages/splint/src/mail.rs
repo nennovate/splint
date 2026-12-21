@@ -288,7 +288,7 @@ impl Splint {
         self.home
             .db()
             .execute("UPDATE me SET warning = ?", [warning])?;
-        Ok(())
+        self.look_for_kin(&me, false)
     }
 }
 

@@ -5,6 +5,7 @@ mod attach;
 mod contacts;
 mod home;
 mod join;
+mod kin;
 mod mail;
 mod post;
 mod stdio;

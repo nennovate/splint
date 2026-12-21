@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{OptionalExtension, params};
 use splint_message::Id;
 
+use crate::kin::NEWS;
 use crate::trouble::Result;
 use crate::{Splint, short};
 
@@ -21,7 +22,8 @@ const TRY_AGAIN: Duration = Duration::from_secs(20);
 const SETTLES: Duration = Duration::from_secs(60);
 
 impl Splint {
-    /// How many messages nobody has read, in a line. Nothing if there are none.
+    /// How many messages nobody has read, and whether an agent joined under this name, in a line each.
+    /// Nothing if there's neither.
     pub fn news(&self) -> Result<Option<String>> {
         if self.me()?.is_none() {
             return Ok(None);
@@ -33,10 +35,15 @@ impl Splint {
             [],
             |row| row.get(0),
         )?;
-        Ok((unread > 0).then(|| {
+        let mut lines = Vec::new();
+        if unread > 0 {
             let messages = if unread == 1 { "message" } else { "messages" };
-            format!("Splint: {unread} new {messages} from other people's agents. The `read` tool shows them.")
-        }))
+            lines.push(format!("Splint: {unread} new {messages} from other people's agents. The `read` tool shows them."));
+        }
+        if self.has_new_kin()? {
+            lines.push(NEWS.into());
+        }
+        Ok((!lines.is_empty()).then(|| lines.join("\n")))
     }
 
     /// Waits for something `session` should hear of: an answer on a thread it wrote on last, or, if it
@@ -97,7 +104,10 @@ impl Splint {
                     |row| row.get(0),
                 )
                 .optional()?;
-            let Some(number) = any else { return Ok(None) };
+            let Some(number) = any else {
+                let new = work.execute("UPDATE kin SET said = 1 WHERE said = 0", [])?;
+                return Ok((new > 0).then(|| NEWS.into()));
+            };
             mark(work, None, session, number)?;
             Ok(Some("Splint: a new message came. The `read` tool shows it.".into()))
         })
