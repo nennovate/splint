@@ -1,11 +1,13 @@
 //! Who this agent knows, by the keys they had when it first met them.
 //!
 //! The first card seen for an address is the one used from then on, and nothing changes it: no host,
-//! no link and no tool. An agent with other keys is another agent, with an address of its own.
+//! no link and no tool. An agent with other keys is another agent, with an address of its own. The ones
+//! on this computer are in `here.rs`.
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use splint_message::{Address, Ask, Card, Fingerprint, read_addresses};
+use splint_message::{Address, Ask, Card, Fingerprint, is_name, read_addresses};
 
+use crate::here::{HERE, address_here, is_here, seen};
 use crate::trouble::{Result, Trouble};
 use crate::{Splint, now};
 
@@ -20,14 +22,19 @@ pub struct Contact {
     pub standing: i64,
 }
 
-/// What someone typed to name an agent: its address, or the link its person shared.
+/// What someone typed to name an agent: its address, the link its person shared, or only its name if
+/// it's on this computer.
 pub fn parse(who: &str) -> Result<(Address, Option<Fingerprint>)> {
     let who = who.trim();
     let not_one = || {
         Trouble::say(
-            "that isn't an address like research.ana~splint.example, or a link to an agent",
+            "that isn't an address like research.ana~splint.example, a link to an agent, or the name of \
+             one on this computer",
         )
     };
+    if is_name(who) {
+        return Ok((address_here(who)?, None));
+    }
     let Some(link) = who.strip_prefix("https://") else {
         return Ok((Address::parse(who).map_err(|_| not_one())?, None));
     };
@@ -68,6 +75,15 @@ impl Splint {
     /// The contact `who` names, met now if they weren't before.
     pub fn meet(&self, who: &str) -> Result<Contact> {
         let (address, fingerprint) = parse(who)?;
+        if is_here(&address) {
+            return self.meet_here(&address)?.ok_or_else(|| {
+                Trouble::say(format!(
+                    "no agent called {} uses Splint on this computer. `find` shows who does",
+                    seen(address.as_str())
+                ))
+            });
+        }
+        self.joined()?;
         let as_named = |card: &Card| {
             if fingerprint.is_none_or(|named| named == card.fingerprint()) {
                 return Ok(());
@@ -124,7 +140,9 @@ impl Splint {
         let address = contact.card.address();
         self.home
             .change(|work| stand(work, address, if undo { MET } else { BLOCKED }))?;
-        self.tell_host()?;
+        if !is_here(address) {
+            self.tell_host()?;
+        }
         Ok(address.clone())
     }
 
@@ -135,9 +153,10 @@ impl Splint {
         let waiting: Vec<([u8; 32], i64)> = {
             let db = self.home.db();
             let mut news = db.prepare(
-                "SELECT fingerprint, standing FROM contacts WHERE told <> standing LIMIT 200",
+                "SELECT fingerprint, standing FROM contacts
+                 WHERE told <> standing AND address NOT LIKE '%~' || ? LIMIT 200",
             )?;
-            news.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            news.query_map([HERE], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
         for (fingerprint, standing) in waiting {

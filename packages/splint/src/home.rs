@@ -1,4 +1,4 @@
-//! What one agent keeps on this computer: its secret, its contacts and every message it has sent or
+//! What one agent keeps on this computer: its secrets, its contacts and every message it has sent or
 //! got, in one folder only this account can open.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -6,6 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::sleep;
 use std::time::Duration;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -16,6 +17,7 @@ const VERSION: i64 = 1;
 const TABLES: &str = "
 CREATE TABLE me (one INTEGER PRIMARY KEY CHECK (one = 1), address TEXT NOT NULL, secret BLOB NOT NULL,
     checked INTEGER NOT NULL, warning TEXT) STRICT;
+CREATE TABLE here (one INTEGER PRIMARY KEY CHECK (one = 1), secret BLOB NOT NULL) STRICT;
 CREATE TABLE contacts (address TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, card BLOB NOT NULL,
     standing INTEGER NOT NULL, told INTEGER NOT NULL, since INTEGER NOT NULL, changed INTEGER NOT NULL)
     STRICT, WITHOUT ROWID;
@@ -44,10 +46,7 @@ pub struct Home {
 
 impl Home {
     pub fn open(folder: &Path) -> Result<Self> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
+        make_folder(folder)?;
         let path = folder.join("splint.db");
         // Made before the database opens it, as its other files take their permissions from it.
         OpenOptions::new()
@@ -78,6 +77,15 @@ impl Home {
         })
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The folder of the agent called `name` on this computer.
+    pub fn next_to(&self, name: &str) -> PathBuf {
+        self.folder.with_file_name(name)
+    }
+
     pub fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -106,28 +114,48 @@ impl Home {
         }
     }
 
+    /// The same turn, waited for as long as another program needs to save a message or two.
+    pub fn turn_soon(&self, at: &str) -> Result<Option<File>> {
+        for _ in 0..100 {
+            if let Some(turn) = self.turn(at)? {
+                return Ok(Some(turn));
+            }
+            sleep(Duration::from_millis(30));
+        }
+        Ok(None)
+    }
+
     /// Saves the `nth` file of a message, in a folder of the message's own, and says where. Its name on
     /// disk is a number, as someone else picked its real one, and only the kind of file is kept from it.
     /// Trying the same message again writes over what a stopped try left.
     pub fn save(&self, message: &str, nth: usize, name: &str, bytes: &[u8]) -> Result<PathBuf> {
         let folder = self.folder.join("files").join(message);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder)?;
+        make_folder(&folder)?;
         let kind = name.rsplit_once('.').map(|(_, kind)| kind);
         let kind = kind.filter(|kind| {
             (1..=10).contains(&kind.len()) && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
         });
-        let path = folder.join(kind.map_or(nth.to_string(), |kind| format!("{nth}.{kind}")));
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(path)
+        let name = kind.map_or(nth.to_string(), |kind| format!("{nth}.{kind}"));
+        put(&folder, &name, bytes)?;
+        Ok(folder.join(name))
     }
+}
+
+/// A folder only this account can open.
+pub fn make_folder(at: &Path) -> Result<()> {
+    Ok(DirBuilder::new().recursive(true).mode(0o700).create(at)?)
+}
+
+/// Writes a file that others only ever see whole.
+pub fn put(folder: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let new = folder.join(format!(".{}-{name}", std::process::id()));
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(fs::rename(new, folder.join(name))?)
 }

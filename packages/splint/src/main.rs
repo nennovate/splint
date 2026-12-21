@@ -3,6 +3,7 @@
 
 mod attach;
 mod contacts;
+mod here;
 mod home;
 mod join;
 mod kin;
@@ -17,7 +18,7 @@ mod web;
 use std::env;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -26,6 +27,7 @@ use serde_json::Value;
 use splint_message::{Id, is_name};
 
 use crate::home::Home;
+use crate::mail::Waiting;
 use crate::trouble::{Result, Trouble};
 use crate::web::{ANSWERED, Web};
 
@@ -52,6 +54,7 @@ pub struct Splint {
     session: Option<String>,
     /// The last message left at the host for now, and when it was.
     skipped: Mutex<Option<(u64, Instant)>>,
+    waiting: Mutex<Waiting>,
 }
 
 pub fn now() -> u64 {
@@ -73,7 +76,7 @@ pub fn thread_id(text: &str) -> Result<Id> {
         .ok_or_else(|| Trouble::say("that isn't a thread. `read` shows them"))
 }
 
-fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Splint> {
+fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Arc<Splint>> {
     if !is_name(name) {
         return Err(Trouble::say(
             "a name is up to 32 lowercase letters, digits and hyphens",
@@ -81,13 +84,16 @@ fn open(name: &str, session: Option<String>, patience: Duration) -> Result<Splin
     }
     let home = env::home_dir()
         .ok_or_else(|| Trouble::say("this account has no home folder to keep keys in"))?;
-    Ok(Splint {
+    let splint = Splint {
         name: name.to_owned(),
         home: Home::open(&home.join(".splint").join("v1").join(name))?,
         web: Web::new(patience),
         session: session.filter(|session| !session.is_empty()),
         skipped: Mutex::default(),
-    })
+        waiting: Mutex::default(),
+    };
+    splint.show_up()?;
+    Ok(Arc::new(splint))
 }
 
 /// The session a hook is for, from what it's given.
@@ -103,7 +109,7 @@ fn run(args: &[&str]) -> Result<ExitCode> {
     match args {
         ["agent", name] => {
             let splint = open(name, env::var("SPLINT_SESSION").ok(), ANSWERED)?;
-            stdio::serve(splint, env::current_dir()?)?;
+            stdio::serve(&splint, env::current_dir()?)?;
         }
         // A session's hooks run these two. What goes wrong here is nothing for it to stop over, and it
         // hears of it from the tools.

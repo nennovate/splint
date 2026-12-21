@@ -5,6 +5,7 @@
 
 use std::os::unix::process::parent_id;
 use std::process::exit;
+use std::sync::Arc;
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
@@ -25,9 +26,6 @@ impl Splint {
     /// How many messages nobody has read, and whether an agent joined under this name, in a line each.
     /// Nothing if there's neither.
     pub fn news(&self) -> Result<Option<String>> {
-        if self.me()?.is_none() {
-            return Ok(None);
-        }
         // What's saved already is worth saying, even when the host can't be reached.
         let _ = self.catch_up();
         let unread: u64 = self.home.db().query_row(
@@ -48,8 +46,8 @@ impl Splint {
 
     /// Waits for something `session` should hear of: an answer on a thread it wrote on last, or, if it
     /// used `wait`, anything. Nothing if there's nothing to wait for, or it's being waited for already.
-    pub fn wake(&self, session: &str) -> Result<Option<String>> {
-        if !is_file_name(session) || self.me()?.is_none() || !self.expects(session)? {
+    pub fn wake(self: &Arc<Self>, session: &str) -> Result<Option<String>> {
+        if !is_file_name(session) || !self.expects(session)? {
             return Ok(None);
         }
         let Some(_turn) = self.home.turn(&format!("wake-{session}.lock"))? else {
@@ -61,7 +59,7 @@ impl Splint {
             match self.watch(Instant::now() + SETTLES, || self.heard(session)) {
                 Ok(None) => {}
                 Ok(heard) => return Ok(heard),
-                // The line dropped, or the host is restarting.
+                // The disk is full, say, which can pass.
                 Err(_) => sleep(TRY_AGAIN),
             }
             self.settle();
