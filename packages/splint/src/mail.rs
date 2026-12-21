@@ -1,5 +1,6 @@
 //! Getting mail: it's fetched, checked, opened and saved here, and only then does the host forget it.
 
+use std::fs::{self, File};
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
@@ -134,10 +135,18 @@ impl Splint {
     /// hasn't been told, what's in the outbox, and a look at its own listing. One program here does it at
     /// a time, and what fails is tried again the next.
     pub fn settle(&self) {
-        if let Ok(Some(_turn)) = self.home.turn("settle.lock") {
+        // Left before the turn is tried for, so that one who's at it already sees there's more to do.
+        let asked = self.home.folder().join("settle.asked");
+        let _ = File::create(&asked);
+        while let Ok(Some(turn)) = self.home.turn("settle.lock") {
+            let _ = fs::remove_file(&asked);
             let _ = self.tell_host();
             let _ = self.flush(None);
             let _ = self.check_listing();
+            drop(turn);
+            if !asked.exists() {
+                return;
+            }
         }
     }
 

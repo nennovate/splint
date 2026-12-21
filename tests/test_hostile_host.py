@@ -145,6 +145,29 @@ class HostileHost(unittest.TestCase):
         self.assertEqual(len(asked), 1)
         self.assertEqual(self.shown(), ["Only once"])
 
+    def test_what_is_queued_while_a_program_sends_goes_too(self) -> None:
+        # Her program tells Ben each message arrived, and it's still busy with one as she reads the next.
+        # She does nothing after that, so what it leaves then would wait until she's back.
+        her = Agent(self.ana.computer, {**self.all.at, "b.example": self.between.port}, session="s2")
+        self.all.agents.append(her)
+        told = []
+
+        def lie(method, path, body, status, answer):
+            if path == "/v1/messages":
+                told.append(path)
+                time.sleep(1.5)
+            return status, answer
+
+        self.between.lie = lie
+        to = lambda text: self.ben.call("send", to=["notes.ana~a.example"], text=text)
+        to("One")
+        her.call("read")
+        self.assertTrue(soon(lambda: told))
+        thread = to("Two")["thread"]
+        self.assertEqual([one["they_wrote"] for one in her.call("read")["new"]], ["Two"])
+        state = lambda: self.ben.call("read", thread=thread)["messages"][-1]["to"]
+        self.assertTrue(soon(lambda: state() == {"notes.ana~a.example": "arrived"}, 8), state())
+
     def test_a_changed_message_is_never_shown(self) -> None:
         def lie(method, path, body, status, answer):
             if not is_mail(path, body):
