@@ -6,6 +6,7 @@
 //! keys are whose, as only this account can write in them, and it could read every key there anyway.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -166,20 +167,29 @@ impl Splint {
         let me = self.here()?;
         let mut wrong = None;
         for path in messages_in(&folder)? {
-            let bytes = fs::read(&path)?;
-            let file = |listed: &Listed| Ok(fs::read(folder.join(called(&listed.hash)))?);
-            // One that can't be taken in as it is never will be. If this computer can't save it right
-            // now, that's another matter, and the ones after it still come.
-            if let Err(trouble) = self.take_in(&me, &bytes, &file, Instant::now()) {
+            // The ones after it still come.
+            if let Err(trouble) = self.pick_up(&me, &folder, &path) {
                 wrong = Some(trouble);
-                continue;
-            }
-            fs::remove_file(&path)?;
-            for listed in Message::read(&bytes).iter().flat_map(Message::files) {
-                let _ = fs::remove_file(folder.join(called(&listed.hash)));
             }
         }
         wrong.map_or(Ok(()), Err)
+    }
+
+    /// Takes in one message. It's gone after that, as one that can't be opened as it is never will be.
+    /// If this computer can't read or save it right now, it stays.
+    fn pick_up(&self, me: &Agent, folder: &Path, message: &Path) -> Result<()> {
+        let bytes = fs::read(message)?;
+        let file = |listed: &Listed| match fs::read(folder.join(called(&listed.hash))) {
+            // Nothing isn't what was listed, so the message is dropped.
+            Err(wrong) if wrong.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            read => Ok(read?),
+        };
+        self.take_in(me, &bytes, &file, Instant::now())?;
+        fs::remove_file(message)?;
+        for listed in Message::read(&bytes).iter().flat_map(Message::files) {
+            let _ = fs::remove_file(folder.join(called(&listed.hash)));
+        }
+        Ok(())
     }
 }
 

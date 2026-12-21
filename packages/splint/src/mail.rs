@@ -51,8 +51,10 @@ pub struct Waiting {
 impl Splint {
     /// Takes in what's waiting, from agents on this computer and at the host.
     pub fn catch_up(&self) -> Result<()> {
-        self.look_in()?;
-        self.me()?.map_or(Ok(()), |me| self.fetch(&me, false))
+        // One of the two going wrong doesn't hold up the other.
+        let here = self.look_in();
+        self.me()?.map_or(Ok(()), |me| self.fetch(&me, false))?;
+        here
     }
 
     /// What `look` finds, now or as mail comes in, up to `until`.
@@ -65,10 +67,11 @@ impl Splint {
             self.wait_for_host(until);
         }
         loop {
-            self.look_in()?;
+            let here = self.look_in();
             if let Some(found) = look()? {
                 return Ok(Some(found));
             }
+            here?;
             if Instant::now() >= until {
                 return Ok(None);
             }

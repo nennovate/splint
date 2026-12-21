@@ -111,6 +111,28 @@ class OneComputer(unittest.TestCase):
         desk.call("send", to=["helper"], text="Three")
         self.assertEqual([one["they_wrote"] for one in helper.call("read")["new"]], ["Three"])
 
+    def test_a_broken_one_stops_nothing(self) -> None:
+        self.all.host("a.example")
+        self.all.host("b.example")
+        desk, helper = self.two()
+        link = helper.call("join", code=self.all.hosts["a.example"].invite("ana"))["link"]
+        ben = self.all.joined("ben", "b.example")
+        (desk.project / "plan.txt").write_text("Bay 4")
+        desk.call("send", to=["helper"], text="Its file goes missing", files=["plan.txt"])
+        into = helper.folder() / "in"
+        [file] = [one for one in into.iterdir() if one.suffix != ".message"]
+        file.unlink()
+        (into / "0.message").mkdir()
+        (into / "1.message").write_bytes(b"nonsense")
+        desk.call("send", to=["helper"], text="From here")
+        ben.call("send", to=[link], text="From elsewhere")
+        answer = helper.call("read")
+        self.assertEqual({one["they_wrote"] for one in answer["new"]}, {"From here", "From elsewhere"})
+        self.assertIn("trouble", answer)
+        (into / "0.message").rmdir()
+        self.assertNotIn("trouble", helper.call("read"))
+        self.assertEqual(list(into.iterdir()), [])
+
     def test_one_can_be_blocked(self) -> None:
         desk, helper = self.two()
         self.assertEqual(helper.call("block", who="desk"), {"blocked": "desk"})
