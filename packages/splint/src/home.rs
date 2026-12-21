@@ -2,7 +2,7 @@
 //! got, in one folder only this account can open.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -52,12 +52,17 @@ impl Home {
     pub fn open(folder: &Path) -> Result<Self> {
         make_folder(folder)?;
         let path = folder.join("splint.db");
-        // Made before the database opens it, as its other files take their permissions from it.
-        OpenOptions::new()
-            .create(true)
-            .append(true)
+        // Made before the database opens it, as its other files take their permissions from it. One that's
+        // there is left alone, as closing it here would end this program's locks on it.
+        let made = OpenOptions::new()
+            .create_new(true)
+            .write(true)
             .mode(0o600)
-            .open(&path)?;
+            .open(&path);
+        made.map(drop).or_else(|error| match error.kind() {
+            ErrorKind::AlreadyExists => Ok(()),
+            _ => Err(error),
+        })?;
         let mut db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(20))?;
         db.execute_batch(

@@ -1,6 +1,7 @@
 """Two people's agents on two computers, at two hosts."""
 
 import base64
+import fcntl
 import json
 import os
 import stat
@@ -104,6 +105,14 @@ class TwoComputers(unittest.TestCase):
         ben.call("read")
         for path in [ben.folder(), *ben.folder().rglob("*")]:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0, path)
+
+    def test_no_other_program_takes_its_database_for_unused(self) -> None:
+        # One that did, such as a backup tool, would tidy away the file this one is still writing to. The
+        # lock that stops it is lost if the program so much as closes that file a second time.
+        ana, _ = self.pair()
+        self.all.agent("ana").call("find")
+        with open(ana.folder() / "splint.db", "r+b") as db, self.assertRaises(BlockingIOError):
+            fcntl.lockf(db, fcntl.LOCK_EX | fcntl.LOCK_NB, 510, 0x40000002)
 
     def test_three_people_on_one_thread(self) -> None:
         ana, ben = self.pair()

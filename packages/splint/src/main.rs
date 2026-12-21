@@ -33,7 +33,7 @@ use crate::home::Home;
 use crate::mail::Waiting;
 use crate::tools::list;
 use crate::trouble::{Result, Trouble};
-use crate::web::{ANSWERED, Web};
+use crate::web::Web;
 
 const USAGE: &str = "\
 splint agent <name>                  give an agent its tools, over standard input and output
@@ -48,9 +48,8 @@ SPLINT_SESSION is the session it's in, so that an answer comes back to the one t
 ";
 /// Tells the program that ran `wake` to give the session what was said.
 const WOKEN: u8 = 2;
-/// How long each call can take while a session starts. All of them together get twice that, as some
-/// apps give up on a server that hasn't answered in 10 seconds.
-const HURRIED: Duration = Duration::from_secs(3);
+/// How long a session's start waits for news. Some apps give up on a server that takes 10 seconds.
+const HURRIED: Duration = Duration::from_secs(5);
 
 /// One agent, on this computer.
 pub struct Splint {
@@ -70,7 +69,7 @@ impl Splint {
         Self {
             name: name.to_owned(),
             home: Home::open(&env::temp_dir().join(folder)).unwrap(),
-            web: Web::new(Duration::from_secs(1)),
+            web: Web::new(),
             skipped: Mutex::default(),
             waiting: Mutex::default(),
         }
@@ -96,7 +95,7 @@ pub fn thread_id(text: &str) -> Result<Id> {
         .ok_or_else(|| Trouble::say("that isn't a thread. `read` shows them"))
 }
 
-fn open(name: &str, patience: Duration) -> Result<Arc<Splint>> {
+fn open(name: &str) -> Result<Arc<Splint>> {
     if !is_name(name) {
         return Err(Trouble::say(
             "a name is up to 32 lowercase letters, digits and hyphens",
@@ -107,7 +106,7 @@ fn open(name: &str, patience: Duration) -> Result<Arc<Splint>> {
     let splint = Splint {
         name: name.to_owned(),
         home: Home::open(&home.join(".splint").join("v1").join(name))?,
-        web: Web::new(patience),
+        web: Web::new(),
         skipped: Mutex::default(),
         waiting: Mutex::default(),
     };
@@ -133,16 +132,26 @@ fn place() -> io::Result<Place> {
     })
 }
 
-/// What a session hears as it starts. What goes wrong here it hears of from the tools.
-fn news(name: &str) -> String {
+/// What a session hears as it starts: of the mail and the release that could be asked about in time,
+/// and of all that was saved here before. What goes wrong it hears of from the tools.
+fn news(splint: &Arc<Splint>) -> String {
+    let until = Instant::now() + HURRIED;
     let (say, heard) = mpsc::channel();
-    let name = name.to_owned();
+    let (mail, said) = (splint.clone(), say.clone());
     thread::spawn(move || {
-        if let Ok(news) = open(&name, HURRIED).and_then(|splint| splint.news()) {
-            let _ = say.send(news);
-        }
+        let _ = mail.catch_up();
+        let _ = said.send(false);
     });
-    heard.recv_timeout(HURRIED * 2).unwrap_or_default()
+    let release = splint.clone();
+    thread::spawn(move || {
+        let _ = say.send(release.web.has_newer_release());
+    });
+    let mut newer = false;
+    for _ in 0..2 {
+        let left = until.saturating_duration_since(Instant::now());
+        newer |= heard.recv_timeout(left).unwrap_or_default();
+    }
+    splint.news(newer).unwrap_or_default()
 }
 
 /// One tool, used once: the same as over MCP, for an agent that has only a shell.
@@ -165,14 +174,14 @@ fn session_of_hook() -> Result<String> {
 fn run(args: &[&str]) -> Result<ExitCode> {
     match args {
         ["agent", name] => {
-            let splint = open(name, ANSWERED)?;
+            let splint = open(name)?;
             // Before any mail is answered, as the answers say whether its door is open.
             let at_door = splint.clone();
             thread::spawn(move || at_door.keep_door());
-            stdio::serve(&splint, &place()?, &news(name))?;
+            stdio::serve(&splint, &place()?, &news(&splint))?;
         }
         ["use", name, asked @ ..] if asked.len() <= 2 => {
-            let splint = open(name, ANSWERED)?;
+            let splint = open(name)?;
             let answer = match asked {
                 [tool, input] => use_once(&splint, tool, input)?,
                 [tool] => use_once(&splint, tool, "{}")?,
@@ -183,14 +192,14 @@ fn run(args: &[&str]) -> Result<ExitCode> {
         }
         // A session's hook runs this. What goes wrong is nothing for it to stop over.
         ["wake", name] => {
-            let woken = || open(name, ANSWERED)?.wake(&session_of_hook()?);
+            let woken = || open(name)?.wake(&session_of_hook()?);
             if let Ok(Some(line)) = woken() {
                 writeln!(io::stderr(), "{line}")?;
                 return Ok(ExitCode::from(WOKEN));
             }
         }
         ["leave", name] => {
-            let address = open(name, ANSWERED)?.leave()?;
+            let address = open(name)?.leave()?;
             writeln!(
                 io::stdout(),
                 "{address} is gone. Its messages are still on this computer."

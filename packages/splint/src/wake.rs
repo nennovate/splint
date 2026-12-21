@@ -27,9 +27,7 @@ const NEWER: &str = "Splint: a newer version is out. Ask your person whether to 
 impl Splint {
     /// What a session should hear as it starts, a line each: how many messages nobody has read, whether
     /// an agent joined under this name, and whether there's a newer Splint.
-    pub fn news(&self) -> Result<String> {
-        // What's saved already is worth saying, even when the host can't be reached.
-        let _ = self.catch_up();
+    pub fn news(&self, newer: bool) -> Result<String> {
         let unread: u64 = self.home.db().query_row(
             "SELECT count(*) FROM messages WHERE unread = 1",
             [],
@@ -43,7 +41,7 @@ impl Splint {
         if self.has_new_kin()? {
             lines.push(format!("{NEWS}\n"));
         }
-        if self.web.has_newer_release() {
+        if newer {
             lines.push(format!("{NEWER}\n"));
         }
         Ok(lines.concat())
