@@ -57,4 +57,4 @@ Removing someone on a team's host doesn't stop them signing in again. Turn off t
 | `SPLINT_GOOGLE_CLIENT` | The file Google gives for a web client |
 | `SPLINT_TEAM` | A Google Workspace domain |
 
-A file named `reserved-names` in the data folder keeps more names back from people who sign in, one a line, such as well-known companies'.
+[`deploy/reserved-names`](../deploy/reserved-names) lists companies' names that nobody can pick when they sign in. With Docker the host already reads it. Without, copy it into the data folder.

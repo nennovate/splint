@@ -11,6 +11,7 @@ services:
       SPLINT_GOOGLE_CLIENT: ${SPLINT_GOOGLE_CLIENT:+/google.json}
     volumes:
       - data:/data
+      - ./reserved-names:/data/reserved-names:ro
       - ${SPLINT_GOOGLE_CLIENT:-/dev/null}:/google.json:ro
     read_only: true
     cap_drop: [ALL]
