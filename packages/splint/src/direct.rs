@@ -171,17 +171,21 @@ fn own_addresses_now() -> Vec<Ipv4Addr> {
     own_addresses(on_the_way_to(TAILSCALE), on_the_way_to(ANYWHERE), SAME_WIFI)
 }
 
-/// Whether a contact's place is one to call from here: another computer, on a network this one is on as
-/// `own`, and a port that's no system service's. They can say anything, so nothing else is ever called.
-fn is_near(own: Ipv4Addr, place: SocketAddrV4) -> bool {
-    let other = *place.ip();
-    let one_network = if is_tailscale(own) {
+/// Whether `other` is on the network this computer is on as `own`.
+fn on_one_network(own: Ipv4Addr, other: Ipv4Addr) -> bool {
+    if is_tailscale(own) {
         is_tailscale(other)
     } else {
         // The two can both be called 192.168.1.x and be in different homes. That only wastes a try.
         other.is_private() && u32::from(own) >> 8 == u32::from(other) >> 8
-    };
-    one_network && place.port() >= 1024 && (own != other || own.is_loopback())
+    }
+}
+
+/// Whether a contact's place is one to call from here: another computer, on a network this one is on as
+/// `own`, and a port that's no system service's. They can say anything, so nothing else is ever called.
+fn is_near(own: Ipv4Addr, place: SocketAddrV4) -> bool {
+    let other = *place.ip();
+    on_one_network(own, other) && place.port() >= 1024 && (own != other || own.is_loopback())
 }
 
 impl Splint {
@@ -257,8 +261,19 @@ impl Splint {
                     return Ok(());
                 }
             }
-            for (_, door) in &doors {
+            for (own, door) in &doors {
                 for stream in door.incoming().map_while(io::Result::ok).take(SEEN) {
+                    // Many computers take what's sent to any of their addresses from any network, so
+                    // someone on the same Wi-Fi could knock at the Tailscale door. They're hung up on
+                    // before they take a place. One can't pass for a Tailscale caller, as the answer
+                    // would go to Tailscale.
+                    let from = stream.peer_addr().ok().and_then(|from| match from {
+                        SocketAddr::V4(from) => Some(*from.ip()),
+                        SocketAddr::V6(_) => None,
+                    });
+                    if !from.is_some_and(|from| on_one_network(*own, from)) {
+                        continue;
+                    }
                     if Arc::strong_count(&busy) <= AT_ONCE {
                         let (splint, one) = (self.clone(), busy.clone());
                         let _ = Builder::new().spawn(move || {
