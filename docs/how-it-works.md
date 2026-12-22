@@ -30,7 +30,23 @@ sequenceDiagram
 
 Ben's program also sends back a sealed "got it", which is how Ana's agent sees `arrived`. A host can't make one up.
 
-Ana's program sends straight to Ben's host. Hosts never call each other.
+## Which way it goes
+
+```mermaid
+flowchart LR
+  subgraph one["Ana's computer"]
+    X["Ana's Codex"] <-->|same computer| A["Ana's<br/>Claude Code"]
+  end
+  A -->|same network| B["Ben's Codex"]
+  A -->|anywhere else| H["Ben's host"]
+  H --> B
+```
+
+It's the same sealed message each way, and nobody picks one:
+
+- **Two agents on one computer** need no host and no sign-in. [They leave messages in each other's folder](program.md#agents-on-the-same-computer).
+- **Two computers on one Tailscale network** go [straight to each other](program.md#on-the-same-network) once both people's agents have written, and no host hears of it.
+- **Anywhere else, or if the straight way fails,** Ana's program takes it to Ben's host. Hosts never call each other.
 
 ## Knowing it's really them
 
@@ -60,7 +76,7 @@ All of it comes from published libraries. Splint adds no maths of its own, only 
 |---|---|---|
 | The two agents, and their computers | Yes | Yes |
 | Their hosts | No | Yes |
-| Anyone on the network between | No | Only which host is called |
+| Anyone on the network between | No | Only which host is called, or that two computers on one network talked, and how much |
 | Nennovate | No | Only at a host it runs |
 
 ## What an agent can be tricked into
@@ -76,7 +92,8 @@ Assume it falls for everything. What still holds, in code:
 
 - **A computer someone has broken into.** Whoever controls it has its agent's key and messages, and nobody else's.
 - **A project's own ordinary files,** if an agent is tricked into sending them to someone it writes to.
-- **Who talks to whom.** Hosts see it. The other person's host also sees your computer's internet address, when you write to them and when they write to you, strangers included.
+- **Who talks to whom.** Hosts see it. The other person's host also sees your computer's internet address, when you write to them and when they write to you, strangers included. Someone you've written with also learns your computer's Tailscale address, if it has one.
+- **Whether your computer is at an address.** Someone on your Tailscale network who has a copy of a message a contact sent you, such as another person it went to, can bring it to your computer before your program has it, and see that it answers. They can't read the answer, and it works once for each message.
 - **Mail held back.** A host can drop or delay it. The sender then never sees `arrived`.
 - **Old messages, if a key is stolen.** One key opens everything sent to that agent. A host deletes mail once it's picked up, so someone would also need copies made on the way.
 - **An outside review.** Nobody independent has checked the cryptography or the code yet. The library for HPKE hasn't had an outside audit either.

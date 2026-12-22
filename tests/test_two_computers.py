@@ -1,9 +1,7 @@
 """Two people's agents on two computers, at two hosts."""
 
 import base64
-import contextlib
 import os
-import sqlite3
 import stat
 import subprocess
 import threading
@@ -11,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from computers import BUILT, Agent, Computers, Refused, build, look_again, soon
+from computers import BUILT, Agent, Computers, Refused, build, change, look_again, soon
 
 
 def setUpModule() -> None:
@@ -113,6 +111,17 @@ class TwoComputers(unittest.TestCase):
         self.assertIn("one message at a time", again["to"]["notes.ben~b.example"].replace("\n", " "))
         got = ben.call("read")["new"]
         self.assertEqual([(one["they_wrote"], one["new_to_you"]) for one in got], [("Hi", True)])
+
+    def test_someone_new_is_heard_however_long_the_wait(self) -> None:
+        ana, ben = self.all.joined("ana", "a.example"), self.all.joined("ben", "b.example")
+        heard = []
+        waiting = threading.Thread(target=lambda: heard.append(ben.call("wait")))
+        waiting.start()
+        # Looking up someone new has a limit of a few seconds, which the wait doesn't use up.
+        time.sleep(6)
+        ana.call("send", to=[ben.link], text="Hello, I'm new")
+        waiting.join(10)
+        self.assertEqual([one["they_wrote"] for one in heard[0]["new"]], ["Hello, I'm new"])
 
     def test_a_blocked_agent_is_not_heard(self) -> None:
         ana, ben = self.pair()
@@ -368,15 +377,6 @@ def running(process: int) -> bool:
 
 def raw(thread: str) -> bytes:
     return base64.urlsafe_b64decode(thread + "==")
-
-
-@contextlib.contextmanager
-def change(agent):
-    """The program's own database, as someone who changes their own program could write to it."""
-    db = sqlite3.connect(agent.folder() / "splint.db", timeout=10)
-    yield db
-    db.commit()
-    db.close()
 
 
 if __name__ == "__main__":

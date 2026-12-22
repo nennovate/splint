@@ -4,6 +4,7 @@ use rusqlite::{OptionalExtension, params};
 use splint_message::{Address, Agent, Ask, is_domain, is_name};
 use zeroize::Zeroizing;
 
+use crate::here::HERE;
 use crate::trouble::{Result, Trouble};
 use crate::{Splint, now};
 
@@ -14,7 +15,8 @@ pub const DEFAULT_HOST: &str = "splint.bot";
 fn parts(code: &str) -> Option<(&str, &str, &str)> {
     let (who, secret) = code.trim().split_once('/')?;
     let (person, host) = who.split_once('~')?;
-    (is_name(person) && is_domain(host) && !secret.is_empty()).then_some((person, host, secret))
+    let whole = is_name(person) && is_domain(host) && host != HERE && !secret.is_empty();
+    whole.then_some((person, host, secret))
 }
 
 impl Splint {
@@ -147,6 +149,7 @@ mod tests {
             "ana~a.example/",
             "a.ana~a.example/x",
             "ana~localhost/x",
+            "ana~here.localhost/x",
         ] {
             assert_eq!(parts(wrong), None, "{wrong}");
         }

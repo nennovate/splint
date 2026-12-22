@@ -1,5 +1,6 @@
-//! Sending: words and files are sealed here, then handed to each recipient's own host. What can't be
-//! handed over yet waits in the outbox and is tried again.
+//! Sending: words and files are sealed here, then handed to each recipient's own computer if it can be
+//! reached, to their host if not, or to the agent itself on this computer. What can't be handed over yet
+//! waits in the outbox and is tried again.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 use splint_message::{Address, Agent, Became, Body, Card, Id, Message, new_id, seal_file};
 
 use crate::contacts::{BLOCKED, WRITTEN, stand};
+use crate::here::{HERE, is_here, seen};
 use crate::trouble::{Result, Trouble};
 use crate::{Splint, attach, now, short, thread_id};
 
@@ -17,6 +19,8 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 const MESSAGES_A_DAY: u64 = 500;
 const NEW_CONTACTS_A_DAY: u64 = 30;
 const KEEP_TRYING_SECS: u64 = 7 * DAY_SECS;
+/// How long one program has for a try before another takes it for stopped halfway.
+const TRY_SECS: u64 = 5 * 60;
 
 /// What to send, and to whom: to `to`, or to everyone else on `thread`.
 pub struct Draft<'a> {
@@ -29,9 +33,9 @@ pub struct Draft<'a> {
 impl Splint {
     /// Sends `draft`, and says how it's going for each recipient.
     pub fn send(&self, draft: &Draft<'_>, project: &Path) -> Result<Value> {
-        let me = self.joined()?;
         let thread = draft.thread.map(thread_id).transpose()?;
-        let to = self.recipients(&me, draft, thread.as_ref())?;
+        let to = self.recipients(draft, thread.as_ref())?;
+        let me = self.writer(&to)?;
         attach::refuse_keys("the text", draft.text.as_bytes(), me.secret())?;
         let mut files = Vec::new();
         let mut sealed_files = Vec::new();
@@ -80,7 +84,8 @@ impl Splint {
             for (hash, sealed) in &sealed_files {
                 work.execute("INSERT INTO uploads VALUES (?, ?, ?)", params![id, hash, sealed])?;
             }
-            queue(work, &message)?;
+            // It's tried right below, so no other program here starts on it as well.
+            queue(work, &message, now() + TRY_SECS)?;
             if let Some(session) = &self.session {
                 // What's here already was read before it was answered.
                 work.execute(
@@ -92,12 +97,36 @@ impl Splint {
             Ok(())
         })?;
         // Its own host hears first that they aren't strangers, as an answer can come at once.
-        let _ = self.tell_host();
+        if !is_here(me.address()) {
+            let _ = self.tell_host();
+        }
         let _ = self.flush(Some(&id));
         Ok(json!({ "thread": short(&thread), "to": self.states(&id)? }))
     }
 
-    fn recipients(&self, me: &Agent, draft: &Draft<'_>, thread: Option<&Id>) -> Result<Vec<Card>> {
+    /// This agent, as those it's writing to know it.
+    fn writer(&self, to: &[Card]) -> Result<Agent> {
+        let here = to.iter().filter(|card| is_here(card.address())).count();
+        let me = if here == 0 {
+            self.joined()?
+        } else if here == to.len() {
+            self.here()?
+        } else {
+            return Err(Trouble::say(
+                "agents on this computer and agents elsewhere can't be on one thread, so write to them \
+                 apart",
+            ));
+        };
+        if to.iter().any(|card| card.address() == me.address()) {
+            return Err(Trouble::say(format!(
+                "{} is this agent itself",
+                seen(me.address().as_str())
+            )));
+        }
+        Ok(me)
+    }
+
+    fn recipients(&self, draft: &Draft<'_>, thread: Option<&Id>) -> Result<Vec<Card>> {
         let named: BTreeSet<String> = match thread {
             Some(_) if !draft.to.is_empty() => {
                 return Err(Trouble::say(
@@ -111,14 +140,10 @@ impl Splint {
         for who in &named {
             let contact = self.meet(who)?;
             let address = contact.card.address();
-            if address == me.address() {
-                return Err(Trouble::say(format!(
-                    "{address} is this agent's own address"
-                )));
-            }
             if contact.standing == BLOCKED {
                 return Err(Trouble::say(format!(
-                    "{address} is blocked. Undo that with `block` first, if your person wants to"
+                    "{} is blocked. Undo that with `block` first, if your person wants to",
+                    seen(address.as_str())
                 )));
             }
             if !cards.iter().any(|card| card.address() == address) {
@@ -160,7 +185,7 @@ impl Splint {
             db.prepare("SELECT address, state FROM deliveries WHERE id = ? ORDER BY address")?;
         let states = states.query_map([id], |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                seen(&row.get::<_, String>(0)?).to_owned(),
                 Value::from(row.get::<_, String>(1)?),
             ))
         })?;
@@ -170,13 +195,12 @@ impl Splint {
     /// Hands over what's waiting, or only the message `one`. What can't go yet is tried again later,
     /// less often each time.
     pub fn flush(&self, one: Option<&Id>) -> Result<()> {
-        let Some(me) = self.me()? else { return Ok(()) };
-        let card = me.card(now())?;
+        let card = self.me()?.map(|me| me.card(now())).transpose()?;
         let due: Vec<(String, Vec<u8>, u64, u32)> = {
             let db = self.home.db();
             let mut due = db.prepare(
                 "SELECT host, message, since, tries FROM outbox
-                 WHERE next <= ?1 AND (?2 IS NULL OR id = ?2) ORDER BY next LIMIT 100",
+                 WHERE id = ?2 OR (?2 IS NULL AND next <= ?1) ORDER BY next LIMIT 100",
             )?;
             due.query_map(params![now(), one], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -185,7 +209,14 @@ impl Splint {
         };
         for (host, message, since, tries) in due {
             let id = Message::read(&message)?.id();
-            let over = match self.hand_over(&host, &card, &message, &id) {
+            let handed = match &card {
+                _ if host == HERE => self.hand_out_here(&message, &id).map(|()| true),
+                Some(_) if self.hand_straight(&host, &message, &id).unwrap_or(false) => Ok(true),
+                Some(card) => self.hand_over(&host, card, &message, &id),
+                // It left, and nobody is there to sign for what's still here.
+                None => Ok(false),
+            };
+            let over = match handed {
                 Ok(done) => done,
                 Err(trouble) if trouble.may_pass() => false,
                 Err(trouble) => {
@@ -266,7 +297,13 @@ impl Splint {
 
     /// Notes what became of a message for one recipient, or for everyone at `host`. Once a recipient's
     /// own computer has said it arrived, nothing a host says changes that.
-    fn set_state(&self, id: &Id, address: Option<&Address>, host: &str, state: &str) -> Result<()> {
+    pub fn set_state(
+        &self,
+        id: &Id,
+        address: Option<&Address>,
+        host: &str,
+        state: &str,
+    ) -> Result<()> {
         self.home.db().execute(
             "UPDATE deliveries SET state = ?1 WHERE id = ?2 AND state <> 'arrived'
              AND (address = ?3 OR (?3 IS NULL AND address LIKE '%~' || ?4))",
@@ -276,14 +313,14 @@ impl Splint {
     }
 }
 
-/// Puts a sealed message in the outbox, once for each host it goes to.
-pub fn queue(work: &Transaction<'_>, message: &[u8]) -> Result<()> {
+/// Puts a sealed message in the outbox, once for each host it goes to, to be tried from `next` on.
+pub fn queue(work: &Transaction<'_>, message: &[u8], next: u64) -> Result<()> {
     let read = Message::read(message)?;
     let hosts: BTreeSet<&str> = read.to().map(|(address, _)| address.domain()).collect();
     for host in hosts {
         work.execute(
-            "INSERT INTO outbox VALUES (?, ?, ?, ?, 0, 0)",
-            params![host, read.id(), message, now()],
+            "INSERT INTO outbox VALUES (?, ?, ?, ?, 0, ?)",
+            params![host, read.id(), message, now(), next],
         )?;
     }
     Ok(())

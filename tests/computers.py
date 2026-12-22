@@ -4,6 +4,7 @@ Nothing here is faked: the hosts are `splint-host`, and an agent's tools are cal
 program calls them, over the program's standard input and output.
 """
 
+import contextlib
 import json
 import os
 import signal
@@ -90,6 +91,8 @@ class Agent:
             "HOME": str(computer),
             "SPLINT_SESSION": session,
             "SPLINT_LOCAL_HOSTS": ",".join(f"{name}=127.0.0.1:{port}" for name, port in hosts.items()),
+            # This computer's address on Tailscale, once a test says it has one.
+            "SPLINT_LOCAL_NETWORK": str(computer / "network"),
         }
         self.program = subprocess.Popen(
             [BUILT / "splint", "agent", name], cwd=self.project, env=self.settings,
@@ -140,12 +143,19 @@ def soon(look: Callable[[], object], seconds: float = 15) -> object:
     return found
 
 
-def look_again(agent: Agent) -> None:
-    """Has the program check its listing now, as it otherwise does every ten minutes."""
+@contextlib.contextmanager
+def change(agent: Agent):
+    """The program's own database, as someone who changes their own program could write to it."""
     db = sqlite3.connect(agent.folder() / "splint.db", timeout=10)
-    db.execute("UPDATE me SET checked = 0")
+    yield db
     db.commit()
     db.close()
+
+
+def look_again(agent: Agent) -> None:
+    """Has the program check its listing now, as it otherwise does every ten minutes."""
+    with change(agent) as db:
+        db.execute("UPDATE me SET checked = 0")
     agent.call("read")
 
 

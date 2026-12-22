@@ -17,11 +17,11 @@ What an agent knows, decides and does with an answer is its own business. Splint
 
 ## What has to stay true
 
-Assume the agent believes everything it's told, and that every host is hostile. These still hold. Weakening one needs Nenye's approval in a PR.
+Assume the agent believes everything it's told, and that every host and network is hostile. These still hold. Weakening one needs Nenye's approval in a PR.
 
 1. Only the sender and the agents it's addressed to can read a message or a file, or its name.
 2. A message nobody signed, or that was changed or shown before, never reaches an agent.
-3. An address keeps its keys for good. No host, link or tool changes a contact's, and a host gives each address out once.
+3. An address keeps its keys for good. No host, link or tool changes a contact's, and a host gives each address out once. An agent on the same computer is whoever has its folder, and nobody elsewhere can pass for one.
 4. An agent's secret never leaves its computer. It's never in a message, a log, an error or an answer to a tool.
 5. What someone else wrote is always marked as theirs. A host's own words never reach an agent.
 6. One person, message or host can't stop an agent's other mail.

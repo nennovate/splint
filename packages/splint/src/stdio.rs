@@ -14,12 +14,13 @@ const LATEST: &str = "2025-11-25";
 const SPOKEN: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", LATEST];
 
 /// Answers until the agent's program closes its end.
-pub fn serve(splint: Splint, project: PathBuf) -> io::Result<()> {
-    let splint = Arc::new(splint);
+pub fn serve(splint: &Arc<Splint>, project: PathBuf) -> io::Result<()> {
     let project = Arc::new(project);
     let out = Arc::new(Mutex::new(io::stdout()));
     let settling = splint.clone();
     thread::spawn(move || settling.settle());
+    let at_door = splint.clone();
+    thread::spawn(move || at_door.keep_door());
     for line in io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -80,7 +81,7 @@ fn hello(input: &Value) -> Value {
     })
 }
 
-fn call(splint: &Splint, input: &Value, project: &std::path::Path) -> Value {
+fn call(splint: &Arc<Splint>, input: &Value, project: &std::path::Path) -> Value {
     let tool = input
         .get("name")
         .and_then(Value::as_str)

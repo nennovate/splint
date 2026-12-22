@@ -1,10 +1,6 @@
 //! Sealing a message to its recipients, and opening one.
 
 use aws_lc_rs::aead::Aad;
-use hpke::aead::AesGcm256;
-use hpke::kdf::HkdfSha256;
-use hpke::kem::XWing;
-use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use zeroize::Zeroizing;
 
 use crate::address::MAX_ADDRESS_LEN;
@@ -12,6 +8,7 @@ use crate::agent::{SIGNATURES_LEN, derive, same};
 use crate::body::{MAX_FILES, MAX_TEXT_BYTES};
 use crate::bytes::{Reader, put_part};
 use crate::file::{MAX_NAME_BYTES, once};
+use crate::sealing::SEALING_ADDS;
 use crate::{Address, Agent, Body, Card, Error, Fingerprint, Id, Listed, MAX_FILE_BYTES, new_id};
 
 pub const MAX_RECIPIENTS: usize = 20;
@@ -19,21 +16,15 @@ pub const MAX_RECIPIENTS: usize = 20;
 pub const MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 /// How far ahead a sender's clock can be.
 pub const MAX_AHEAD_SECS: u64 = 120;
-const ENCAPPED_LEN: usize = 1120;
-const SEALED_KEY_LEN: usize = ENCAPPED_LEN + 32 + 16;
+const SEALED_KEY_LEN: usize = 32 + SEALING_ADDS;
 const MAX_BODY_BYTES: usize = MAX_TEXT_BYTES + MAX_FILES * (MAX_NAME_BYTES + 36) + 512;
-/// No message is longer, so a host needs to read no further.
-pub const MAX_MESSAGE_BYTES: usize = MAX_BODY_BYTES
-    + SIGNATURES_LEN
-    + (MAX_RECIPIENTS + 1) * (MAX_ADDRESS_LEN + 40 + SEALED_KEY_LEN)
-    + MAX_FILES * 40
-    + 128;
+/// No message is longer, as everything in one at its limit comes to a little less. So a host needs to
+/// read no further.
+pub const MAX_MESSAGE_BYTES: usize = 300 * 1024;
 const MESSAGE: &str = "splint/1 message";
-const KEY: &str = "splint/1 key";
+pub(crate) const KEY: &str = "splint/1 key";
 const COMMITMENT: &str = "splint/1 commitment";
 const BODY: &str = "splint/1 body";
-
-type Encapped = <XWing as Kem>::EncappedKey;
 
 /// A message as it travels: who it's from and to, and when. What it says stays sealed.
 pub struct Message<'a> {
@@ -182,20 +173,6 @@ impl<'a> Message<'a> {
     }
 }
 
-/// Binds a sealed key to its message and its reader, so it opens nowhere else.
-pub(crate) fn key_info(
-    start: &[u8],
-    address: &Address,
-    fingerprint: Fingerprint,
-) -> Result<Vec<u8>, Error> {
-    let mut info = Vec::with_capacity(start.len() + MAX_ADDRESS_LEN + 64);
-    put_part(&mut info, KEY.as_bytes())?;
-    info.extend_from_slice(start);
-    put_part(&mut info, address.as_str().as_bytes())?;
-    info.extend_from_slice(&fingerprint.0);
-    Ok(info)
-}
-
 impl Agent {
     /// `body`, sealed to everyone in `to` and signed by this agent.
     pub fn seal(&self, to: &[&Card], body: &Body, now: u64) -> Result<Vec<u8>, Error> {
@@ -220,19 +197,9 @@ impl Agent {
             {
                 return Err(Error::CantSend("each agent can be in to only once"));
             }
-            let info = key_info(&start, card.address(), card.fingerprint())?;
-            let (encapped, sealed) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, XWing>(
-                &OpModeS::Base,
-                &card.sealing,
-                &info,
-                secret.as_ref(),
-                &[],
-            )
-            .map_err(|_| Error::Crypto)?;
             put_part(&mut out, card.address().as_str().as_bytes())?;
             out.extend_from_slice(&card.fingerprint().0);
-            out.extend_from_slice(&encapped.to_bytes());
-            out.extend_from_slice(&sealed);
+            out.extend_from_slice(&card.seal_to(KEY, &start, secret.as_ref())?);
         }
         let files = body.files();
         if files.len() > MAX_FILES {
@@ -263,22 +230,7 @@ impl Agent {
             .iter()
             .find(|one| &one.address == self.address() && one.fingerprint == self.fingerprint())
             .ok_or(Error::NotToThisAgent)?;
-        let (encapped, sealed) = mine
-            .sealed
-            .split_at_checked(ENCAPPED_LEN)
-            .ok_or(Error::Malformed)?;
-        let encapped = Encapped::from_bytes(encapped).map_err(|_| Error::Unopenable)?;
-        let info = key_info(message.start, &mine.address, mine.fingerprint)?;
-        let secret = hpke::single_shot_open::<AesGcm256, HkdfSha256, XWing>(
-            &OpModeR::Base,
-            &self.opening,
-            &encapped,
-            &info,
-            sealed,
-            &[],
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| Error::Unopenable)?;
+        let secret = self.unseal(KEY, message.start, mine.sealed)?;
         if !same(derive(&secret, COMMITMENT).as_ref(), &message.commitment) {
             return Err(Error::Unopenable);
         }

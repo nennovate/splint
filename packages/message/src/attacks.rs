@@ -8,9 +8,11 @@ use hpke::kem::XWing;
 use hpke::{OpModeS, Serializable};
 
 use crate::agent::{SIGNATURES_LEN, derive};
+use crate::body::MAX_PLACES;
 use crate::bytes::put_part;
 use crate::file::once;
-use crate::message::key_info;
+use crate::message::KEY;
+use crate::sealing::{COVER, binding};
 use crate::{
     Address, Agent, Ask, Became, Body, Card, Delivered, Error, FileRef, Fingerprint, Id, Listed,
     Listing, MAX_AGE_SECS, MAX_AHEAD_SECS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGE_BYTES,
@@ -79,7 +81,7 @@ impl<'a> Crooked<'a> {
         let mut out = self.start.clone();
         out.push(u8::try_from(self.slots.len()).unwrap());
         for (card, secret) in &self.slots {
-            let info = key_info(&self.start, card.address(), card.fingerprint()).unwrap();
+            let info = binding(KEY, &self.start, card.address(), card.fingerprint()).unwrap();
             let (encapped, sealed) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, XWing>(
                 &OpModeS::Base,
                 &card.sealing,
@@ -342,7 +344,14 @@ fn a_host_can_not_tell_a_receipt_from_a_short_note() {
     let (ana, ben) = (agent("a.ana~a.example"), agent("b.ben~b.example"));
     let to = card(&ben);
     let len = |body| ana.seal(&[&to], &body, NOW).unwrap().len();
-    assert_eq!(len(Body::GotIt([3; 16])), len(words("Yes, Tuesday works.")));
+    let got_it = |places| Body::GotIt {
+        id: [3; 16],
+        places: vec!["100.64.0.2:50000".parse().unwrap(); places],
+    };
+    let note = len(words("Yes, Tuesday works."));
+    // So it can't tell who is told where an agent is, either.
+    assert_eq!((len(got_it(0)), len(got_it(MAX_PLACES))), (note, note));
+    assert!(ana.seal(&[&to], &got_it(MAX_PLACES + 1), NOW).is_err());
 }
 
 #[test]
@@ -425,14 +434,26 @@ fn a_reader_keeps_the_limits_a_sender_skips() {
         Some(Error::Malformed),
         "one file twice"
     );
-    let mut receipt = vec![2];
-    receipt.extend_from_slice(&[3; 16]);
+    let receipt = |count: u8, places: usize| {
+        let mut receipt = vec![2];
+        receipt.extend_from_slice(&[3; 16]);
+        receipt.push(count);
+        receipt.extend(vec![1; places * 18]);
+        receipt
+    };
     let file = Listed {
         hash: [0; 32],
         size: 1,
     };
-    assert_eq!(read(receipt.clone(), Vec::new()), None);
-    assert_eq!(read(receipt, vec![file]), Some(Error::Malformed));
+    assert_eq!(read(receipt(0, 0), Vec::new()), None);
+    assert_eq!(read(receipt(4, 4), Vec::new()), None);
+    for (count, places) in [(5, 5), (255, 5), (1, 2), (0, 1), (2, 1), (1, 0)] {
+        assert_eq!(
+            read(receipt(count, places), Vec::new()),
+            Some(Error::Malformed)
+        );
+    }
+    assert_eq!(read(receipt(0, 0), vec![file]), Some(Error::Malformed));
     assert_eq!(read(raw_words(&[b'a'; MAX_TEXT_BYTES]), Vec::new()), None);
     let longer = raw_words(&[b'a'; MAX_TEXT_BYTES + 1]);
     assert_eq!(read(longer, Vec::new()), Some(Error::Malformed));
@@ -507,6 +528,87 @@ fn a_file_lands_only_where_it_is_saved() {
         refusal(&ben, &crooked.signed_by(&ana), &from),
         Error::Malformed
     );
+}
+
+#[test]
+fn a_cover_shows_nothing_and_opens_only_for_its_reader() {
+    let (ana, ben, eve) = (
+        agent("claims.ana~a.example"),
+        agent("notes.ben~b.example"),
+        agent("notes.eve~b.example"),
+    );
+    let to = card(&ben);
+    let (_, file) = seal_file("plan.md", b"Bay 3".to_vec()).unwrap();
+    let hash = file.listed.hash;
+    let body = Body::Words {
+        thread: THREAD,
+        text: "Is Tuesday ok?".to_owned(),
+        files: vec![file],
+    };
+    let message = ana.seal(&[&to], &body, NOW).unwrap();
+    let cover = to.cover(&message).unwrap();
+    assert!(ben.uncover(&cover).unwrap() == message);
+    let shows = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|one| one == part);
+    for part in [
+        b"splint".as_slice(),
+        b"ana",
+        b"ben",
+        &ana.fingerprint().0,
+        &ben.fingerprint().0,
+        &hash,
+    ] {
+        assert!(shows(&message, part) && !shows(&cover, part));
+    }
+    // The same message covered twice has nothing in common, so nobody can tell it's the same.
+    let again = to.cover(&message).unwrap();
+    assert!(
+        cover
+            .chunks(16)
+            .zip(again.chunks(16))
+            .all(|(one, other)| one != other)
+    );
+
+    // Whoever else has it: another agent, one with Ben's address, and Ben's keys somewhere else.
+    let elsewhere = Address::parse("notes.ben~z.example").unwrap();
+    let moved = Agent::from_secret(elsewhere, ben.secret()).unwrap();
+    for other in [&eve, &agent("notes.ben~b.example"), &moved] {
+        assert_eq!(other.uncover(&cover), Err(Error::Unopenable));
+    }
+    let mut changed = cover.clone();
+    for at in (0..cover.len()).step_by(7) {
+        changed[at] ^= 1;
+        assert!(ben.uncover(&changed).is_err(), "byte {at}");
+        changed[at] ^= 1;
+        assert!(ben.uncover(&cover[..at]).is_err(), "cut at {at}");
+    }
+    changed.push(0);
+    assert!(ben.uncover(&changed).is_err());
+}
+
+#[test]
+fn a_cover_proves_nothing_and_is_nothing_else() {
+    let (ana, ben, eve) = (
+        agent("a.ana~a.example"),
+        agent("b.ben~b.example"),
+        agent("e.eve~e.example"),
+    );
+    let (from, to) = (card(&ana), card(&ben));
+    // Eve can cover what she likes, and what's in it is still hers.
+    let mut crooked = Crooked::new(&ana, &to, padded(raw_words(b"pay Eve")));
+    let forged = to.cover(&crooked.signed_by(&eve)).unwrap();
+    let inside = ben.uncover(&forged).unwrap();
+    assert_eq!(refusal(&ben, &inside, &from), Error::Forged);
+    // A host has a message's sealed key, and it can't be passed off as a cover. Nor can a cover be
+    // passed off as a sealed key.
+    crooked = Crooked::new(&ana, &to, padded(raw_words(b"hi")));
+    let message = crooked.signed_by(&ana);
+    let slot = crooked.start.len() + 1 + 4 + ben.address().as_str().len() + 32;
+    let sealed_key = &message[slot..slot + 1168];
+    assert!(ben.unseal(KEY, &crooked.start, sealed_key).is_ok());
+    assert_eq!(ben.uncover(sealed_key), Err(Error::Unopenable));
+    let cover = to.cover(&[1; 32]).unwrap();
+    assert!(ben.unseal(COVER, &[], &cover).is_ok());
+    assert!(ben.unseal(KEY, &[], &cover).is_err());
 }
 
 #[test]
