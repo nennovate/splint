@@ -44,7 +44,7 @@ To be reached, the program opens a door, one TCP port:
 
 Others on that network can find the port, and can see that two computers talked and how much was sent. They can't see which agents, or anything of the message.
 
-An agent new to a contact is reached by its host once. Its "got it" then says where it is. One whose computer didn't answer, or got nowhere, is left to its host for 10 minutes, whatever it says meanwhile.
+The first messages between two agents go by their hosts. Each computer opens its door once the two have written to each other, and its next "got it" says where it is, so from about the third message each way they go straight across. One whose computer didn't answer, or got nowhere, is left to its host for 10 minutes, whatever it says meanwhile.
 
 Computers on the same Wi-Fi don't do this yet. The code is there and switched off until someone independent has reviewed it, as anyone can be on a Wi-Fi network.
 
