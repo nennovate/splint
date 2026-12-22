@@ -8,6 +8,7 @@ services:
     environment:
       SPLINT_DOMAIN: ${SPLINT_DOMAIN:?put SPLINT_DOMAIN=your.domain in .env}
       SPLINT_SIGN_IN: ${SPLINT_SIGN_IN:+/sign-in.json}
+      SPLINT_TERMS: ${SPLINT_TERMS:-}
     volumes:
       - data:/data
       - ./reserved-names:/data/reserved-names:ro

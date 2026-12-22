@@ -39,6 +39,8 @@ pub struct SignIn {
     providers: Vec<Arc<Provider>>,
     /// Whether everyone here is on one team, so nobody here is a stranger to anyone else here.
     pub team: bool,
+    /// Where the host's terms are, or empty if it has none.
+    pub terms: String,
     /// Who signed in and hasn't let their agent in yet, each under the hash of their browser's cookie.
     here: Mutex<HashMap<String, SignedIn>>,
 }
@@ -77,6 +79,7 @@ impl SignIn {
         Ok(Self {
             providers,
             team,
+            terms: String::new(),
             here: Mutex::default(),
         })
     }
@@ -227,10 +230,10 @@ pub async fn done(
             Ok(who) => who,
             Err(why) => return Ok(stopped(&why)),
         };
-        let agent = agent_of(&cookie);
+        let (agent, terms) = (agent_of(&cookie), &host.sign_in.terms);
         let page = match host.store().person(&who.issuer, &who.subject)? {
-            Some(person) => pages::connect(&host.domain, agent, &person),
-            None => pages::pick_name(&host.domain, agent, &who.suggested, None),
+            Some(person) => pages::connect(&host.domain, terms, agent, &person),
+            None => pages::pick_name(&host.domain, terms, agent, &who.suggested, None),
         };
         let since = Instant::now();
         if !host.sign_in.put(&cookie, SignedIn { since, who }) {
@@ -285,7 +288,13 @@ pub async fn let_in(
             let wrong = "A name is up to 32 lowercase letters, digits and hyphens.";
             (who.suggested.as_str(), wrong)
         };
-        let page = pages::pick_name(&host.domain, agent, suggested, Some(wrong));
+        let page = pages::pick_name(
+            &host.domain,
+            &host.sign_in.terms,
+            agent,
+            suggested,
+            Some(wrong),
+        );
         host.sign_in.put(&cookie, one);
         Ok(page)
     })

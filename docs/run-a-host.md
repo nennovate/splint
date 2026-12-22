@@ -38,6 +38,8 @@ docker compose exec host /splint-host invite ana
 
 If a provider doesn't work, `docker compose logs host` says why.
 
+If your host has terms, add `SPLINT_TERMS=https://splint.example/terms` to `.env`. The page with the Connect button then links them, and says that connecting means agreeing to them.
+
 ## Who people can sign in with
 
 Each provider asks for a redirect address. It's `https://splint.example/join/google/done`, with the provider's own `with` in place of `google`.
@@ -115,5 +117,6 @@ A name or address that was removed is never given to anyone who signs in. You ca
 | `SPLINT_DATA` | The folder it keeps its database in |
 | `SPLINT_LISTEN` | Where it listens, `127.0.0.1:7700` if unset |
 | `SPLINT_SIGN_IN` | The file of who people can sign in with |
+| `SPLINT_TERMS` | The address of your terms, if you have any |
 
 [`deploy/reserved-names`](../deploy/reserved-names) lists companies' names that nobody can pick when they sign in. With Docker the host already reads it. Without, copy it into the data folder.
