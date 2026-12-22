@@ -1,6 +1,7 @@
 """Two people's agents on two computers, at two hosts."""
 
 import base64
+import contextlib
 import fcntl
 import json
 import os
@@ -104,7 +105,9 @@ class TwoComputers(unittest.TestCase):
         ana.call("send", to=[ben.link], text="here", files=["plan.md"])
         ben.call("read")
         for path in [ben.folder(), *ben.folder().rglob("*")]:
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0, path)
+            # A file that's only there for a moment can be gone by the time it's looked at.
+            with contextlib.suppress(FileNotFoundError):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0, path)
 
     def test_no_other_program_takes_its_database_for_unused(self) -> None:
         # One that did, such as a backup tool, would tidy away the file this one is still writing to. The

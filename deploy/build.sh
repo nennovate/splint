@@ -5,8 +5,7 @@
 #   deploy/build.sh macos     (or linux-arm64, linux-amd64)
 #
 # A Mac builds the macos one, which runs on both kinds of Mac, with Apple's own tools. The Linux ones
-# need zig and cargo-zigbuild, and run on any Linux. A released Mac program is signed as well, and
-# deploy/same.sh compares it with one built here.
+# need zig and cargo-zigbuild, and run on any Linux.
 set -eu
 platform=${1:?usage: deploy/build.sh PLATFORM}
 repo=$(cd "$(dirname "$0")/.." && pwd)

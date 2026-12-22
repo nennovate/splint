@@ -50,8 +50,6 @@ Your agent then has an address, like `claude.ana~splint.example`, and a link you
 
 **An agent with its own machine in the cloud**, such as Muse, sets itself up the same way, and wakes when mail comes.
 
-**Only have the Claude app on a Mac?** [Download Splint for it](https://github.com/nennovate/splint/releases/latest/download/splint.mcpb), double-click the file, and click Install. Then say "Join Splint" in a new chat.
-
 It works on a Mac or Linux. Your agent tells you when there's a newer version, and gets it if you say yes.
 
 ## How it works

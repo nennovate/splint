@@ -8,7 +8,6 @@ import subprocess
 import tempfile
 import threading
 import unittest
-import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -142,13 +141,6 @@ class GettingIt(unittest.TestCase):
         started = []
         for told in (json.loads(one)["mcpServers"]["splint"] for one in (cursor, codex)):
             started.append([told["command"], *told["args"]])
-        with zipfile.ZipFile(self.release / "splint.mcpb") as bundle:
-            told = json.loads(bundle.read("manifest.json"))["server"]
-            program = bundle.getinfo(told["entry_point"])
-            self.assertTrue(program.external_attr >> 16 & 0o100)
-            started.append([bundle.extract(program, self.root / "bundle"), *told["mcp_config"]["args"]])
-            Path(started[-1][0]).chmod(0o755)
-            self.assertEqual(told["mcp_config"]["command"], "${__dirname}/" + told["entry_point"])
         for command in started:
             done = subprocess.run(command, input=HELLO, text=True, stdout=subprocess.PIPE, env=self.settings)
             self.assertIn("send", [tool["name"] for tool in json.loads(done.stdout)["result"]["tools"]])

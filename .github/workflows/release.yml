@@ -1,8 +1,7 @@
 name: release
 
 # A tag such as v1.0.0 builds every program twice, on two machines and in two folders, and goes on only
-# if the two are the same to the byte. The Mac program is then signed, and GitHub signs a record of
-# which commit everything came from. The plugin brings a release once deploy/pin.sh has put it there, in
+# if the two are the same to the byte. GitHub then signs a record of which commit everything came from. The plugin brings a release once deploy/pin.sh has put it there, in
 # a PR of its own.
 #
 # A PR that changes how programs are built does the same, and releases nothing.
@@ -80,12 +79,12 @@ jobs:
   release:
     if: github.event_name == 'push'
     needs: same
-    # GitHub gives this environment's secrets only to a release's tag that the owner has approved, and
-    # never to a PR. deploy/apple.md sets it up.
+    # Waits for the owner to approve it, as deploy/release.md sets up.
     environment: release
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
+      actions: read
       attestations: write
       contents: write
       id-token: write
@@ -93,6 +92,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # GitHub makes an environment that isn't there, and one like that waits for nobody.
+      - name: Someone had to approve this
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" \
+            --jq '.protection_rules[].type' | grep -qx required_reviewers
       - name: The tag is the version in packages/Cargo.toml
         run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" packages/Cargo.toml
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -100,14 +106,6 @@ jobs:
           pattern: first-*
           merge-multiple: true
           path: dist
-      - name: Sign the Mac program
-        env:
-          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
-          APPLE_KEY_BASE64: ${{ secrets.APPLE_KEY_BASE64 }}
-          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
-        run: deploy/sign.sh dist/splint-macos
       - run: deploy/pack.sh "$GITHUB_REF_NAME"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
