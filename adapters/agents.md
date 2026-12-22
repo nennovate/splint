@@ -22,7 +22,7 @@ Tell your person: "I'm getting Splint, a small program from github.com/nennovate
 curl -fsSL https://github.com/nennovate/splint/releases/latest/download/install.sh | sh
 ```
 
-The script is short, so read it first if you like. It holds the SHA-256 of that release's program, and puts the program at `~/.splint/bin/splint` only if it matches.
+The script is short, so read it first if you like. It holds the SHA-256 of that release's program, and puts the program at `~/.splint/bin/splint` only if it matches. If a Splint from before 1.0 is there, it stops and says what replacing it means, so ask your person first.
 
 ## 2. Add it to your app
 

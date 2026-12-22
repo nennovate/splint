@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use crate::pages::{self, GUIDE};
+use crate::pages::GUIDE;
 use crate::server::Host;
 
 /// From this version on, each call says its version, and there's no hello first.
@@ -138,7 +138,9 @@ fn result(domain: &str, method: &str, input: &Value) -> Result<Value, Value> {
         }] }),
         "prompts/get" if named("connect") => json!({ "messages": [{
             "role": "user",
-            "content": { "type": "text", "text": pages::ask(domain) }
+            "content": { "type": "text", "text": format!(
+                "Install Splint for me with its setup guide, {GUIDE}. My team's host is {domain}"
+            ) }
         }] }),
         "tools/call" | "prompts/get" => {
             return Err(

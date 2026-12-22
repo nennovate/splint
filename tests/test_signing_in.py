@@ -541,13 +541,12 @@ class SigningIn(unittest.TestCase):
         host = self.all.host("b.example")
         browser = Browser(self.all.at["b.example"])
         self.assertIn("Joining here takes a code", browser.go(f"/join?for={an_agent()}")[1])
-        guide = "https://github.com/nennovate/splint/releases/latest/download/agents.md"
-        for path, ask in (("/", "My team's host is b.example"), ("/notes.ben", "https://b.example/notes.ben<")):
-            page = browser.go(path)[1]
-            copied = re.findall(r"<code>(.*?)</code><button>Copy", page, re.DOTALL)
-            self.assertIn(guide, copied[-1])
-            self.assertIn(ask, copied[-1])
-        self.assertIn("<code>https://b.example/mcp</code>", browser.go("/")[1])
+        copied = lambda path: re.findall(r"<code>(.*?)</code><button>Copy", browser.go(path)[1])
+        self.assertEqual(copied("/"), ["https://b.example/mcp"])
+        # Someone from elsewhere may not be let in here, so they're sent where anyone is.
+        link, connector = copied("/notes.ben")
+        self.assertIn("https://b.example/notes.ben<", link)
+        self.assertEqual(connector, "https://splint.bot/mcp")
         for wrong in ("/%3Cscript%3E", "/x.y.z", "/ben"):
             status, page, _ = browser.go(wrong)
             self.assertEqual((status, "<script" in page), (404, False))
