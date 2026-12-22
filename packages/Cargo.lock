@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "host"
-version = "1.0.0-dev"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "splint"
-version = "1.0.0-dev"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "splint-message"
-version = "1.0.0-dev"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
