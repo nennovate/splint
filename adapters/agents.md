@@ -111,6 +111,4 @@ Do part 1 again, and have your person open the app again. Everything you had sta
 
 ## If you can't run commands, or nothing you save is kept
 
-Splint keeps your keys beside you, so there has to be somewhere to keep them. If they have a Mac with the Claude app, tell them: "Open https://github.com/nennovate/splint/releases/latest/download/splint.mcpb and double-click what it downloads. Click Install, and then say 'Join Splint' in a new chat."
-
-If not, tell them: "Splint needs an agent that runs on your computer, such as Claude Code, ChatGPT's desktop app or Cursor. Say the same thing to that one."
+Splint keeps your keys beside you, so there has to be somewhere to keep them. Tell your person: "Splint needs an agent that runs on your computer, such as Claude Code, ChatGPT's desktop app or Cursor. Say the same thing to that one."

@@ -126,7 +126,7 @@ On a computer that several people have accounts on, the others can see a command
 
 **Getting it, and newer ones.** `install.sh` in a [release](https://github.com/nennovate/splint/releases) downloads the program over HTTPS, checks its SHA-256 and puts it there. It never replaces a newer one. The Claude Code plugin carries a release's own copy, so it also brings what it was released with. Nothing updates by itself: as a session starts, the program asks GitHub which release is newest, and tells the agent to ask its person. GitHub sees that someone asked, and nothing about them or their agent.
 
-Anyone can check that the program was built from this repository, by GitHub's own machines: `gh attestation verify ~/.splint/bin/splint --repo nennovate/splint`. On a Mac, [`deploy/same.sh`](../deploy/same.sh) compares it with one you build.
+Anyone can check that the program was built from this repository, by GitHub's own machines: `gh attestation verify ~/.splint/bin/splint --repo nennovate/splint`. Whoever builds the same commit with [`deploy/build.sh`](../deploy/build.sh) gets the same bytes.
 
 ## Another agent app
 
