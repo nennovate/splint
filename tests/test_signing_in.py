@@ -214,10 +214,10 @@ class SigningIn(unittest.TestCase):
         self.addCleanup(provider.down)
         return provider
 
-    def host(self, *entries: dict):
+    def host(self, *entries: dict, **settings: str):
         file = self.all.root / "sign-in.json"
         file.write_text(json.dumps(entries))
-        return self.all.host("a.example", SPLINT_SIGN_IN=str(file))
+        return self.all.host("a.example", SPLINT_SIGN_IN=str(file), **settings)
 
     def browser(self) -> Browser:
         return Browser(self.all.at["a.example"])
@@ -536,6 +536,31 @@ class SigningIn(unittest.TestCase):
             self.assertIn(why, refused.exception.stderr)
             for secret in (SECRET, "12345678"):
                 self.assertNotIn(secret, refused.exception.stderr)
+
+    def test_whoever_connects_is_shown_the_hosts_terms_first(self) -> None:
+        provider = self.provider()
+        host = self.host(provider.entry(), SPLINT_TERMS="https://a.example/terms")
+        link = """<a href="https://a.example/terms" target="_blank" rel="noopener">a.example's terms</a>"""
+        browser, new = self.signed_in(provider, ANA)
+        _, wrong_name, _ = browser.go("/join", {**asked_in(new), "name": "Not a name"})
+        self.assertEqual(browser.go("/join", {**asked_in(new), "name": "ana"})[0], 200)
+        _, been_here = self.signed_in(provider, ANA)
+        self.assertIn("signed in as <b>ana</b>", been_here)
+        for page in (new, wrong_name, been_here):
+            self.assertIn(link, page.split("<button>Connect")[0])
+        host.stop()
+        self.host(provider.entry())
+        self.assertNotIn("terms", self.signed_in(provider, BEN)[1])
+
+    def test_terms_that_could_be_more_than_a_link_do_not_start(self) -> None:
+        settings = {"SPLINT_DOMAIN": "a.example", "SPLINT_DATA": str(self.all.root), "SPLINT_LISTEN": "127.0.0.1:0"}
+        for wrong in ("http://a.example/terms", "a.example/terms", "https://", 'https://a.example/"><b>', "javascript:x"):
+            with self.subTest(wrong):
+                done = subprocess.run(
+                    [BUILT / "splint-host"], env={**settings, "SPLINT_TERMS": wrong},
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertIn("SPLINT_TERMS has to be", done.stderr)
 
     def test_pages_for_people(self) -> None:
         host = self.all.host("b.example")

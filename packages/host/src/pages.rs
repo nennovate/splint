@@ -133,26 +133,41 @@ pub fn choose<'a>(
 const YOURS: &str = "<p><b>Only go on if you just asked your own agent for this.</b> It will be able to \
     write to people as yours. If someone else sent you the link, close this page.</p>";
 
-/// What says yes to an agent, with whatever else is asked before the button.
-fn yes(agent: &str, asked: &str) -> String {
+/// What says yes to an agent, with whatever else is asked before the button. The terms open beside this
+/// page, as it can't be come back to.
+fn yes(domain: &str, terms: &str, agent: &str, asked: &str) -> String {
+    let agreed = if terms.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p>By connecting, you agree to \
+             <a href=\"{terms}\" target=\"_blank\" rel=\"noopener\">{domain}'s terms</a>.</p>"
+        )
+    };
     format!(
-        "{YOURS}<form method=\"post\" action=\"/join\">\
-         <input type=\"hidden\" name=\"for\" value=\"{agent}\">{asked}<button>Connect</button></form>"
+        "{YOURS}<form method=\"post\" action=\"/join\"><input type=\"hidden\" name=\"for\" \
+         value=\"{agent}\">{asked}{agreed}<button>Connect</button></form>"
     )
 }
 
-pub fn connect(domain: &str, agent: &str, person: &str) -> Response {
+pub fn connect(domain: &str, terms: &str, agent: &str, person: &str) -> Response {
     page(
         StatusCode::OK,
         "Connect your agent?",
         &format!(
             "<p>You're signed in as <b>{person}</b>~{domain}.</p>{}",
-            yes(agent, "")
+            yes(domain, terms, agent, "")
         ),
     )
 }
 
-pub fn pick_name(domain: &str, agent: &str, suggested: &str, wrong: Option<&str>) -> Response {
+pub fn pick_name(
+    domain: &str,
+    terms: &str,
+    agent: &str,
+    suggested: &str,
+    wrong: Option<&str>,
+) -> Response {
     let example = if suggested.is_empty() {
         "ana"
     } else {
@@ -172,7 +187,7 @@ pub fn pick_name(domain: &str, agent: &str, suggested: &str, wrong: Option<&str>
             "<p>Your agents' addresses end in it, such as notes.<b>{example}</b>~{domain}. It can't be \
              changed later.</p><p>Been here before? <a href=\"/join?for={agent}\">Go back</a> and sign \
              in the way you did then.</p>{wrong}{}",
-            yes(agent, &field)
+            yes(domain, terms, agent, &field)
         ),
     )
 }

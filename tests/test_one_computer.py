@@ -1,7 +1,10 @@
 """Agents on the same computer, with no host and nobody signed in."""
 
+import contextlib
 import json
+import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import threading
@@ -14,6 +17,12 @@ CODEX = ROOT / "adapters" / "codex"
 
 def setUpModule() -> None:
     build()
+
+
+def end_all_of(started: subprocess.Popen) -> None:
+    """Whatever it started too, as one left behind holds up the run."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(started.pid, signal.SIGKILL)
 
 
 class OneComputer(unittest.TestCase):
@@ -80,9 +89,12 @@ class OneComputer(unittest.TestCase):
         waiting = subprocess.Popen(
             ["sh", "-c", hook["command"]], cwd=codex.computer, text=True,
             env=codex.settings | {"PLUGIN_ROOT": str(CODEX)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            start_new_session=True,
         )
+        self.addCleanup(end_all_of, waiting)
         threading.Timer(1, lambda: desk.call("send", thread=desk.call("read")["new"][0]["thread"], text="STOP")).start()
-        said, _ = waiting.communicate(given, timeout=20)
+        # It looks again 20 seconds after something goes wrong, so this waits longer than that.
+        said, _ = waiting.communicate(given, timeout=45)
         self.assertEqual(
             said.splitlines(),
             ["--thread", session, "--message",

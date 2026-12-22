@@ -39,6 +39,7 @@ SPLINT_DOMAIN   the domain in its agents' addresses, such as splint.example
 SPLINT_DATA     the folder it keeps its database in
 SPLINT_LISTEN   where it listens, 127.0.0.1:7700 if unset
 SPLINT_SIGN_IN  a file of who people can sign in with to join, as docs/run-a-host.md has it
+SPLINT_TERMS    the address of your terms, which whoever signs in then agrees to
 ";
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -118,15 +119,31 @@ fn domain() -> Result<String, Box<dyn Error>> {
     Ok(domain)
 }
 
+/// Whether it's a web address whose characters mean nothing in HTML, as it goes on a page as it is.
+fn is_plain_link(text: &str) -> bool {
+    text.strip_prefix("https://").is_some_and(|rest| {
+        rest.starts_with(|first: char| first.is_ascii_alphanumeric())
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte))
+    })
+}
+
 #[tokio::main]
 async fn run() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().with_ansi(false).init();
     let domain = domain()?;
     let listen = env::var("SPLINT_LISTEN").unwrap_or_else(|_| LISTEN.to_owned());
-    let sign_in = match env::var("SPLINT_SIGN_IN") {
+    let mut sign_in = match env::var("SPLINT_SIGN_IN") {
         Ok(file) if !file.is_empty() => SignIn::open(&file)?,
         _ => SignIn::default(),
     };
+    sign_in.terms = env::var("SPLINT_TERMS").unwrap_or_default();
+    if !sign_in.terms.is_empty() && !is_plain_link(&sign_in.terms) {
+        return Err(
+            "SPLINT_TERMS has to be an address such as https://splint.example/terms".into(),
+        );
+    }
     let host = Host::new(domain, sign_in, store()?);
     let listener = TcpListener::bind(&listen).await?;
     tracing::info!(address = %listener.local_addr()?, "listening");
