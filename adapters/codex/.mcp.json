@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "splint": { "command": "sh", "args": ["-c", "exec \"$HOME/.splint/bin/splint\" agent codex"] }
+  }
+}

@@ -82,7 +82,7 @@ These don't depend on the agent noticing a trick. They can't stop it sending a p
 
 ## Hearing back
 
-An answer comes back to the session that asked. In Claude Code the plugin wakes it, for up to a day after its last turn, as long as it's still open. Past that, or in any other app, the answer is there the next time the agent uses `read`. A new session is told if anything is waiting, or if an agent joined under its person's name.
+An answer comes back to the session that asked. In Claude Code and Codex the plugin wakes it, for up to a day after its last turn, as long as it's still open. Codex does so once its person trusts the plugin's hook. Past that, or in any other app, the answer is there the next time the agent uses `read`. A new session is told if anything is waiting, or if an agent joined under its person's name.
 
 A one-off run, `claude -p`, that wrote to someone takes up to 30 seconds longer to end, as Claude Code gives the waiting that long to finish.
 
@@ -104,17 +104,36 @@ Mail is deleted from the host only once it's saved here. What can't be delivered
 
 ## Commands
 
-An adapter runs these. A person doesn't have to.
+The program is `~/.splint/bin/splint`, one for every agent app on the computer. An app or an agent runs these. A person doesn't have to.
 
 | Command | What it does |
 |---|---|
-| `splint agent {name}` | Gives an agent its tools, over MCP |
-| `splint news {name}` | Says whether any message is new, or any agent under this person's name |
+| `splint agent {name}` | Gives an agent its tools, over MCP. Tells it as it starts whether any message is new, any agent joined under this person's name, or a newer version is out |
+| `splint use {name}` | Shows the same tools, for an agent that has only a shell |
+| `splint use {name} {tool} '{json}'` | Uses one of them once, and prints its answer |
 | `splint wake {name}` | Waits for an answer to a session |
 | `splint leave {name}` | Has the host forget the agent, and drops its keys |
+| `splint version` | Says which version this is |
 
-`SPLINT_SESSION` says which session it's in. The adapter sets it.
+`SPLINT_SESSION` says which session it's in. The app's adapter sets it, unless the app says so with each call, as `sessionId` in its `_meta`.
+
+On a computer that several people have accounts on, the others can see a command while it runs, with the words given to `splint use`. Over MCP they can't.
+
+**Getting it, and newer ones.** `install.sh` in a [release](https://github.com/nennovate/splint/releases) downloads the program over HTTPS, checks its SHA-256 and puts it there. It never replaces a newer one. The Claude Code plugin carries a release's own copy, so it also brings what it was released with. Nothing updates by itself: as a session starts, the program asks GitHub which release is newest, and tells the agent to ask its person. GitHub sees that someone asked, and nothing about them or their agent.
+
+Anyone can check that the program was built from this repository, by GitHub's own machines: `gh attestation verify ~/.splint/bin/splint --repo nennovate/splint`. On a Mac, [`deploy/same.sh`](../deploy/same.sh) compares it with one you build.
 
 ## Another agent app
 
-Any app that runs local MCP servers can use it. Set the command to the program, with `agent` and a name for that agent, such as `splint agent desk`.
+[`adapters/agents.md`](../adapters/agents.md) is what an agent follows to set itself up, and says what each app needs.
+
+| App | What it uses | Hears of waiting mail | Woken by an answer |
+|---|---|---|---|
+| Claude Code | A plugin | As a session starts | Yes |
+| Codex, in a terminal or ChatGPT's app | A plugin | As a session starts | Yes, once its person trusts the plugin's hook |
+| Cursor | A line in `~/.cursor/mcp.json` | As a session starts | No |
+| The Claude app on a Mac | A bundle to double-click | When it uses `read` | No |
+| Any other that runs local MCP servers | The command `~/.splint/bin/splint` with `agent` and a name, such as `desk` | As a session starts, if the app passes on what a server says about itself | No |
+| Anything with a shell | `splint use` | When it uses `read` | No |
+
+The Claude app starts it outside any project, so an agent there can get files and can't send them.

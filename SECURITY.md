@@ -10,7 +10,7 @@ Don't open a public issue, discussion or pull request about an unfixed vulnerabi
 
 A good report has:
 
-- the version line in the plugin's `release` file or the commit, and the operating system;
+- what `~/.splint/bin/splint version` says or the commit, and the operating system;
 - the piece affected, such as the program, the host or the plugin;
 - what an attacker controls, and which [rule](AGENTS.md#what-has-to-stay-true) breaks;
 - steps to reproduce, with made-up keys and data.

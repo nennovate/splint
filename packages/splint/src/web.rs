@@ -19,7 +19,7 @@ const CARD_BYTES: usize = 16 * 1024;
 /// Mail comes 4 MiB at a time, and one message can be bigger than what was left of that.
 const MAIL_BYTES: usize = 4 * 1024 * 1024 + MAX_MESSAGE_BYTES;
 /// An agent's own host answers a waiting call within 50 seconds.
-pub const ANSWERED: Duration = Duration::from_secs(75);
+const ANSWERED: Duration = Duration::from_secs(75);
 /// Someone else's host has less time than that to answer something small.
 const LOOKED_UP: Duration = Duration::from_secs(5);
 
@@ -31,8 +31,7 @@ fn taken(len: usize) -> Duration {
 pub struct Web(ureq::Agent);
 
 impl Web {
-    /// Calls that give up after `patience`.
-    pub fn new(patience: Duration) -> Self {
+    pub fn new() -> Self {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             // The computer's own list, so a company's own certificates work as in its browser.
@@ -48,8 +47,8 @@ impl Web {
                 .max_redirects(0)
                 .tls_config(tls)
                 .user_agent("splint")
-                .timeout_connect(Some(patience.min(Duration::from_secs(10))))
-                .timeout_global(Some(patience))
+                .timeout_connect(Some(Duration::from_secs(10)))
+                .timeout_global(Some(ANSWERED))
                 .build()
                 .into(),
         )
@@ -121,9 +120,30 @@ impl Web {
         }
     }
 
+    /// Whether GitHub names a release newer than this. It's asked for nothing else, and what it says
+    /// only ever counts as a number.
+    pub fn has_newer_release(&self) -> bool {
+        let newest = "/nennovate/splint/releases/latest";
+        let Ok(answer) = self.0.head(url("github.com", newest)).call() else {
+            return false;
+        };
+        // It sends a browser on to that release's own page, which ends in its tag.
+        let page = answer
+            .headers()
+            .get("location")
+            .and_then(|page| page.to_str().ok());
+        let tag = page.and_then(|page| page.rsplit_once("/tag/v"));
+        tag.and_then(|(_, tag)| version(tag)) > version(env!("CARGO_PKG_VERSION"))
+    }
+
     fn post(&self, host: &str, path: &str, body: &[u8], most: usize) -> Result<Vec<u8>> {
         read(host, self.0.post(url(host, path)).send(body), most)
     }
+}
+
+fn version(text: &str) -> Option<Vec<u32>> {
+    let numbers = text.split('-').next()?.split('.');
+    numbers.map(|number| number.parse().ok()).collect()
 }
 
 fn unreachable(host: &str) -> Trouble {

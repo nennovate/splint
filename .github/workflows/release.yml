@@ -1,8 +1,9 @@
 name: release
 
-# A tag such as v1.0.0 builds every program twice, on two machines and in two folders, and releases them
-# only if the two are the same to the byte. GitHub then signs a record of which commit they came from.
-# People get a release once deploy/pin.sh has put its hashes in the plugin, in a PR of its own.
+# A tag such as v1.0.0 builds every program twice, on two machines and in two folders, and goes on only
+# if the two are the same to the byte. The Mac program is then signed, and GitHub signs a record of
+# which commit everything came from. The plugin brings a release once deploy/pin.sh has put it there, in
+# a PR of its own.
 #
 # A PR that changes how programs are built does the same, and releases nothing.
 on:
@@ -24,9 +25,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos-arm64, macos-amd64, linux-arm64, linux-amd64]
+        platform: [macos, linux-arm64, linux-amd64]
         folder: [first, another/folder]
-    runs-on: ${{ startsWith(matrix.platform, 'macos') && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,21 +75,20 @@ jobs:
       - run: |
           (cd first && sha256sum *) | tee -a "$GITHUB_STEP_SUMMARY"
           diff --recursive first again
-          [ "$(ls first | wc -l)" = 6 ]
+          [ "$(ls first | wc -l)" = 5 ]
 
   release:
     if: github.event_name == 'push'
     needs: same
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # GitHub gives this environment's secrets only to a release's tag that the owner has approved, and
+    # never to a PR. deploy/apple.md sets it up.
+    environment: release
+    runs-on: macos-latest
+    timeout-minutes: 60
     permissions:
       attestations: write
       contents: write
       id-token: write
-      packages: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      IMAGE: ghcr.io/${{ github.repository_owner }}/splint-host
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,16 +100,47 @@ jobs:
           pattern: first-*
           merge-multiple: true
           path: dist
+      - name: Sign the Mac program
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
+          APPLE_KEY_BASE64: ${{ secrets.APPLE_KEY_BASE64 }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+        run: deploy/sign.sh dist/splint-macos
+      - run: deploy/pack.sh "$GITHUB_REF_NAME"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
-      - name: Publish the host's image
-        run: |
+      - name: Publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+
+  host:
+    name: Publish the host's image
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/splint-host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: first-linux-*
+          merge-multiple: true
+          path: dist
+      - run: |
           chmod 755 dist/*
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use
           version=${GITHUB_REF_NAME#v}
           docker buildx build --file deploy/Dockerfile --platform linux/amd64,linux/arm64 --push \
             --tag "$IMAGE:$version" --tag "$IMAGE:${version%%.*}" dist
-      - name: Publish the programs
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes

@@ -21,13 +21,13 @@ const WAITS: Duration = Duration::from_secs(24 * 60 * 60 - 5 * 60);
 const LOOK_FOR_SESSION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 const SETTLES: Duration = Duration::from_secs(60);
+const NEWER: &str = "Splint: a newer version is out. Ask your person whether to update, and to do it, \
+    follow https://github.com/nennovate/splint/releases/latest/download/agents.md again.";
 
 impl Splint {
-    /// How many messages nobody has read, and whether an agent joined under this name, in a line each.
-    /// Nothing if there's neither.
-    pub fn news(&self) -> Result<Option<String>> {
-        // What's saved already is worth saying, even when the host can't be reached.
-        let _ = self.catch_up();
+    /// What a session should hear as it starts, a line each: how many messages nobody has read, whether
+    /// an agent joined under this name, and whether there's a newer Splint.
+    pub fn news(&self, newer: bool) -> Result<String> {
         let unread: u64 = self.home.db().query_row(
             "SELECT count(*) FROM messages WHERE unread = 1",
             [],
@@ -36,12 +36,15 @@ impl Splint {
         let mut lines = Vec::new();
         if unread > 0 {
             let messages = if unread == 1 { "message" } else { "messages" };
-            lines.push(format!("Splint: {unread} new {messages} from other people's agents. The `read` tool shows them."));
+            lines.push(format!("Splint: {unread} new {messages} from other agents as this session started. The `read` tool shows them.\n"));
         }
         if self.has_new_kin()? {
-            lines.push(NEWS.into());
+            lines.push(format!("{NEWS}\n"));
         }
-        Ok((!lines.is_empty()).then(|| lines.join("\n")))
+        if newer {
+            lines.push(format!("{NEWER}\n"));
+        }
+        Ok(lines.concat())
     }
 
     /// Waits for something `session` should hear of: an answer on a thread it wrote on last, or, if it

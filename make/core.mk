@@ -30,8 +30,8 @@ verifier:
 computers:
 	python3 tests/run.py
 
-# Puts a program built here where the plugin looks for it.
+# Puts a program built here where every agent app looks for it.
 install:
 	cd packages && cargo build --release --quiet -p splint
-	mkdir -p -m 700 "$$HOME/.splint/v1/bin"
-	install -m 700 packages/target/release/splint "$$HOME/.splint/v1/bin/splint-$$(sed -n 's/^version //p' adapters/claude-code/release)"
+	mkdir -p -m 700 "$$HOME/.splint/bin"
+	install -m 700 packages/target/release/splint "$$HOME/.splint/bin/splint"
