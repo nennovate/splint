@@ -21,7 +21,8 @@ use crate::limits::{
 const VERSION: i64 = 1;
 const TABLES: &str = "
 CREATE TABLE codes (hash BLOB PRIMARY KEY, person TEXT NOT NULL, until INTEGER NOT NULL) STRICT, WITHOUT ROWID;
-CREATE TABLE people (subject TEXT PRIMARY KEY, person TEXT NOT NULL UNIQUE) STRICT, WITHOUT ROWID;
+CREATE TABLE people (issuer TEXT NOT NULL, subject TEXT NOT NULL, person TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (issuer, subject)) STRICT, WITHOUT ROWID;
 CREATE TABLE agents (address TEXT PRIMARY KEY, person TEXT NOT NULL, fingerprint BLOB NOT NULL,
     made INTEGER NOT NULL, card BLOB NOT NULL) STRICT, WITHOUT ROWID;
 CREATE INDEX agents_person ON agents (person);
@@ -106,7 +107,9 @@ impl Store {
         }
         let kept_back = std::fs::read_to_string(path.with_file_name("reserved-names"));
         let kept_back = kept_back.unwrap_or_default();
-        let names = kept_back.lines().map(|line| line.trim().to_owned());
+        let names = kept_back
+            .lines()
+            .map(|line| line.trim().to_ascii_lowercase());
         Ok(Self {
             db: Mutex::new(db),
             kept_back: names.filter(|line| !line.is_empty()).collect(),
@@ -118,12 +121,13 @@ impl Store {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The name someone who signed in has here, if they've picked one.
-    pub fn person(&self, subject: &str) -> rusqlite::Result<Option<String>> {
+    /// The name someone who signed in has here, if they've picked one. They're `subject` at `issuer`, as
+    /// another provider's person can have the same number.
+    pub fn person(&self, issuer: &str, subject: &str) -> rusqlite::Result<Option<String>> {
         self.db()
             .query_row(
-                "SELECT person FROM people WHERE subject = ?",
-                [subject],
+                "SELECT person FROM people WHERE issuer = ? AND subject = ?",
+                [issuer, subject],
                 |row| row.get(0),
             )
             .optional()
@@ -138,18 +142,21 @@ impl Store {
         )
     }
 
-    /// Gives someone who signed in the name they picked, unless anyone ever had it, or is invited under
-    /// it.
-    pub fn name_person(&self, subject: &str, person: &str, now: u64) -> rusqlite::Result<Person> {
+    /// Gives someone who signed in the name they picked, unless anyone ever had it or was invited under it.
+    pub fn name_person(
+        &self,
+        issuer: &str,
+        subject: &str,
+        person: &str,
+    ) -> rusqlite::Result<Person> {
         if KEPT_BACK.contains(&person) || self.kept_back.iter().any(|name| name == person) {
             return Ok(Person::Taken);
         }
         let named = self.db().execute(
-            "INSERT INTO people SELECT ?1, ?2
-             WHERE NOT EXISTS (SELECT 1 FROM people WHERE subject = ?1 OR person = ?2)
-             AND NOT EXISTS (SELECT 1 FROM given WHERE person = ?2)
-             AND NOT EXISTS (SELECT 1 FROM codes WHERE person = ?2 AND until > ?3)",
-            params![subject, person, now],
+            "INSERT INTO people SELECT ?1, ?2, ?3
+             WHERE NOT EXISTS (SELECT 1 FROM people WHERE (issuer = ?1 AND subject = ?2) OR person = ?3)
+             AND NOT EXISTS (SELECT 1 FROM given WHERE person = ?3)",
+            params![issuer, subject, person],
         )?;
         Ok(if named > 0 {
             Person::Named
@@ -178,12 +185,15 @@ impl Store {
         Ok(there > 0)
     }
 
-    /// A code that lets one agent of `person`'s publish its keys. Only its hash is kept.
+    /// A code that lets one agent of `person`'s publish its keys. Only its hash is kept. The name is
+    /// given from now on, even if nobody uses the code.
     pub fn invite(&self, person: &str, now: u64) -> rusqlite::Result<String> {
         let mut code = [0; 24];
         aws_lc_rs::rand::fill(&mut code).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let code = URL_SAFE_NO_PAD.encode(code);
-        self.db().execute(
+        let db = self.db();
+        db.execute("INSERT OR IGNORE INTO given VALUES (?1, ?1)", [person])?;
+        db.execute(
             "INSERT INTO codes VALUES (?, ?, ?)",
             params![hash(&code), person, now + CODE_LASTS_SECS],
         )?;

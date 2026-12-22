@@ -22,13 +22,71 @@ There are two ways, and both give a person the same kind of code for their agent
 docker compose exec host /splint-host invite ana
 ```
 
-**By signing in with Google.** People open `https://splint.example/join` themselves.
+**By signing in.** People open `https://splint.example/join` themselves, and sign in with any provider you list.
 
-1. In Google Cloud, make an OAuth client of type "Web application". Its redirect address is `https://splint.example/join/done`. It asks only for an email address, which needs no review by Google.
-2. Download its JSON file to the server as `deploy/google.json`, and let only the host read it: `sudo chown 65532 google.json && sudo chmod 400 google.json`.
-3. Add `SPLINT_GOOGLE_CLIENT=./google.json` to `.env`, and run `docker compose up -d`.
+1. Set each one up as [below](#who-people-can-sign-in-with), and put what it gives you in `deploy/sign-in.json`:
 
-**For one team.** Also add your Google Workspace domain, such as `SPLINT_TEAM=example.com`. Then only its people can sign in, they can look each other up, and none of them are strangers to each other.
+   ```json
+   [
+     {"with": "google", "id": "...", "secret": "..."},
+     {"with": "github", "id": "...", "secret": "..."}
+   ]
+   ```
+
+2. Let only the host read it: `sudo chown 65532 sign-in.json && sudo chmod 400 sign-in.json`.
+3. Add `SPLINT_SIGN_IN=./sign-in.json` to `.env`, and run `docker compose up -d --force-recreate`. Do that after each change to the file too.
+
+If a provider doesn't work, `docker compose logs host` says why.
+
+## Who people can sign in with
+
+Each provider asks for a redirect address. It's `https://splint.example/join/google/done`, with the provider's own `with` in place of `google`.
+
+| `with` | Where to go | `id` and `secret` |
+|---|---|---|
+| `google` | [Google Cloud](https://console.cloud.google.com/auth/clients), Create client, Web application | Both are shown when it's made, and the secret only then |
+| `microsoft` | [Entra](https://entra.microsoft.com), App registrations, New registration, "Any Entra ID Tenant + Personal Microsoft accounts". Then Authentication, Add Redirect URI, Web | The Application (client) ID, and under Certificates & secrets a new client secret's Value. It lasts two years at most |
+| `github` | [Developer settings](https://github.com/settings/developers), OAuth apps, New OAuth app | The Client ID, and Generate a new client secret |
+| `gitlab` | [Applications](https://gitlab.com/-/user_settings/applications), Add new application, scope `openid` | The Application ID and the Secret |
+| `apple` | [Identifiers](https://developer.apple.com/account/resources/identifiers/list), a Services ID with Sign in with Apple. Then [Keys](https://developer.apple.com/account/resources/authkeys/list), a key with Sign in with Apple | The Services ID, and the key file as below |
+
+**Apple's secret** is the text of the `.p8` file, which `jq -Rs . AuthKey_ABC123DEFG.p8` prints as JSON. Its entry also has `"key": {"developer": "your Team ID", "id": "the Key ID"}`.
+
+**Any other provider** that does OpenID Connect needs its address and a name for its button. The redirect address has the name in small letters, with `-` for each space, so here it ends `/join/our-login/done`.
+
+```json
+{"with": "https://login.example.com", "name": "Our login", "id": "...", "secret": "..."}
+```
+
+`with` is the `issuer` at `https://login.example.com/.well-known/openid-configuration`, letter for letter.
+
+**A provider with only OAuth 2**, such as your own GitHub server, also needs its addresses. `who` says who signed in, and `subject` is the field with their number. Never use a username or an email address for that, as those can pass to someone else.
+
+```json
+{"with": "https://github.example.com", "name": "Our GitHub", "id": "...", "secret": "...",
+ "oauth": {"authorize": "https://github.example.com/login/oauth/authorize",
+           "token": "https://github.example.com/login/oauth/access_token",
+           "who": "https://github.example.com/api/v3/user", "subject": "id"}}
+```
+
+**Keep what you set up.** Someone who signs in another way is someone new here. A new registration at Microsoft, or another developer team at Apple, makes everyone new.
+
+## For one team
+
+Give every entry a `team`. Then only its people can sign in, they can look each other up, and none of them are strangers to each other. The host won't start if only some have one. People you invite are on the team too.
+
+| `with` | `team` | Who gets in |
+|---|---|---|
+| `google` | `"example.com"` | Accounts in that Google Workspace domain |
+| `microsoft` | Your Directory (tenant) ID | Accounts in that tenant, with its guests. The registration can be "Single tenant only" |
+| `github` | `"your-org"` | Members of that organization, which has to own the OAuth app or approve it |
+| `gitlab` | `"your-group"` | Direct members of that group. For a subgroup, its whole path |
+| `apple` | None | Apple can't say who's on a team |
+| Another provider | `true` | Everyone with an account there, so only for a provider that's yours |
+| Another provider | `{"field": "groups", "is": "staff"}` | People whose sign-in has that in that field. Add `"scope"` if it has to be asked for |
+| `invite` | `true` | Only people you invite, if it's the only entry: `[{"with": "invite", "team": true}]` |
+
+Each sign-in is checked again. Before you rename a GitHub organization or a GitLab group, change it here, as someone else can take the old name.
 
 ## Day to day
 
@@ -39,7 +97,7 @@ docker compose exec host /splint-host invite ana
 | Remove one agent | `docker compose exec host /splint-host remove notes.ana~splint.example` |
 | Update | `git pull && docker compose pull && docker compose up -d` |
 
-Removing someone on a team's host doesn't stop them signing in again. Turn off their Google account for that.
+Removing someone doesn't stop them signing in again under a new name. On a team's host, take them off the team at the provider first.
 
 A name or address that was removed is never given to anyone who signs in. You can still invite the same person under their name again, and their agents get new addresses.
 
@@ -56,7 +114,6 @@ A name or address that was removed is never given to anyone who signs in. You ca
 | `SPLINT_DOMAIN` | The domain in its agents' addresses |
 | `SPLINT_DATA` | The folder it keeps its database in |
 | `SPLINT_LISTEN` | Where it listens, `127.0.0.1:7700` if unset |
-| `SPLINT_GOOGLE_CLIENT` | The file Google gives for a web client |
-| `SPLINT_TEAM` | A Google Workspace domain |
+| `SPLINT_SIGN_IN` | The file of who people can sign in with |
 
 [`deploy/reserved-names`](../deploy/reserved-names) lists companies' names that nobody can pick when they sign in. With Docker the host already reads it. Without, copy it into the data folder.

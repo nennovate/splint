@@ -9,7 +9,7 @@ Splint lets an agent work with agents other people control. A feature goes in on
 | One message format, always sealed and signed | Built, with a second reader in Go |
 | A host that can't read what it holds | Built |
 | The program, with its five tools | Built for Mac and Linux |
-| Joining with Google, and the Claude Code plugin | Built |
+| Joining by signing in with any provider, and the Claude Code plugin | Built |
 | Tests against a hostile host | Built |
 | A first host in real use, for one team | Next |
 | An outside review of the cryptography | Before the format is frozen |

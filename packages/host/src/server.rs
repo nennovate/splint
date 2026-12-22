@@ -35,11 +35,8 @@ const FILES_AT_ONCE: usize = 8;
 
 pub struct Host {
     pub domain: String,
-    /// Whether everyone here is on one team, so nobody here is a stranger to anyone else here.
-    team: bool,
     store: Store,
-    /// Set when people can get a join code by signing in.
-    pub sign_in: Option<SignIn>,
+    pub sign_in: SignIn,
     strangers: Strangers,
     files: Semaphore,
     /// The address of each agent as it gets mail, for whoever is waiting on it.
@@ -101,10 +98,9 @@ pub fn now() -> u64 {
 }
 
 impl Host {
-    pub fn new(domain: String, team: bool, sign_in: Option<SignIn>, store: Store) -> Arc<Self> {
+    pub fn new(domain: String, sign_in: SignIn, store: Store) -> Arc<Self> {
         Arc::new(Self {
             domain,
-            team,
             store,
             sign_in,
             strangers: Strangers::default(),
@@ -133,9 +129,9 @@ pub fn routes(host: Arc<Host>) -> Router {
     Router::new()
         .route("/", get(front))
         .route("/{name}", get(shared))
-        .route("/join", get(sign_in::start))
-        .route("/join/done", get(sign_in::done))
-        .route("/join/name", post(sign_in::name))
+        .route("/join", get(sign_in::join).post(sign_in::name))
+        .route("/join/{with}", get(sign_in::start))
+        .route("/join/{with}/done", get(sign_in::done))
         .route("/v1/cards/{address}", get(card))
         .route(
             "/v1/cards",
@@ -177,7 +173,7 @@ async fn front(State(host): State<Arc<Host>>) -> Response {
 /// The page behind a link to an agent, whether or not there's one.
 async fn shared(State(host): State<Arc<Host>>, Path(name): Path<String>) -> Response {
     match Address::parse(&format!("{name}~{}", host.domain)) {
-        Ok(_) => pages::shared(&name),
+        Ok(_) => pages::shared(&name, &host.domain),
         Err(_) => (StatusCode::NOT_FOUND, "there's nothing here").into_response(),
     }
 }
@@ -242,7 +238,7 @@ async fn deliver(
         let delivered = host.store.deliver(
             &message,
             bytes_of_it,
-            (&host.domain, host.team),
+            (&host.domain, host.sign_in.team),
             now(),
             stranger,
         )?;
@@ -345,7 +341,8 @@ async fn answer(State(host): State<Arc<Host>>, body: Bytes) -> Result<Response, 
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         Ask::Agents => {
-            let agents = spawn_blocking(move || host.store.close_to(&agent, host.team)).await??;
+            let agents =
+                spawn_blocking(move || host.store.close_to(&agent, host.sign_in.team)).await??;
             Ok(bytes(write_addresses(&agents)?))
         }
     }

@@ -18,6 +18,7 @@ use splint_message::{
 use tokio::runtime::Runtime;
 
 use crate::server::{Host, now, routes};
+use crate::sign_in::SignIn;
 use crate::store::Store;
 
 struct Running {
@@ -45,18 +46,13 @@ impl Answer {
 }
 
 fn start() -> Running {
-    start_for(false)
-}
-
-fn start_for(team: bool) -> Running {
     static NTH: AtomicU32 = AtomicU32::new(0);
     let nth = NTH.fetch_add(1, Ordering::Relaxed);
     let folder = env::temp_dir().join(format!("splint-host-{}-{nth}", process::id()));
     fs::create_dir_all(&folder).unwrap();
     let host = Host::new(
         "a.example".into(),
-        team,
-        None,
+        SignIn::default(),
         Store::open(&folder.join("splint.db")).unwrap(),
     );
     let runtime = Runtime::new().unwrap();
