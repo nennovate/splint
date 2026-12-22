@@ -1,8 +1,8 @@
 """Joining by signing in, at stand-ins for providers that check what a host sends them."""
 
 import base64
+import contextlib
 import hashlib
-import html
 import http.client
 import json
 import re
@@ -14,6 +14,8 @@ import subprocess
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
@@ -185,10 +187,16 @@ class Browser:
         return answer.status, body, said
 
 
-def code_in(page: str) -> str:
-    found = re.search(r"this code: ([^<\s]+)\n", page)
+def asked_in(page: str) -> dict:
+    """What the page's button sends, for the agent it's about."""
+    found = re.search(r'name="for" value="([\w-]{43})"', page)
     assert found, page
-    return html.unescape(found.group(1))
+    return {"for": found.group(1)}
+
+
+def an_agent() -> str:
+    """What's in the link of some agent, whose code nobody here has."""
+    return encoded(secrets.token_bytes(32))
 
 
 ANA = {"sub": "1", "email": "ana.diaz@team.example", "hd": "team.example"}
@@ -214,9 +222,9 @@ class SigningIn(unittest.TestCase):
     def browser(self) -> Browser:
         return Browser(self.all.at["a.example"])
 
-    def signed_in(self, at: Provider, account: dict) -> tuple[Browser, str]:
+    def signed_in(self, at: Provider, account: dict, agent: str | None = None) -> tuple[Browser, str]:
         browser = self.browser()
-        status, _, said = browser.go(f"/join/{at.name.lower()}")
+        status, _, said = browser.go(f"/join/{at.name.lower()}?for={agent or an_agent()}")
         self.assertEqual(status, 303)
         for needed in ("__Host-", "Secure", "HttpOnly", "SameSite=Lax", "Path=/"):
             self.assertIn(needed, said["set-cookie"])
@@ -224,50 +232,99 @@ class SigningIn(unittest.TestCase):
         return browser, page
 
     def join(self, at: Provider, account: dict, name: str) -> Agent:
-        browser, _ = self.signed_in(at, account)
-        _, page, _ = browser.go("/join", {"name": name})
         agent = self.all.agent(name)
-        agent.link = agent.call("join", code=code_in(page))["link"]
+        link = urlsplit(agent.call("join", host="a.example")["open"])
+        self.assertEqual((link.scheme, link.netloc, link.path), ("https", "a.example", "/join"))
+        browser, page = self.signed_in(at, account, parse_qs(link.query)["for"][0])
+        self.assertIn("You're done here", browser.go("/join", {"name": name, **asked_in(page)})[1])
+        agent.link = agent.call("join")["link"]
         return agent
 
-    def test_a_new_person_signs_in_picks_a_name_and_joins(self) -> None:
+    def test_a_new_person_signs_in_picks_a_name_and_their_agent_is_in(self) -> None:
         google = self.provider()
         self.host(google.entry())
+        agent = self.all.agent("ana")
+        said = agent.call("join", host="a.example")
+        self.assertFalse(said["joined"])
+        link = urlsplit(said["open"])
         # With one provider there's nothing to choose.
         browser = self.browser()
-        _, page, _ = browser.go(google.sign_in(browser.go("/join")[2]["location"], ANA))
+        _, page, said = browser.go(google.sign_in(browser.go(f"/join?{link.query}")[2]["location"], ANA))
         self.assertIn('value="ana-diaz"', page)
         self.assertIn("the way you did then", " ".join(page.split()))
+        self.assertIn("frame-ancestors 'none'", said["content-security-policy"])
+        asked = asked_in(page)
         for wrong, why in (("Ana!", "lowercase"), ("admin", "taken"), ("", "lowercase")):
-            _, page, _ = browser.go("/join", {"name": wrong})
+            _, page, _ = browser.go("/join", {"name": wrong, **asked})
             self.assertIn(why, page)
-        _, page, said = browser.go("/join", {"name": "ana"})
-        self.assertIn("script-src 'sha256-", said["content-security-policy"])
-        code = code_in(page)
-        self.assertTrue(code.startswith("ana~a.example/"))
-        joined = self.all.agent("ana").call("join", code=code)
-        self.assertEqual(joined["address"], "notes.ana~a.example")
-        # Signing in again gives another code for the same name, and picks nothing, even with a new email.
-        _, page = self.signed_in(google, {**ANA, "email": "ana@married.example"})
-        self.assertTrue(code_in(page).startswith("ana~a.example/"))
+        # The agent waits for her, and finishes by itself.
+        got = {}
+        waiting = threading.Thread(target=lambda: got.update(agent.call("join")))
+        waiting.start()
+        time.sleep(0.5)
+        self.assertIn("You're done here", browser.go("/join", {"name": "ana", **asked})[1])
+        waiting.join(timeout=20)
+        self.assertEqual((got["joined"], got["address"]), (True, "notes.ana~a.example"))
+        # Another agent of hers needs only a yes, even with a new email.
+        desk = self.all.agent("desk", name="desk")
+        link = urlsplit(desk.call("join", host="a.example")["open"])
+        browser, page = self.signed_in(google, {**ANA, "email": "ana@married.example"}, parse_qs(link.query)["for"][0])
+        self.assertNotIn("Pick your name", page)
+        self.assertIn("<b>ana</b>~a.example", page)
+        browser.go("/join", asked_in(page))
+        self.assertEqual(desk.call("join")["address"], "desk.ana~a.example")
         # Nobody else gets that name, however they ask. Having her old email is nothing.
-        browser, _ = self.signed_in(google, {**ANA, "sub": "2"})
-        self.assertIn("taken", browser.go("/join", {"name": "ana"})[1])
+        browser, page = self.signed_in(google, {**ANA, "sub": "2"})
+        asked = asked_in(page)
+        self.assertIn("taken", browser.go("/join", {"name": "ana", **asked})[1])
         self.all.hosts["a.example"].invite("cai")
-        self.assertIn("taken", browser.go("/join", {"name": "cai"})[1])
-        self.assertEqual(code_in(browser.go("/join", {"name": "ben"})[1]).split("/")[0], "ben~a.example")
+        self.assertIn("taken", browser.go("/join", {"name": "cai", **asked})[1])
+        self.assertIn("<b>ben</b>~a.example", browser.go("/join", {"name": "ben", **asked})[1])
         # A name is one person's: whoever runs the host can't invite someone else under it by mistake.
         with self.assertRaises(subprocess.CalledProcessError) as refused:
             self.all.hosts["a.example"].invite("ana")
         self.assertIn("another name", refused.exception.stderr)
+
+    def test_only_a_yes_from_its_own_person_lets_an_agent_in(self) -> None:
+        google = self.provider()
+        host = self.host(google.entry())
+        self.join(google, ANA, "ana")
+        eves = self.all.agent("eve", name="eve")
+        link = parse_qs(urlsplit(eves.call("join", host="a.example")["open"]).query)["for"][0]
+
+        def codes() -> int:
+            with contextlib.closing(sqlite3.connect(host.data / "splint.db")) as db:
+                return db.execute("SELECT count(*) FROM codes").fetchone()[0]
+
+        # Ana follows a link of Eve's, and her provider signs her in without a word. That's not a yes.
+        ana, page = self.signed_in(google, ANA, link)
+        self.assertIn("If someone else sent you the link, close this page", page)
+        self.assertEqual(codes(), 0)
+        # Nor is a yes meant for another agent, from a page she opened first.
+        hers = an_agent()
+        for asked in ({"for": hers}, {}, {"for": ""}):
+            self.assertIn(NOT_HERE, ana.go("/join", asked)[1])
+        self.assertEqual(codes(), 0)
+        # Whoever only has a link can't be the agent, once Ana has let hers in.
+        ana, page = self.signed_in(google, ANA, hers)
+        self.assertIn("You're done here", ana.go("/join", asked_in(page))[1])
+        for asked in (hers, ""):
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(f"http://127.0.0.1:{host.port}/v1/codes", asked.encode())
+            self.assertEqual(refused.exception.code, 404)
+            refused.exception.close()
+        # And nobody else can take it from her.
+        ben, page = self.signed_in(google, BEN, hers)
+        said = ben.go("/join", {"name": "ben", **asked_in(page)})[1]
+        self.assertIn("Someone else connected this agent", said)
 
     def test_a_name_once_used_is_never_picked_by_someone_else(self) -> None:
         google = self.provider()
         host = self.host(google.entry())
         self.join(google, ANA, "ana")
         subprocess.run([BUILT / "splint-host", "remove", "ana"], env=host.settings, check=True, capture_output=True)
-        browser, _ = self.signed_in(google, BEN)
-        self.assertIn("taken", browser.go("/join", {"name": "ana"})[1])
+        browser, page = self.signed_in(google, BEN)
+        self.assertIn("taken", browser.go("/join", {"name": "ana", **asked_in(page)})[1])
 
     def test_a_name_that_is_spoken_for_is_never_picked(self) -> None:
         provider = self.provider()
@@ -277,28 +334,30 @@ class SigningIn(unittest.TestCase):
         host.invite("ben")
         with sqlite3.connect(host.data / "splint.db") as db:
             db.execute("DELETE FROM codes")
-        eve, _ = self.signed_in(provider, {"sub": "666"})
+        eve, page = self.signed_in(provider, {"sub": "666"})
         for name in ("acme", "bay-4", "ben"):
-            self.assertIn("taken", eve.go("/join", {"name": name})[1], name)
-        self.assertIn("eve~a.example", eve.go("/join", {"name": "eve"})[1])
+            self.assertIn("taken", eve.go("/join", {"name": name, **asked_in(page)})[1], name)
+        self.assertIn("<b>eve</b>~a.example", eve.go("/join", {"name": "eve", **asked_in(page)})[1])
 
     def test_a_sign_in_works_only_in_its_own_browser_and_once(self) -> None:
         google = self.provider()
         self.host(google.entry())
         browser, other = self.browser(), self.browser()
-        back = google.sign_in(browser.go("/join")[2]["location"], ANA)
+        agent = an_agent()
+        (link, asked) = (f"/join?for={agent}", {"name": "eve", "for": agent})
+        back = google.sign_in(browser.go(link)[2]["location"], ANA)
         self.assertIn(NOT_HERE, other.go(back)[1])
-        other.go("/join")
+        other.go(link)
         self.assertIn(NOT_HERE, other.go(back)[1])
-        self.assertIn(NOT_HERE, other.go("/join", {"name": "eve"})[1])
+        self.assertIn(NOT_HERE, other.go("/join", asked)[1])
         # Before the provider has said who it is, there's no name to pick.
-        self.assertIn(NOT_HERE, browser.go("/join", {"name": "eve"})[1])
+        self.assertIn(NOT_HERE, browser.go("/join", asked)[1])
         browser.go(back)
-        self.assertIn("ana~a.example", browser.go("/join", {"name": "ana"})[1])
-        self.assertIn(NOT_HERE, browser.go("/join", {"name": "eve"})[1])
+        self.assertIn("<b>ana</b>~a.example", browser.go("/join", {**asked, "name": "ana"})[1])
+        self.assertIn(NOT_HERE, browser.go("/join", asked)[1])
         # Eve signs in as a browser without a cookie would, and gives Ben the link.
         hashed = lambda text: encoded(hashlib.sha256(text.encode()).digest())
-        asked = {name: one for name, [one] in parse_qs(urlsplit(browser.go("/join")[2]["location"]).query).items()}
+        asked = {name: one for name, [one] in parse_qs(urlsplit(browser.go(link)[2]["location"]).query).items()}
         asked |= {"state": hashed("state id "), "nonce": hashed("nonce id ")}
         asked["code_challenge"] = hashed(hashed("verifier id "))
         eves = google.sign_in(f"{google.base}/authorize?{urlencode(asked)}", {"sub": "666"})
@@ -311,25 +370,26 @@ class SigningIn(unittest.TestCase):
         one, bad, down = self.provider("One"), self.provider("Bad", basic=True), self.provider("Down")
         down.down()
         self.host(one.entry(), bad.entry(), down.entry())
-        page = self.browser().go("/join")[1]
-        self.assertEqual(re.findall(r'href="(/join/\w+)">Sign in with (\w+)', page),
-            [("/join/one", "One"), ("/join/bad", "Bad"), ("/join/down", "Down")])
+        agent = f"?for={an_agent()}"
+        page = self.browser().go("/join" + agent)[1]
+        self.assertEqual(re.findall(r'href="(/join/[^"]+)">Sign in with (\w+)', page),
+            [("/join/one" + agent, "One"), ("/join/bad" + agent, "Bad"), ("/join/down" + agent, "Down")])
         # One that's down stops nobody else, and works once it's back.
-        self.assertIn("Down can't be reached", self.browser().go("/join/down")[1])
+        self.assertIn("Down can't be reached", self.browser().go("/join/down" + agent)[1])
         # The same number and email at two providers are two people.
         self.join(one, ANA, "ana")
         browser, page = self.signed_in(bad, ANA)
         self.assertIn("Pick your name", page)
-        self.assertIn("taken", browser.go("/join", {"name": "ana"})[1])
-        self.assertIn("eve~a.example/", browser.go("/join", {"name": "eve"})[1])
-        self.assertTrue(code_in(self.signed_in(one, ANA)[1]).startswith("ana~"))
+        self.assertIn("taken", browser.go("/join", {"name": "ana", **asked_in(page)})[1])
+        self.assertIn("<b>eve</b>~a.example", browser.go("/join", {"name": "eve", **asked_in(page)})[1])
+        self.assertIn("<b>ana</b>~a.example", self.signed_in(one, ANA)[1])
         down.up()
         self.assertIn("Pick your name", self.signed_in(down, ANA)[1])
         # Ana picks the bad one, which sends her on to the good one with the same state, to be shown the
         # code she comes back with.
         browser = self.browser()
-        state = parse_qs(urlsplit(browser.go("/join/bad")[2]["location"]).query)["state"][0]
-        code = parse_qs(urlsplit(one.sign_in(self.browser().go("/join/one")[2]["location"], ANA)).query)["code"][0]
+        state = parse_qs(urlsplit(browser.go("/join/bad" + agent)[2]["location"]).query)["state"][0]
+        code = parse_qs(urlsplit(one.sign_in(self.browser().go("/join/one" + agent)[2]["location"], ANA)).query)["code"][0]
         back = urlencode({"state": state, "code": code})
         self.assertIn(NOT_HERE, browser.go(f"/join/one/done?{back}")[1])
         self.assertNotIn(code, bad.shown)
@@ -347,7 +407,7 @@ class SigningIn(unittest.TestCase):
             time.sleep(0.001)
             waiting = socket.create_connection(("127.0.0.1", self.all.at["a.example"]))
             self.addCleanup(waiting.close)
-            waiting.sendall(b"GET /join/slow HTTP/1.1\r\nhost: a.example\r\n\r\n")
+            waiting.sendall(f"GET /join/slow?for={an_agent()} HTTP/1.1\r\nhost: a.example\r\n\r\n".encode())
         started = time.monotonic()
         self.assertIn("Pick your name", self.signed_in(fine, ANA)[1])
         self.assertLess(time.monotonic() - started, 5)
@@ -362,7 +422,7 @@ class SigningIn(unittest.TestCase):
             liar = self.provider()
             liar.found |= lie
             self.host(liar.entry())
-            status, page, said = self.browser().go("/join")
+            status, page, said = self.browser().go(f"/join?for={an_agent()}")
             self.assertEqual((status, "location" in said), (403, False), lie)
             self.assertIn("can't be used", page)
             self.all.hosts["a.example"].stop()
@@ -376,7 +436,7 @@ class SigningIn(unittest.TestCase):
             return {"sub": "1", "tid": says or tenant, "iss": f"{many.base}/{tenant}/v2.0"}
 
         self.join(many, account("t1"), "ana")
-        self.assertIn("ana~", code_in(self.signed_in(many, account("t1"))[1]))
+        self.assertIn("<b>ana</b>~a.example", self.signed_in(many, account("t1"))[1])
         self.assertIn("Pick your name", self.signed_in(many, account("t2"))[1])
         self.assertIn("didn't sign you in", self.signed_in(many, account("t2", says="t1"))[1])
 
@@ -387,9 +447,9 @@ class SigningIn(unittest.TestCase):
         ana = {"id": 583231, "login": "Ana-D", "orgs": {"acme": "active"}}
         browser, page = self.signed_in(hub, ana)
         self.assertIn('value="ana-d"', page)
-        self.assertIn("ana~", browser.go("/join", {"name": "ana"})[1])
+        self.assertIn("<b>ana</b>~", browser.go("/join", {"name": "ana", **asked_in(page)})[1])
         # A username changes hands, and the number doesn't.
-        self.assertIn("ana~", code_in(self.signed_in(hub, {**ana, "login": "new"})[1]))
+        self.assertIn("<b>ana</b>~", self.signed_in(hub, {**ana, "login": "new"})[1])
         self.assertIn("Pick your name", self.signed_in(hub, {**ana, "id": 2})[1])
         # Someone who left is refused, however long they've been here.
         for orgs in ({}, {"acme": "pending"}, {"other": "active"}):
@@ -480,14 +540,14 @@ class SigningIn(unittest.TestCase):
     def test_pages_for_people(self) -> None:
         host = self.all.host("b.example")
         browser = Browser(self.all.at["b.example"])
-        self.assertIn("Joining here takes a code", browser.go("/join")[1])
+        self.assertIn("Joining here takes a code", browser.go(f"/join?for={an_agent()}")[1])
         guide = "https://github.com/nennovate/splint/releases/latest/download/agents.md"
         for path, ask in (("/", "My team's host is b.example"), ("/notes.ben", "https://b.example/notes.ben<")):
             page = browser.go(path)[1]
             copied = re.findall(r"<code>(.*?)</code><button>Copy", page, re.DOTALL)
-            self.assertEqual(len(copied), 1, "one thing to copy")
-            self.assertIn(guide, copied[0])
-            self.assertIn(ask, copied[0])
+            self.assertIn(guide, copied[-1])
+            self.assertIn(ask, copied[-1])
+        self.assertIn("<code>https://b.example/mcp</code>", browser.go("/")[1])
         for wrong in ("/%3Cscript%3E", "/x.y.z", "/ben"):
             status, page, _ = browser.go(wrong)
             self.assertEqual((status, "<script" in page), (404, False))

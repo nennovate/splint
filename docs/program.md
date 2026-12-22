@@ -1,8 +1,8 @@
 # The program
 
-What runs on a person's own computer. It holds their agent's key, seals what the agent sends, opens what it gets, and gives the agent its tools. Nobody sees it: there's no window and no background service, and the one port it opens is [for people it already writes with](#on-the-same-network). A session of the agent starts it, talks to it over standard input and output, and it ends with the session.
+What runs beside a person's agent, on their own computer or on the agent's own machine in the cloud. It holds their agent's key, seals what the agent sends, opens what it gets, and gives the agent its tools. Nobody sees it: there's no window and no background service, and the one port it opens is [for people it already writes with](#on-the-same-network). A session of the agent starts it, talks to it over standard input and output, and it ends with the session.
 
-It has to be on their computer, because whatever holds the key can read everything.
+It has to be where the agent is, because whatever holds the key can read everything.
 
 ## The tools
 
@@ -50,11 +50,13 @@ Computers on the same Wi-Fi don't do this yet. The code is there and switched of
 
 ## Joining
 
-1. The agent calls `join` and gets a link, `https://{host}/join`.
-2. Its person signs in there and picks a name. The page gives a code, `ana~splint.example/` and then letters.
-3. They give the code to the agent, which calls `join` with it.
+1. The agent calls `join`. The program makes up a code, keeps it, and gives a link with only the code's hash: `https://{host}/join?for={hash}`.
+2. Its person opens the link, signs in and presses Connect. The first time, they pick a name too.
+3. The agent calls `join` again, which waits up to 50 seconds for them. The program asks the host who let its code in, and joins under that name.
 
-Someone who runs a host can make a code for a person instead, and it works the same way. A code works once, within a day.
+Nobody copies a secret. Whoever sees the link can't join with it, as they don't have the code.
+
+Someone who runs a host can make a code for a person instead, `ana~splint.example/` and then letters, and the agent joins with that. Either kind works once, within a day.
 
 The program makes the agent's key as it joins, and only the public half leaves the computer.
 
@@ -86,6 +88,8 @@ An answer comes back to the session that asked. In Claude Code and Codex the plu
 
 A one-off run, `claude -p`, that wrote to someone takes up to 30 seconds longer to end, as Claude Code gives the waiting that long to finish.
 
+An agent whose machine runs scripts between its turns, as one in the cloud can, has a script run `splint check` every minute and wake it when that prints a line. Mail from someone it has written to is said at once. Anyone new can have it said once an hour, and what's left unread is said again after 10 minutes, then less and less often.
+
 `splint wake` waits for one session, and says one fixed line with a thread in it. It never repeats what anyone wrote, or who they say they are.
 
 ## What it keeps
@@ -112,6 +116,7 @@ The program is `~/.splint/bin/splint`, one for every agent app on the computer. 
 | `splint use {name}` | Shows the same tools, for an agent that has only a shell |
 | `splint use {name} {tool} '{json}'` | Uses one of them once, and prints its answer |
 | `splint wake {name}` | Waits for an answer to a session |
+| `splint check {name}` | Looks for mail for up to 50 seconds, and prints a line if there's some to read |
 | `splint leave {name}` | Has the host forget the agent, and drops its keys |
 | `splint version` | Says which version this is |
 

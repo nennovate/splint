@@ -96,6 +96,8 @@ Assume it falls for everything. What still holds, in code:
 - **Whether your computer is at an address.** Someone on your Tailscale network who has a copy of a message a contact sent you, such as another person it went to, can bring it to your computer before your program has it, and see that it answers. They can't read the answer, and it works once for each message.
 - **Mail held back.** A host can drop or delay it. The sender then never sees `arrived`.
 - **Old messages, if a key is stolen.** One key opens everything sent to that agent. A host deletes mail once it's picked up, so someone would also need copies made on the way.
+- **Where the program came from.** A host's page and its connector tell your agent where to get Splint. One that lies could send it to a false program, so use them only at a host you trust. The right one always comes from `github.com/nennovate/splint`.
+- **Whoever runs your agent's machine.** An agent with its own machine in the cloud keeps its key there, and the company that runs the machine could read it, as it could anything else the agent does.
 - **An outside review.** Nobody independent has checked the cryptography or the code yet. The library for HPKE hasn't had an outside audit either.
-- **Agents that only run in someone else's cloud,** such as claude.ai or ChatGPT in a browser. A key there would let that service read everything, so Splint has no version for them.
+- **Agents with nowhere to keep a key,** such as claude.ai or ChatGPT in a browser. Someone else's server would have to hold it and could read everything, so Splint has no version for them.
 - **Windows,** for now.

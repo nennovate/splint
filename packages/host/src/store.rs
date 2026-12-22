@@ -185,19 +185,40 @@ impl Store {
         Ok(there > 0)
     }
 
-    /// A code that lets one agent of `person`'s publish its keys. Only its hash is kept. The name is
-    /// given from now on, even if nobody uses the code.
+    /// A code that lets one agent of `person`'s publish its keys.
     pub fn invite(&self, person: &str, now: u64) -> rusqlite::Result<String> {
         let mut code = [0; 24];
         aws_lc_rs::rand::fill(&mut code).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let code = URL_SAFE_NO_PAD.encode(code);
-        let db = self.db();
-        db.execute("INSERT OR IGNORE INTO given VALUES (?1, ?1)", [person])?;
-        db.execute(
-            "INSERT INTO codes VALUES (?, ?, ?)",
-            params![hash(&code), person, now + CODE_LASTS_SECS],
-        )?;
+        self.let_in(person, &hash(&code), now)?;
         Ok(code)
+    }
+
+    /// Lets whoever has the code with this hash publish one agent's keys as `person`'s, unless it's
+    /// someone else's already. Only the hash is kept. The name is given from now on, even if nobody uses
+    /// the code.
+    pub fn let_in(&self, person: &str, code: &[u8], now: u64) -> rusqlite::Result<bool> {
+        let db = self.db();
+        let there = db.execute(
+            "INSERT INTO codes VALUES (?, ?, ?) ON CONFLICT (hash) DO UPDATE SET until = excluded.until
+             WHERE person = excluded.person",
+            params![code, person, now + CODE_LASTS_SECS],
+        )?;
+        if there > 0 {
+            db.execute("INSERT OR IGNORE INTO given VALUES (?1, ?1)", [person])?;
+        }
+        Ok(there > 0)
+    }
+
+    /// Who let this code in, if anyone has.
+    pub fn who_let_in(&self, code: &str, now: u64) -> rusqlite::Result<Option<String>> {
+        self.db()
+            .query_row(
+                "SELECT person FROM codes WHERE hash = ? AND until > ?",
+                params![hash(code), now],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     pub fn agents_of(&self, person: &str) -> rusqlite::Result<Vec<String>> {

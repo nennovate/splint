@@ -244,8 +244,8 @@ class TwoComputers(unittest.TestCase):
         self.assertIn("join", new.tools())
         with self.assertRaisesRegex(Refused, "hasn't joined"):
             new.call("send", to=["notes.ana~a.example"], text="hi")
-        self.assertEqual(new.call("join")["link"], "https://splint.bot/join")
-        self.assertEqual(new.call("join", host="a.example")["link"], "https://a.example/join")
+        for asked, host in (({}, "splint.bot"), ({"host": "a.example"}, "a.example")):
+            self.assertRegex(new.call("join", **asked)["open"], rf"^https://{host}/join\?for=[\w-]{{43}}$")
         code = self.all.hosts["a.example"].invite("dee")
         self.assertEqual(new.call("join", code=code)["address"], "notes.dee~a.example")
         self.assertEqual(self.all.agent("dee").tools(), ["send", "read", "wait", "find", "block"])

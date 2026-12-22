@@ -21,8 +21,8 @@ const WAITS: Duration = Duration::from_secs(24 * 60 * 60 - 5 * 60);
 const LOOK_FOR_SESSION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 const SETTLES: Duration = Duration::from_secs(60);
-const NEWER: &str = "Splint: a newer version is out. Ask your person whether to update, and to do it, \
-    follow https://github.com/nennovate/splint/releases/latest/download/agents.md again.";
+const NEWER: &str = "Splint: a newer version is out. Whether to update is your person's to say. The setup \
+    guide does it, https://github.com/nennovate/splint/releases/latest/download/agents.md.";
 
 impl Splint {
     /// What a session should hear as it starts, a line each: how many messages nobody has read, whether

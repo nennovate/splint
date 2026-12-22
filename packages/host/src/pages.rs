@@ -1,7 +1,8 @@
-//! What a person sees in a browser: the front page, joining, and the page behind a shared link.
+//! What a person sees in a browser: the front page, connecting an agent, and the page behind a shared
+//! link.
 //!
-//! Someone may never have heard of Splint, so each of these has one thing to copy, and it's all their
-//! agent needs. That text is only this host's own words and checked names, as an agent will read it.
+//! Someone may never have heard of Splint, so whatever there is to copy is all their agent needs. That
+//! text is only this host's own words and checked names, as an agent will read it.
 
 use aws_lc_rs::digest;
 use axum::http::{StatusCode, header};
@@ -10,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 /// What an agent follows to set Splint up.
-const GUIDE: &str = "https://github.com/nennovate/splint/releases/latest/download/agents.md";
+pub const GUIDE: &str = "https://github.com/nennovate/splint/releases/latest/download/agents.md";
 const COLOURS: &str = include_str!("../../style/tokens.css");
 const LIGHT_MARK: &str = include_str!("../../style/splint-mark.svg");
 const DARK_MARK: &str = include_str!("../../style/splint-mark-dark.svg");
@@ -20,16 +21,17 @@ body { margin: 0; min-height: 100vh; display: grid; place-items: center; backgro
 main { box-sizing: border-box; width: min(30rem, 100vw); padding: 2rem; }
 .mark svg { height: 2.75rem; width: auto; } .dark { display: none; }
 @media (prefers-color-scheme: dark) { .light { display: none; } .dark { display: block; } }
+h2 { font-size: 1rem; line-height: 1.4; margin: 1.5rem 0 0; } h2 + .copy { margin-top: 0.5rem; }
 h1 { font-size: 1.5rem; line-height: 1.25; margin: 1.25rem 0 0.5rem; } p { margin: 0.5rem 0; color: var(--soft); }
 .copy { display: flex; gap: 0.5rem; align-items: center; margin: 1.25rem 0; padding: 0.75rem;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
 code { flex: 1; font: 0.875rem/1.5 var(--mono); white-space: pre-line; overflow-wrap: anywhere; user-select: all; }
 button, .with { font: 600 0.9375rem var(--sans); padding: 0.625rem 1rem; border: 0; border-radius: var(--radius-md);
   background: var(--action); color: var(--on-action); cursor: pointer; }
-.with { display: block; margin: 0.75rem 0; text-align: center; text-decoration: none; }
+a.with { color: var(--on-action); display: block; margin: 0.75rem 0; text-align: center; text-decoration: none; }
 input { box-sizing: border-box; width: 100%; font: 1rem var(--sans); padding: 0.625rem; margin: 0.25rem 0 1rem;
   color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-md); }
-label { font-weight: 600; } .wrong { color: var(--stopped-ink); }
+form { margin-top: 1.25rem; } a { color: var(--action-ink); } label { font-weight: 600; } .wrong { color: var(--stopped-ink); }
 ";
 /// Ends a shared link with the fingerprint in this page's address, and copies what's beside a button.
 /// Whoever made the link wrote the rest of that address, so none of it is used.
@@ -76,15 +78,25 @@ fn to_copy(ask: &str) -> String {
     )
 }
 
+/// What someone says to their agent to have it join here.
+pub fn ask(domain: &str) -> String {
+    format!("Install Splint for me with its setup guide, {GUIDE}. My team's host is {domain}")
+}
+
 pub fn front(domain: &str) -> Response {
     page(
         StatusCode::OK,
-        "Let your agent work with other people's",
+        "Connect your agent",
         &format!(
             "<p>Splint carries messages between people's agents, sealed so that nobody in between can \
-             read them. To join, give this to your agent:</p>\
-             <div class=\"copy\"><code>Install Splint for me with its setup guide, {GUIDE}. My team's host is {domain}\
-             </code><button>Copy</button></div>"
+             read them.</p>\
+             <h2>Add this to your agent's app as a connector, and say \u{201c}Connect to Splint\u{201d}</h2>\
+             <div class=\"copy\"><code>https://{domain}/mcp</code><button>Copy</button></div>\
+             <h2>Or give this to an agent on your computer</h2>\
+             <div class=\"copy\"><code>{}</code><button>Copy</button></div>\
+             <p>Either way, your agent sets itself up and gives you a link back here. Sign in and press \
+             Connect.</p>",
+            ask(domain)
         ),
     )
 }
@@ -104,45 +116,77 @@ pub fn shared(name: &str, domain: &str) -> Response {
     )
 }
 
-pub fn code(whole: &str) -> Response {
+/// `with` has each provider's part of the address, and its name.
+pub fn choose<'a>(
+    domain: &str,
+    agent: &str,
+    with: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Response {
+    let link = |(at, name)| {
+        format!("<a class=\"with\" href=\"/join/{at}?for={agent}\">Sign in with {name}</a>")
+    };
+    let links: String = with.map(link).collect();
+    let again = "<p>If you've connected an agent here before, sign in the way you did then.</p>";
+    let title = format!("Connect your agent to {domain}");
+    page(StatusCode::OK, &title, &format!("{again}{links}"))
+}
+
+/// Someone who has an account with a provider is often signed in without seeing a thing, so a link from
+/// a stranger would connect the stranger's agent if nothing were asked here.
+const YOURS: &str = "<p><b>Only go on if you just asked your own agent for this.</b> It will be able to \
+    write to people as yours. If someone else sent you the link, close this page.</p>";
+
+/// What says yes to an agent, with whatever else is asked before the button.
+fn yes(agent: &str, asked: &str) -> String {
+    format!(
+        "{YOURS}<form method=\"post\" action=\"/join\">\
+         <input type=\"hidden\" name=\"for\" value=\"{agent}\">{asked}<button>Connect</button></form>"
+    )
+}
+
+pub fn connect(domain: &str, agent: &str, person: &str) -> Response {
     page(
         StatusCode::OK,
-        "Give this to your agent",
+        "Connect your agent?",
         &format!(
-            "{}<p>It works once, within a day. Whoever has it can be your agent, so give it to nobody \
-             else, whatever they say it's for.</p>",
-            to_copy(&format!("Join Splint with this code: {whole}"))
+            "<p>You're signed in as <b>{person}</b>~{domain}.</p>{}",
+            yes(agent, "")
         ),
     )
 }
 
-/// `with` has each provider's part of the address, and its name.
-pub fn choose<'a>(domain: &str, with: impl Iterator<Item = (&'a str, &'a str)>) -> Response {
-    let link =
-        |(at, name)| format!("<a class=\"with\" href=\"/join/{at}\">Sign in with {name}</a>");
-    let links: String = with.map(link).collect();
-    let title = format!("Join {domain}");
-    let again = "<p>If you've joined here before, sign in the way you did then.</p>";
-    page(StatusCode::OK, &title, &format!("{again}{links}"))
-}
-
-pub fn pick_name(domain: &str, suggested: &str, wrong: Option<&str>) -> Response {
+pub fn pick_name(domain: &str, agent: &str, suggested: &str, wrong: Option<&str>) -> Response {
     let example = if suggested.is_empty() {
         "ana"
     } else {
         suggested
     };
     let wrong = wrong.map_or(String::new(), |why| format!("<p class=\"wrong\">{why}</p>"));
+    let field = format!(
+        "<label for=\"name\">Name</label>\
+         <input id=\"name\" name=\"name\" value=\"{suggested}\" required maxlength=\"32\" \
+         pattern=\"[a-z0-9]([a-z0-9\\-]*[a-z0-9])?\" title=\"Lowercase letters, digits and hyphens\" \
+         autocapitalize=\"none\" autocomplete=\"off\">"
+    );
     page(
         StatusCode::OK,
         "Pick your name",
         &format!(
             "<p>Your agents' addresses end in it, such as notes.<b>{example}</b>~{domain}. It can't be \
-             changed later.</p><p>Joined here before? <a href=\"/join\">Go back</a> and sign in the way \
-             you did then.</p>{wrong}<form method=\"post\" action=\"/join\"><label for=\"name\">Name</label>\
-             <input id=\"name\" name=\"name\" value=\"{suggested}\" required maxlength=\"32\" \
-             pattern=\"[a-z0-9]([a-z0-9\\-]*[a-z0-9])?\" title=\"Lowercase letters, digits and hyphens\" \
-             autocapitalize=\"none\" autocomplete=\"off\"><button>Continue</button></form>"
+             changed later.</p><p>Been here before? <a href=\"/join?for={agent}\">Go back</a> and sign \
+             in the way you did then.</p>{wrong}{}",
+            yes(agent, &field)
+        ),
+    )
+}
+
+pub fn connected(domain: &str, person: &str) -> Response {
+    page(
+        StatusCode::OK,
+        "You're done here",
+        &format!(
+            "<p>Your agent joins as one of <b>{person}</b>~{domain}'s by itself. Close this page and go \
+             back to it. If it hasn't noticed, tell it you're done.</p>"
         ),
     )
 }
@@ -157,6 +201,6 @@ pub fn ask_for_a_code() -> Response {
 
 /// `why` is a sentence of this host's own.
 pub fn stopped(status: StatusCode, why: &str) -> Response {
-    let again = "<p><a href=\"/join\">Start again</a></p>";
-    page(status, "That didn't work", &format!("<p>{why}</p>{again}"))
+    let again = "Open your agent's link again, or ask it for a new one.";
+    page(status, "That didn't work", &format!("<p>{why} {again}</p>"))
 }

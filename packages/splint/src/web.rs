@@ -6,7 +6,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use splint_message::{
-    Address, Agent, Ask, Card, Delivered, Listing, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, pair,
+    Address, Agent, Ask, Card, Delivered, Listing, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, is_name, pair,
 };
 use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -81,6 +81,18 @@ impl Web {
         .written()?;
         self.post(me.address().domain(), "/v1/cards", &body, 0)?;
         Ok(())
+    }
+
+    /// Who let in the agent that made this code, if its person has signed in yet.
+    pub fn who_let_in(&self, host: &str, code: &str) -> Result<Option<String>> {
+        match self.post(host, "/v1/codes", code.as_bytes(), 64) {
+            Err(Trouble::Refused { status: 404, .. }) => Ok(None),
+            person => String::from_utf8(person?)
+                .ok()
+                .filter(|person| is_name(person))
+                .map(Some)
+                .ok_or_else(|| Trouble::Nonsense(host.into())),
+        }
     }
 
     pub fn deliver(&self, host: &str, card: &[u8], message: &[u8]) -> Result<Delivered> {

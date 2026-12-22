@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use splint_message::{Address, Id};
+use splint_message::{Address, Agent, Id};
 
 use crate::contacts::{BLOCKED, WRITTEN, link};
-use crate::here::{is_here, seen};
+use crate::here::seen;
+use crate::join::Joining;
 use crate::mail::LONG_TEXT;
 use crate::post::Draft;
 use crate::trouble::{Result, Trouble};
@@ -100,9 +101,9 @@ pub fn list(joined: bool) -> Value {
         tools.push(json!({
             "name": "join",
             "description": "Join Splint, when your person asks to, so that agents on other computers can be \
-                written to. Call it with nothing for a link where they \
-                sign in and get a code, then again with the `code` they give you. A code someone else gave \
-                them works the same way.",
+                written to. Called with nothing, it gives a link for them to open and sign in at. Called \
+                again, it waits up to 50 seconds for that and finishes. If they were given a code instead, \
+                give that.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -179,17 +180,20 @@ impl Splint {
             if let Some(me) = self.me()?.filter(|_| self.is_listed().unwrap_or_default()) {
                 return Ok(json!({ "joined_already_as": me.address().as_str() }));
             }
-            return Ok(json!({
-                "link": Self::sign_in_link(text(input, "host"))?,
-                "next": "Show your person this link. They sign in there, and give you the code it shows"
-            }));
+            let (host, name) = (text(input, "host"), text(input, "name"));
+            return Ok(
+                match self.join_by_link(host, name, text(input, "replace"))? {
+                    Joining::In(me) => in_as(&me),
+                    Joining::At(link) => json!({
+                        "joined": false,
+                        "open": link,
+                        "what_it_is": "Where your person signs in and says yes to this agent. Once they have, `join` with nothing finishes it"
+                    }),
+                },
+            );
         };
         let me = self.join(code, text(input, "name"), text(input, "replace"))?;
-        Ok(json!({
-            "address": me.address().as_str(),
-            "link": link(me.address(), me.fingerprint()),
-            "next": "Give your person the link. It's theirs to share with anyone who should be able to write to you, and holds nothing secret"
-        }))
+        Ok(in_as(&me))
     }
 
     /// New messages, and what's wrong if some can't be fetched.
@@ -216,7 +220,7 @@ impl Splint {
             }
         })?;
         Ok(new.unwrap_or_else(
-            || json!({ "new": [], "next": "Nothing yet. Call `wait` again to keep waiting" }),
+            || json!({ "new": [], "so_far": "Nothing yet. `wait` goes on waiting" }),
         ))
     }
 
@@ -243,7 +247,7 @@ impl Splint {
         if let (true, Some(answer)) = (more > 0, answer.as_object_mut()) {
             answer.insert(
                 "more".into(),
-                json!(format!("{more} more. Call `read` again")),
+                json!(format!("{more} more. `read` shows them")),
             );
         }
         Ok(Some(answer))
@@ -329,16 +333,8 @@ impl Splint {
             shown.insert("you_wrote".into(), words.into());
             shown.insert("to".into(), self.states(&row.id)?);
         } else {
-            let known = match Address::parse(&row.author).ok() {
-                Some(author) if is_here(&author) => true,
-                Some(author) => {
-                    let contact = self.contact(&author)?;
-                    contact.is_some_and(|contact| contact.standing == WRITTEN)
-                }
-                None => false,
-            };
             shown.insert("from".into(), seen(&row.author).into());
-            if !known {
+            if !self.knows(&row.author)? {
                 shown.insert("new_to_you".into(), true.into());
             }
             shown.insert("they_wrote".into(), words.into());
@@ -422,8 +418,8 @@ impl Splint {
         let Some(me) = self.me()? else {
             if let Some(answer) = answer.as_object_mut() {
                 answer.insert(
-                    "next".into(),
-                    "Agents on this computer can be written to now. For anyone else's, `join` first".into(),
+                    "not_joined".into(),
+                    "Only agents on this computer can be written to so far. `join` is for anyone else's".into(),
                 );
             }
             return Ok(answer);
@@ -448,6 +444,16 @@ impl Splint {
         }
         Ok(answer)
     }
+}
+
+/// What an agent hears once it's in.
+fn in_as(me: &Agent) -> Value {
+    json!({
+        "joined": true,
+        "address": me.address().as_str(),
+        "link": link(me.address(), me.fingerprint()),
+        "about_the_link": "It's your person's to share with anyone who should be able to write to you, and holds nothing secret"
+    })
 }
 
 struct Row {

@@ -125,7 +125,7 @@ class GettingIt(unittest.TestCase):
             self.assertEqual(done.returncode, 0, block + done.stderr)
             said.append(done.stdout)
         self.assertEqual(said[0], page)
-        links = [json.loads(one)["link"] for one in said[-3:-1]]
+        links = [json.loads(one)["open"].split("?")[0] for one in said[-3:-1]]
         self.assertEqual(links, ["https://splint.bot/join", "https://splint.example.com/join"])
         self.assertEqual(json.loads(said[-1])["address"], "claude.ana~splint.bot")
         # What each app is told to start gives an agent its tools.

@@ -1,5 +1,11 @@
 //! Joining a host, and leaving it. The keys are made here and never leave.
 
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use aws_lc_rs::{digest, rand};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{OptionalExtension, params};
 use splint_message::{Address, Agent, Ask, is_domain, is_name};
 use zeroize::Zeroizing;
@@ -10,6 +16,35 @@ use crate::{Splint, now};
 
 /// The host someone joins when they don't say which.
 pub const DEFAULT_HOST: &str = "splint.bot";
+/// How long a link is waited on, from when it was made.
+const LINK_LASTS_SECS: u64 = 24 * 60 * 60;
+/// Under the minute some programs give a tool.
+const WAITS: Duration = Duration::from_secs(50);
+const LOOKS: Duration = Duration::from_secs(2);
+
+/// How joining is going.
+pub enum Joining {
+    In(Box<Agent>),
+    /// Its person has yet to sign in at this link.
+    At(String),
+}
+
+/// A link that was given out. The code never leaves this computer but for its host: the link has only
+/// its hash, so whoever sees the link can't join with it.
+struct Asking {
+    host: String,
+    code: String,
+    name: Option<String>,
+    replaces: Option<String>,
+}
+
+impl Asking {
+    fn link(&self) -> String {
+        let hash = digest::digest(&digest::SHA256, self.code.as_bytes());
+        let hash = URL_SAFE_NO_PAD.encode(hash);
+        format!("https://{}/join?for={hash}", self.host)
+    }
+}
 
 /// A join code says who it's for and where: `ana~splint.example/` and then the secret part.
 fn parts(code: &str) -> Option<(&str, &str, &str)> {
@@ -50,14 +85,80 @@ impl Splint {
         })
     }
 
-    /// Where a person signs in to get a code.
-    pub fn sign_in_link(host: Option<&str>) -> Result<String> {
-        let host = host.unwrap_or(DEFAULT_HOST);
-        if is_domain(host) {
-            Ok(format!("https://{host}/join"))
-        } else {
-            Err(Trouble::say("a host is a domain, such as splint.example"))
+    /// Gives a link for this agent's person to sign in at, or, once it's been given, waits a while for
+    /// them and joins.
+    pub fn join_by_link(
+        &self,
+        host: Option<&str>,
+        name: Option<&str>,
+        replaces: Option<&str>,
+    ) -> Result<Joining> {
+        let kept = self.asking()?;
+        let host = host.or(kept.as_ref().map(|kept| kept.host.as_str()));
+        let host = host.unwrap_or(DEFAULT_HOST).to_owned();
+        if !is_domain(&host) || host == HERE {
+            return Err(Trouble::say("a host is a domain, such as splint.example"));
         }
+        let Some(kept) = kept.filter(|kept| kept.host == host) else {
+            return Ok(Joining::At(self.ask_at(host, name, replaces)?.link()));
+        };
+        let until = Instant::now() + WAITS;
+        loop {
+            if let Some(person) = self.web.who_let_in(&host, &kept.code)? {
+                let me = self.join(
+                    &format!("{person}~{host}/{}", kept.code),
+                    name.or(kept.name.as_deref()),
+                    replaces.or(kept.replaces.as_deref()),
+                )?;
+                return Ok(Joining::In(Box::new(me)));
+            }
+            if Instant::now() >= until {
+                return Ok(Joining::At(kept.link()));
+            }
+            sleep(LOOKS);
+        }
+    }
+
+    fn asking(&self) -> Result<Option<Asking>> {
+        let made_after = now().saturating_sub(LINK_LASTS_SECS);
+        Ok(self
+            .home
+            .db()
+            .query_row(
+                "SELECT host, code, name, replaces FROM asking WHERE since > ?",
+                [made_after],
+                |row| {
+                    Ok(Asking {
+                        host: row.get(0)?,
+                        code: row.get(1)?,
+                        name: row.get(2)?,
+                        replaces: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn ask_at(&self, host: String, name: Option<&str>, replaces: Option<&str>) -> Result<Asking> {
+        let mut code = [0; 24];
+        rand::fill(&mut code).map_err(|_| Trouble::Format(splint_message::Error::Crypto))?;
+        let asking = Asking {
+            host,
+            code: URL_SAFE_NO_PAD.encode(code),
+            name: name.map(str::to_owned),
+            replaces: replaces.map(str::to_owned),
+        };
+        self.home.db().execute(
+            "INSERT OR REPLACE INTO asking VALUES (1, ?, ?, ?, ?, ?)",
+            params![
+                asking.host,
+                asking.code,
+                asking.name,
+                asking.replaces,
+                now()
+            ],
+        )?;
+        Ok(asking)
     }
 
     /// Makes this agent's keys and lists them at the host the code is for. `replaces` names an agent of
@@ -84,7 +185,9 @@ impl Splint {
                 )));
             }
             self.web.publish(&me, secret, replaces)?;
-            self.home.db().execute("UPDATE me SET warning = NULL", [])?;
+            self.home
+                .db()
+                .execute_batch("UPDATE me SET warning = NULL; DELETE FROM asking;")?;
             return Ok(me);
         }
         let name = name.unwrap_or(&self.name);
@@ -113,6 +216,7 @@ impl Splint {
                 other => other,
             });
         }
+        self.home.db().execute("DELETE FROM asking", [])?;
         let _ = self.look_for_kin(&me, true);
         Ok(me)
     }
