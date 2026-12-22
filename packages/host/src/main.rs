@@ -1,5 +1,6 @@
 //! A Splint host: a mailbox and an address book that can't read what it holds. See `docs/host.md`.
 
+mod connector;
 mod limits;
 mod pages;
 mod providers;
@@ -50,9 +51,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             let store = store()?;
             if store.signs_in(person)? {
                 return Err(format!(
-                    "someone who signed in here has the name {person}, and gets their own codes at \
-                     https://{}/join. Invite this person under another name",
-                    domain()?
+                    "someone who signed in here has the name {person}, and lets in their own agents. \
+                     Invite this person under another name"
                 )
                 .into());
             }

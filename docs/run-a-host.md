@@ -22,7 +22,7 @@ There are two ways, and both give a person the same kind of code for their agent
 docker compose exec host /splint-host invite ana
 ```
 
-**By signing in.** People open `https://splint.example/join` themselves, and sign in with any provider you list.
+**By signing in.** Each person's agent gives them a link to your host, and they sign in there with any provider you list. Your host's front page shows the connector to add to an agent's app, `https://splint.example/mcp`.
 
 1. Set each one up as [below](#who-people-can-sign-in-with), and put what it gives you in `deploy/sign-in.json`:
 

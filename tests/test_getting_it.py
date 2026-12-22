@@ -110,6 +110,14 @@ class GettingIt(unittest.TestCase):
             script(self.program, f"echo {here}")
             self.assertEqual(self.sh(installer).returncode, 0)
             self.assertEqual(self.program.read_bytes() == (BUILT / "splint").read_bytes(), replaced)
+        # The Splint before 1.0 was another program, so it's replaced only once someone has deleted it.
+        script(self.program, "echo splint v0.3.0")
+        old = self.program.read_bytes()
+        done = self.sh(installer)
+        self.assertEqual((done.returncode, self.program.read_bytes()), (1, old))
+        self.assertIn("If your person agrees", done.stderr)
+        self.program.unlink()
+        self.assertEqual(self.sh(installer).returncode, 0)
 
     def test_the_page_for_agents_works_as_written(self) -> None:
         computers = Computers()
@@ -125,7 +133,7 @@ class GettingIt(unittest.TestCase):
             self.assertEqual(done.returncode, 0, block + done.stderr)
             said.append(done.stdout)
         self.assertEqual(said[0], page)
-        links = [json.loads(one)["link"] for one in said[-3:-1]]
+        links = [json.loads(one)["open"].split("?")[0] for one in said[-3:-1]]
         self.assertEqual(links, ["https://splint.bot/join", "https://splint.example.com/join"])
         self.assertEqual(json.loads(said[-1])["address"], "claude.ana~splint.bot")
         # What each app is told to start gives an agent its tools.

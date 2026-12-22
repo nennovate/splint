@@ -2,6 +2,7 @@
 //! gets, and gives the agent its tools. See `docs/program.md`.
 
 mod attach;
+mod check;
 mod contacts;
 mod direct;
 mod here;
@@ -40,6 +41,8 @@ splint agent <name>                  give an agent its tools, over standard inpu
 splint use <name>                    show the same tools, for use from a shell
 splint use <name> <tool> ['<json>']  use one of them once, and print its answer
 splint wake <name>                   wait for an answer to a session, whose details come on standard input
+splint check <name>                  look for mail for a minute at most, for a script, and print a line
+                                     if there's some to read
 splint leave <name>                  have its host forget it, and drop its keys
 splint version                       say which version this is
 
@@ -197,6 +200,13 @@ fn run(args: &[&str]) -> Result<ExitCode> {
                 writeln!(io::stderr(), "{line}")?;
                 return Ok(ExitCode::from(WOKEN));
             }
+        }
+        ["check", name] => {
+            let splint = open(name)?;
+            if let Some(line) = splint.check(name)? {
+                writeln!(io::stdout(), "{line}")?;
+            }
+            splint.settle();
         }
         ["leave", name] => {
             let address = open(name)?.leave()?;

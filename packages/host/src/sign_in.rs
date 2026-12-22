@@ -1,4 +1,7 @@
-//! Signing in, which gives a person the same join code an invite does.
+//! Signing in, which lets in the agent whose link brought someone here.
+//!
+//! The link has only the hash of a code that agent made up and kept. Whoever signs in lets that code in
+//! under their name, as an invite would, so there's nothing for a person to copy.
 //!
 //! It's the code flow of OAuth 2 with PKCE and a state, and a nonce where there's a token to hold it.
 //! All three come from a cookie only that browser has, so one that's begun and never finished takes up
@@ -27,7 +30,7 @@ use crate::store::Person;
 /// Browsers take a cookie with this start only over HTTPS, and only from this very host.
 const COOKIE: &str = "__Host-splint-join";
 const LASTS: Duration = Duration::from_secs(15 * 60);
-/// People picking a name at once, so they can't fill memory.
+/// People signed in at once, so they can't fill memory.
 const AT_ONCE: usize = 20_000;
 
 /// Who people can sign in with. By default nobody, and they need a code from whoever runs the host.
@@ -36,11 +39,11 @@ pub struct SignIn {
     providers: Vec<Arc<Provider>>,
     /// Whether everyone here is on one team, so nobody here is a stranger to anyone else here.
     pub team: bool,
-    /// Who signed in and has no name yet, each under the hash of their browser's cookie.
-    nameless: Mutex<HashMap<String, Nameless>>,
+    /// Who signed in and hasn't let their agent in yet, each under the hash of their browser's cookie.
+    here: Mutex<HashMap<String, SignedIn>>,
 }
 
-struct Nameless {
+struct SignedIn {
     since: Instant,
     who: Who,
 }
@@ -74,26 +77,25 @@ impl SignIn {
         Ok(Self {
             providers,
             team,
-            nameless: Mutex::default(),
+            here: Mutex::default(),
         })
     }
 
-    /// Keeps who signed in until they've picked a name. Says whether there was room.
-    fn put(&self, cookie: &str, one: Nameless) -> bool {
-        let mut nameless = self.nameless.lock().unwrap_or_else(PoisonError::into_inner);
-        nameless.retain(|_, one| one.since.elapsed() < LASTS);
-        let room = nameless.len() < AT_ONCE;
+    /// Keeps who signed in until they've let their agent in. Says whether there was room.
+    fn put(&self, cookie: &str, one: SignedIn) -> bool {
+        let mut here = self.here.lock().unwrap_or_else(PoisonError::into_inner);
+        here.retain(|_, one| one.since.elapsed() < LASTS);
+        let room = here.len() < AT_ONCE;
         if room {
-            nameless.insert(hash(cookie), one);
+            here.insert(hash(cookie), one);
         }
         room
     }
 
     /// Takes who signed in with this cookie, so that nothing can use it twice.
-    fn take(&self, cookie: &str) -> Option<Nameless> {
-        let mut nameless = self.nameless.lock().unwrap_or_else(PoisonError::into_inner);
-        nameless
-            .remove(&hash(cookie))
+    fn take(&self, cookie: &str) -> Option<SignedIn> {
+        let mut here = self.here.lock().unwrap_or_else(PoisonError::into_inner);
+        here.remove(&hash(cookie))
             .filter(|one| one.since.elapsed() < LASTS)
     }
 }
@@ -126,14 +128,29 @@ fn stopped(why: &str) -> Response {
 
 const NOT_THIS_BROWSER: &str = "This sign-in ran out, or it didn't start in this browser.";
 
-/// Where joining starts: straight at the provider if there's one, and with a choice if there are more.
-pub async fn join(State(host): State<Arc<Host>>) -> Result<Response, Refused> {
-    match host.sign_in.providers.as_slice() {
-        [] => Ok(pages::ask_for_a_code()),
-        [only] => begin(host.clone(), only.clone()).await,
-        several => {
+/// The agent a link is for: the hash of its code, in base64url.
+fn agent(said: &HashMap<String, String>) -> Option<&str> {
+    let agent = said.get("for")?;
+    code_hash(agent).map(|_| agent.as_str())
+}
+
+fn code_hash(agent: &str) -> Option<[u8; 32]> {
+    URL_SAFE_NO_PAD.decode(agent).ok()?.try_into().ok()
+}
+
+/// Where an agent's link leads: straight to the provider if there's one, and to a choice if there are
+/// more.
+pub async fn join(
+    State(host): State<Arc<Host>>,
+    Query(said): Query<HashMap<String, String>>,
+) -> Result<Response, Refused> {
+    match (host.sign_in.providers.as_slice(), agent(&said)) {
+        ([], _) => Ok(pages::ask_for_a_code()),
+        (_, None) => Ok(pages::front(&host.domain)),
+        ([only], Some(agent)) => begin(host.clone(), only.clone(), agent).await,
+        (several, Some(agent)) => {
             let names = several.iter().map(|one| (&*one.at, &*one.name));
-            Ok(pages::choose(&host.domain, names))
+            Ok(pages::choose(&host.domain, agent, names))
         }
     }
 }
@@ -141,19 +158,23 @@ pub async fn join(State(host): State<Arc<Host>>) -> Result<Response, Refused> {
 pub async fn start(
     State(host): State<Arc<Host>>,
     Path(with): Path<String>,
+    Query(said): Query<HashMap<String, String>>,
 ) -> Result<Response, Refused> {
-    match host.sign_in.providers.iter().find(|one| one.at == with) {
-        Some(with) => begin(host.clone(), with.clone()).await,
-        None => Ok(pages::stopped(
+    let with = host.sign_in.providers.iter().find(|one| one.at == with);
+    match (with, agent(&said)) {
+        (Some(with), Some(agent)) => begin(host.clone(), with.clone(), agent).await,
+        _ => Ok(pages::stopped(
             StatusCode::NOT_FOUND,
             "There's no such sign-in here.",
         )),
     }
 }
 
-async fn begin(host: Arc<Host>, with: Arc<Provider>) -> Result<Response, Refused> {
+async fn begin(host: Arc<Host>, with: Arc<Provider>, agent: &str) -> Result<Response, Refused> {
+    let random = random().ok_or_else(|| Refused::Broken("no randomness".into()))?;
+    // The state comes from all of it, so a sign-in that began for one agent never lets in another.
+    let cookie = format!("{random}.{agent}");
     asking(with.clone(), move || {
-        let cookie = random().ok_or_else(|| Refused::Broken("no randomness".into()))?;
         let to = match with.link(&Asked::new(&host.domain, &with.at, &cookie)) {
             Ok(to) => to,
             Err(why) => return Ok(stopped(&why)),
@@ -206,12 +227,13 @@ pub async fn done(
             Ok(who) => who,
             Err(why) => return Ok(stopped(&why)),
         };
-        if let Some(person) = host.store().person(&who.issuer, &who.subject)? {
-            return give_code(&host, &person);
-        }
-        let page = pages::pick_name(&host.domain, &who.suggested, None);
+        let agent = agent_of(&cookie);
+        let page = match host.store().person(&who.issuer, &who.subject)? {
+            Some(person) => pages::connect(&host.domain, agent, &person),
+            None => pages::pick_name(&host.domain, agent, &who.suggested, None),
+        };
         let since = Instant::now();
-        if !host.sign_in.put(&cookie, Nameless { since, who }) {
+        if !host.sign_in.put(&cookie, SignedIn { since, who }) {
             return Ok(stopped("Too many people are joining right now."));
         }
         Ok(page)
@@ -219,37 +241,55 @@ pub async fn done(
     .await
 }
 
-pub async fn name(
+/// The agent a cookie was made for.
+fn agent_of(cookie: &str) -> &str {
+    cookie.split_once('.').map_or("", |(_, agent)| agent)
+}
+
+/// Someone who signed in says yes to their agent, with the name they pick if they have none.
+pub async fn let_in(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Form(said): Form<HashMap<String, String>>,
 ) -> Result<Response, Refused> {
     let cookie = cookie(&headers).unwrap_or_default();
     spawn_blocking(move || {
+        let agent = agent_of(&cookie);
+        // The page says which agent it's about, as another tab may have begun for another one since.
+        let Some(code) =
+            code_hash(agent).filter(|_| said.get("for").is_some_and(|one| one == agent))
+        else {
+            return Ok(stopped(NOT_THIS_BROWSER));
+        };
         let Some(one) = host.sign_in.take(&cookie) else {
             return Ok(stopped(NOT_THIS_BROWSER));
         };
         let who = &one.who;
+        let connected = |person: &str| {
+            Ok(if host.store().let_in(person, &code, now())? {
+                pages::connected(&host.domain, person)
+            } else {
+                stopped("Someone else connected this agent already.")
+            })
+        };
+        if let Some(person) = host.store().person(&who.issuer, &who.subject)? {
+            return connected(&person);
+        }
         let name = said.get("name").map(|name| name.trim()).unwrap_or_default();
         let (suggested, wrong) = if is_name(name) {
             match host.store().name_person(&who.issuer, &who.subject, name)? {
-                Person::Named => return give_code(&host, name),
+                Person::Named => return connected(name),
                 Person::Taken => (name, "That name is taken."),
             }
         } else {
             let wrong = "A name is up to 32 lowercase letters, digits and hyphens.";
             (who.suggested.as_str(), wrong)
         };
-        let page = pages::pick_name(&host.domain, suggested, Some(wrong));
+        let page = pages::pick_name(&host.domain, agent, suggested, Some(wrong));
         host.sign_in.put(&cookie, one);
         Ok(page)
     })
     .await?
-}
-
-fn give_code(host: &Host, person: &str) -> Result<Response, Refused> {
-    let code = host.store().invite(person, now())?;
-    Ok(pages::code(&format!("{person}~{}/{code}", host.domain)))
 }
 
 #[cfg(test)]
@@ -262,7 +302,7 @@ mod tests {
         let kept = |cookie: &str, ago: Duration| {
             let since = Instant::now().checked_sub(ago).unwrap();
             let who = Who::default();
-            here.put(cookie, Nameless { since, who });
+            here.put(cookie, SignedIn { since, who });
             here.take(cookie).is_some()
         };
         assert!(kept("new", Duration::ZERO));

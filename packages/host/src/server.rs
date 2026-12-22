@@ -1,4 +1,4 @@
-//! The five calls a host answers, as `docs/host.md` has them.
+//! The calls a host answers, as `docs/host.md` has them.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use tokio::sync::{Semaphore, broadcast};
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
+use crate::connector;
 use crate::limits::Strangers;
 use crate::pages;
 use crate::sign_in::{self, SignIn};
@@ -30,6 +31,7 @@ use crate::store::{CardRefused, Store};
 const CALL_LASTS: Duration = Duration::from_secs(10 * 60);
 const MAIL_WAITS: Duration = Duration::from_secs(50);
 const CARD_BYTES: usize = 16 * 1024;
+const CODE_BYTES: usize = 256;
 /// Files held in memory at once, each up to 25 MiB.
 const FILES_AT_ONCE: usize = 8;
 
@@ -129,10 +131,18 @@ pub fn routes(host: Arc<Host>) -> Router {
     Router::new()
         .route("/", get(front))
         .route("/{name}", get(shared))
-        .route("/join", get(sign_in::join).post(sign_in::name))
+        .route("/join", get(sign_in::join).post(sign_in::let_in))
         .route("/join/{with}", get(sign_in::start))
         .route("/join/{with}/done", get(sign_in::done))
+        .route(
+            "/mcp",
+            post(connector::answer).layer(DefaultBodyLimit::max(CARD_BYTES)),
+        )
         .route("/v1/cards/{address}", get(card))
+        .route(
+            "/v1/codes",
+            post(who_let_in).layer(DefaultBodyLimit::max(CODE_BYTES)),
+        )
         .route(
             "/v1/cards",
             post(publish).layer(DefaultBodyLimit::max(CARD_BYTES)),
@@ -189,6 +199,17 @@ async fn card(
         None => Err(Refused::because(
             StatusCode::NOT_FOUND,
             "no agent here has this address",
+        )),
+    }
+}
+
+/// An agent that gave its person a link asks who signed in there.
+async fn who_let_in(State(host): State<Arc<Host>>, code: String) -> Result<Response, Refused> {
+    match spawn_blocking(move || host.store.who_let_in(&code, now())).await?? {
+        Some(person) => Ok(bytes(person.into())),
+        None => Err(Refused::because(
+            StatusCode::NOT_FOUND,
+            "nobody has let this agent in yet",
         )),
     }
 }

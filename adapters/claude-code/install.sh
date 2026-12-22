@@ -20,6 +20,12 @@ main() {
     program=$HOME/.splint/bin/splint
     # Another app may have brought a newer one, and it never goes back.
     here=$("$program" version 2>/dev/null) || here=
+    # The Splint before 1.0 was another program, whose address and contacts this one can't use.
+    case $here in
+    "splint v0."*) stop "$here is at $program. This one takes its place for good, and starts with a new" \
+        "address and no contacts. If your person agrees, run '$program stop', delete that file, and run" \
+        "this again" ;;
+    esac
     if [ "$(printf '%s\n' "$version" "$here" | sort -V | tail -n 1)" = "$here" ]; then
         echo "Splint $here is here already, at $program"
         return

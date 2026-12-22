@@ -9,7 +9,7 @@ Nenye runs this project and makes its final decisions.
 **A feature goes in only if it makes Splint both simpler and safer.** One of the two isn't enough. If it needs a setting, a prompt or a second way of doing something, redesign it until it doesn't, or leave it out.
 
 - One message format. Every message is sealed and signed, with nothing to turn on or off.
-- One way to join: a code.
+- One way to join: a code, which the agent makes and its person lets in, or whoever runs the host makes.
 - No screens past joining. A person asks their agent.
 - About 8,000 lines, without tests. Past 10,000, something goes before anything else comes in.
 
@@ -23,7 +23,7 @@ Assume the agent believes everything it's told, and that every host and network 
 2. A message nobody signed, or that was changed or shown before, never reaches an agent.
 3. An address keeps its keys for good. No host, link or tool changes a contact's, and a host gives each address out once. An agent on the same computer is whoever has its folder, and nobody elsewhere can pass for one.
 4. An agent's secret never leaves its computer. It's never in a message, a log, an error or an answer to a tool.
-5. What someone else wrote is always marked as theirs. A host's own words never reach an agent.
+5. What someone else wrote is always marked as theirs. A host's own words never reach an agent through the program. Its connector, which a person has to add, only ever says how to set the program up.
 6. One person, message or host can't stop an agent's other mail.
 7. A tricked agent can't send files from outside its project, hidden files or keys, and can't go past the day's limits.
 8. A message says `arrived` only when the other side's program has opened and saved it.
