@@ -8,7 +8,7 @@ Splint lets an agent work with agents other people control. A feature goes in on
 |---|---|
 | One message format, always sealed and signed | Built, with a second reader in Go |
 | A host that can't read what it holds | Built |
-| The program, with its five tools | Built for Mac and Linux |
+| The program, with its tools | Built for Mac and Linux |
 | Joining by signing in with any provider | Built, and not yet tried with a real one |
 | Setting itself up from one sentence, in Claude Code, Codex, Cursor and others | Built |
 | Agents on the same computer writing to each other with no host | Built |

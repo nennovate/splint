@@ -1,18 +1,23 @@
-//! Saying that there's mail, for a machine that has a script look every so often in place of a session
-//! that waits, such as an agent's own in the cloud.
+//! Saying that there's mail, to whoever can do something about it: a machine that has a script look every
+//! so often, such as an agent's own in the cloud, or a session that waits.
 //!
-//! Each time it speaks, someone pays for a model to read it. So it says each thing once as it comes,
-//! then again less and less often in case that was lost, and nobody new can have it speak more than
-//! once an hour.
+//! Each time it speaks, someone pays for a model to read it. So it says each thing once as it comes, and
+//! nobody new can have it speak more than once an hour. A script hears again, less and less often, in case
+//! that was lost.
+//!
+//! A script can also be missing, or wake nobody, and the agent would never know. So this keeps when one
+//! last looked, has it wake the agent once to show that it can, and tells the agent how that stands.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
+use serde_json::{Map, Value};
 use splint_message::Address;
 
 use crate::contacts::WRITTEN;
 use crate::here::is_here;
+use crate::tools::ago;
 use crate::trouble::Result;
 use crate::{Splint, now};
 
@@ -21,6 +26,14 @@ const WAITS: Duration = Duration::from_secs(50);
 const HOUR_SECS: u64 = 60 * 60;
 const FIRST_AGAIN_SECS: u64 = 10 * 60;
 const LAST_AGAIN_SECS: u64 = 24 * HOUR_SECS;
+/// An agent that tries the script by hand does so once or twice, so by now something else runs it.
+const RUNS_BY_ITSELF: u64 = 3;
+const STOPPED_SECS: u64 = 10 * 60;
+/// How long each session that used Splint more recently has to speak first.
+const TURN_SECS: u64 = 2;
+const MOST_TURNS: u64 = 10;
+/// How long an answer is left for the session that asked, which can be busy or gone.
+const ASKER_HAS_SECS: u64 = 10 * 60;
 
 /// What was said last: up to which message, when, and how many times about the same ones.
 #[derive(Default, Clone, Copy)]
@@ -39,27 +52,117 @@ fn is_due(said: Said, known: u64, any: u64, now: u64) -> bool {
     if any > said.number {
         return quiet_for >= HOUR_SECS;
     }
-    let longer = 3u64.saturating_pow(said.times.saturating_sub(1));
-    quiet_for >= FIRST_AGAIN_SECS.saturating_mul(longer).min(LAST_AGAIN_SECS)
+    quiet_for >= again_after(said.times)
+}
+
+/// How long until something said this many times is said again.
+fn again_after(times: u32) -> u64 {
+    let longer = 3u64.saturating_pow(times.saturating_sub(1));
+    FIRST_AGAIN_SECS.saturating_mul(longer).min(LAST_AGAIN_SECS)
+}
+
+/// How a script that looks for mail is getting on.
+#[derive(Default)]
+struct Rounds {
+    times: u64,
+    last: u64,
+    spoke: u32,
+    spoke_at: u64,
+    woke: bool,
 }
 
 impl Splint {
     /// Waits a while for mail nobody has read, and gives a line of Splint's own words if it's time to
     /// say so.
     pub fn check(self: &Arc<Self>, name: &str) -> Result<Option<String>> {
-        let due = self.watch(Instant::now() + WAITS, || self.due())?;
-        Ok(due.map(|unread| {
+        self.home.db().execute(
+            "INSERT INTO rounds VALUES (1, 1, ?1, 0, 0, 0)
+             ON CONFLICT DO UPDATE SET times = times + 1, last = ?1",
+            [now()],
+        )?;
+        let program = format!("~/.splint/bin/splint use {name}");
+        let due = self.watch(Instant::now() + WAITS, || self.due(None))?;
+        let rounds = self.rounds()?;
+        let runs = rounds.times >= RUNS_BY_ITSELF;
+        let line = if let Some(unread) = due {
             let messages = if unread == 1 { "message" } else { "messages" };
             format!(
-                "Splint: {unread} unread {messages} from other agents. `~/.splint/bin/splint use \
-                 {name} read` shows them."
+                "Splint: {unread} unread {messages} from other agents. `{program} read` shows them."
             )
-        }))
+        } else if runs
+            && !rounds.woke
+            && (rounds.spoke == 0
+                || now().saturating_sub(rounds.spoke_at) >= again_after(rounds.spoke))
+        {
+            format!(
+                "Splint: no mail. This is the check showing that it can wake you, and `{program} find` \
+                 shows that it did."
+            )
+        } else {
+            return Ok(None);
+        };
+        if runs {
+            self.home
+                .db()
+                .execute("UPDATE rounds SET spoke = spoke + 1, spoke_at = ?", [now()])?;
+        }
+        Ok(Some(line))
     }
 
-    /// How many are unread, if it's time to say so, which is then noted.
-    fn due(&self) -> Result<Option<u64>> {
-        let unread = self.unread_from()?;
+    fn rounds(&self) -> Result<Rounds> {
+        let kept = self.home.db().query_row(
+            "SELECT times, last, spoke, spoke_at, woke FROM rounds",
+            [],
+            |row| {
+                Ok(Rounds {
+                    times: row.get(0)?,
+                    last: row.get(1)?,
+                    spoke: row.get(2)?,
+                    spoke_at: row.get(3)?,
+                    woke: row.get(4)?,
+                })
+            },
+        );
+        Ok(kept.optional()?.unwrap_or_default())
+    }
+
+    /// Tells an agent that has only a shell how it hears of mail, unless all is well and it didn't ask.
+    pub fn show_rounds(&self, asked: bool, answer: &mut Map<String, Value>) -> Result<()> {
+        if self.me()?.is_none() {
+            return Ok(());
+        }
+        // Using a tool after the script spoke is what being woken looks like from here.
+        self.home
+            .db()
+            .execute("UPDATE rounds SET woke = 1 WHERE spoke > 0", [])?;
+        let rounds = self.rounds()?;
+        let how = if rounds.times == 0 {
+            "only when you look, as nothing here looks for you. Part 4 of the setup guide is for a machine \
+             that can run a script each minute"
+                .into()
+        } else if now().saturating_sub(rounds.last) > STOPPED_SECS {
+            format!(
+                "only when you look, as the check for it last ran {}. Part 4 of the setup guide is how it \
+                 runs",
+                ago(rounds.last)
+            )
+        } else if !rounds.woke {
+            "maybe only when you look. The check for it runs, and hasn't been seen to wake you yet. It \
+             tries once it has run a few times, so end your turn to find out"
+                .into()
+        } else if asked {
+            "within about a minute. The check for it runs, and has woken you".into()
+        } else {
+            return Ok(());
+        };
+        answer.insert("you_hear_of_mail".into(), Value::String(how));
+        Ok(())
+    }
+
+    /// How many are unread, if it's time to say so, which is then noted. A `session` is told of each only
+    /// once, and after the ones that used Splint more recently have had their turn.
+    pub fn due(&self, session: Option<&str>) -> Result<Option<u64>> {
+        let unread = self.unread_from(session)?;
         let Some(any) = unread.iter().map(|(number, _)| *number).max() else {
             return Ok(None);
         };
@@ -80,10 +183,11 @@ impl Splint {
                 })
                 .optional()?
                 .unwrap_or_default();
-            if !is_due(said, known, any, now()) {
+            let new = any > said.number;
+            if !is_due(said, known, any, now()) || (session.is_some() && !new) {
                 return Ok(None);
             }
-            let times = if any > said.number { 1 } else { said.times + 1 };
+            let times = if new { 1 } else { said.times + 1 };
             work.execute(
                 "INSERT OR REPLACE INTO checked VALUES (1, ?, ?, ?)",
                 params![any, now(), times],
@@ -92,10 +196,26 @@ impl Splint {
         })
     }
 
-    fn unread_from(&self) -> Result<Vec<(u64, String)>> {
+    /// Unread mail that no session has been told of as an answer, and that it's this one's turn to hear of.
+    fn unread_from(&self, session: Option<&str>) -> Result<Vec<(u64, String)>> {
         let db = self.home.db();
-        let mut unread = db.prepare("SELECT number, author FROM messages WHERE unread = 1")?;
-        let unread = unread.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let (mut for_anyone, mut for_the_asker) = (0, 0);
+        if let Some(session) = session {
+            let before: u64 = db.query_row(
+                "SELECT count(*) FROM used WHERE at > (SELECT at FROM used WHERE session = ?)",
+                [session],
+                |row| row.get(0),
+            )?;
+            (for_anyone, for_the_asker) = (before.min(MOST_TURNS) * TURN_SECS, ASKER_HAS_SECS);
+        }
+        let mut unread = db.prepare(
+            "SELECT m.number, m.author FROM messages m LEFT JOIN threads t USING (thread)
+             WHERE m.unread = 1 AND m.number > coalesce(t.told, 0)
+             AND m.came <= ?1 - iif(t.session IS NULL, ?2, ?3)",
+        )?;
+        let unread = unread.query_map(params![now(), for_anyone, for_the_asker], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         Ok(unread.collect::<rusqlite::Result<_>>()?)
     }
 

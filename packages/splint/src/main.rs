@@ -32,7 +32,7 @@ use splint_message::{Id, is_name};
 
 use crate::home::Home;
 use crate::mail::Waiting;
-use crate::tools::list;
+use crate::tools::{ABOUT, list};
 use crate::trouble::{Result, Trouble};
 use crate::web::Web;
 
@@ -40,7 +40,7 @@ const USAGE: &str = "\
 splint agent <name>                  give an agent its tools, over standard input and output
 splint use <name>                    show the same tools, for use from a shell
 splint use <name> <tool> ['<json>']  use one of them once, and print its answer
-splint wake <name>                   wait for an answer to a session, whose details come on standard input
+splint wake <name>                   wait for mail for a session, whose details come on standard input
 splint check <name>                  look for mail for a minute at most, for a script, and print a line
                                      if there's some to read
 splint leave <name>                  have its host forget it, and drop its keys
@@ -157,12 +157,19 @@ fn news(splint: &Arc<Splint>) -> String {
     splint.news(newer).unwrap_or_default()
 }
 
-/// One tool, used once: the same as over MCP, for an agent that has only a shell.
+/// One tool, used once: the same as over MCP, for an agent that has only a shell. No session starts to
+/// tell such an agent how things stand, so its answers do.
 fn use_once(splint: &Arc<Splint>, tool: &str, input: &str) -> Result<Value> {
     let input = serde_json::from_str(input).map_err(|_| {
         Trouble::say(r#"what a tool is given is JSON, such as '{"who":"ana~splint.example"}'"#)
     })?;
-    splint.call(tool, &input, &place()?)
+    let place = place()?;
+    let mut answer = splint.call(tool, &input, &place)?;
+    if let (None, Some(answer)) = (&place.session, answer.as_object_mut()) {
+        splint.show_rounds(tool == "find", answer)?;
+        splint.show_newer(answer)?;
+    }
+    Ok(answer)
 }
 
 /// The session a hook is for, from what it's given.
@@ -188,10 +195,17 @@ fn run(args: &[&str]) -> Result<ExitCode> {
             let answer = match asked {
                 [tool, input] => use_once(&splint, tool, input)?,
                 [tool] => use_once(&splint, tool, "{}")?,
-                _ => list(splint.is_listed()?),
+                _ => {
+                    let mut tools = list(splint.is_listed()?);
+                    if let Some(tools) = tools.as_object_mut() {
+                        tools.insert("about".into(), ABOUT.into());
+                    }
+                    tools
+                }
             };
             writeln!(io::stdout(), "{answer:#}")?;
             splint.settle();
+            let _ = splint.look_for_newer();
         }
         // A session's hook runs this. What goes wrong is nothing for it to stop over.
         ["wake", name] => {

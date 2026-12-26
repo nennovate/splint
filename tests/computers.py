@@ -126,6 +126,17 @@ class Agent:
             input=json.dumps({"session_id": session}), capture_output=True, timeout=seconds,
         )
 
+    def start(self, what: str, session: str) -> subprocess.Popen:
+        """A hook that waits, left to it."""
+        hook = subprocess.Popen(
+            [BUILT / "splint", what, self.name], cwd=self.project, env=self.settings, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        hook.stdin.write(json.dumps({"session_id": session}))
+        hook.stdin.close()
+        hook.stdin = None
+        return hook
+
     def news(self) -> str:
         """What a new session is told as it starts."""
         hello = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n"
@@ -137,9 +148,10 @@ class Agent:
         return "\n".join(line for line in lines if line.startswith("Splint: "))
 
     def use(self, *asked: str) -> subprocess.CompletedProcess:
-        """What an agent with only a shell runs."""
+        """What an agent with only a shell runs, which has no session."""
+        settings = {name: value for name, value in self.settings.items() if name != "SPLINT_SESSION"}
         return subprocess.run(
-            [BUILT / "splint", "use", self.name, *asked], cwd=self.project, env=self.settings, text=True,
+            [BUILT / "splint", "use", self.name, *asked], cwd=self.project, env=settings, text=True,
             capture_output=True, timeout=30,
         )
 

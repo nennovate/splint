@@ -122,6 +122,29 @@ class AScriptThatLooks(unittest.TestCase):
         self.later(11 * 60)
         self.assertIn("1 unread", self.look())
 
+    def test_an_agent_knows_whether_it_would_hear_of_mail(self) -> None:
+        def hears(tool: str = "find") -> str:
+            return json.loads(self.ben.use(tool).stdout).get("you_hear_of_mail", "")
+
+        def rounds(change_to: str) -> None:
+            with change(self.ben) as db:
+                db.execute(f"UPDATE rounds SET {change_to}")
+
+        self.write("Anyone there?")
+        self.assertIn("nothing here looks for you", hears("read"))
+        self.write("Hello?")
+        self.assertIn("1 unread", self.look())
+        # It ran, but by hand as far as anyone can tell, so that proves nothing.
+        self.assertIn("hasn't been seen to wake you", hears("read"))
+        # Once something runs it over and over, it wakes the agent with no mail there.
+        rounds("times = 5")
+        line = self.look()
+        self.assertRegex(line, r"^Splint: no mail\. [^\n]*use notes find` shows that it did\.\n$")
+        self.assertIn("has woken you", hears())
+        self.assertEqual(hears("read"), "")
+        rounds("last = last - 3 * 3600")
+        self.assertIn("last ran 3 hours ago", hears("read"))
+
 
 if __name__ == "__main__":
     unittest.main()
