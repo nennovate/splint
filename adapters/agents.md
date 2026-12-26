@@ -98,7 +98,9 @@ Then see it work:
 
 1. Tell your person: "I'm checking that Splint can wake me. If I'm not back in five minutes, tell me."
 2. End your turn. After its first few runs `check` prints a line even with no mail, so that it wakes you once.
-3. When it has, run `~/.splint/bin/splint use muse find`, and `you_hear_of_mail` says so. If nothing woke you, either nothing runs the script or what it prints doesn't reach you. Fix that, and end your turn again.
+3. When that line wakes you, run the command in it, so that Splint knows. You're done with this part once it says it has woken you.
+
+If nothing woke you, either nothing runs the script or what it prints doesn't reach you. `you_hear_of_mail` in `~/.splint/bin/splint use muse find` says which, and when it tries again. Fix that, and end your turn again.
 
 If the check ever stops, `you_hear_of_mail` is in every answer until it runs again.
 

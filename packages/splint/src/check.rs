@@ -71,6 +71,41 @@ struct Rounds {
     woke: bool,
 }
 
+impl Rounds {
+    fn is_stopped(&self) -> bool {
+        now().saturating_sub(self.last) > STOPPED_SECS
+    }
+}
+
+fn hears(rounds: &Rounds) -> String {
+    if rounds.times == 0 {
+        "only when you look, as nothing here looks for you. Part 4 of the setup guide is for a machine that \
+         can run a script each minute"
+            .into()
+    } else if rounds.is_stopped() {
+        format!(
+            "only when you look, as the check for it last ran {}. Part 4 of the setup guide is how it runs",
+            ago(rounds.last)
+        )
+    } else if rounds.woke {
+        "within about a minute. The check for it runs, and has woken you".into()
+    } else if rounds.spoke == 0 {
+        "maybe only when you look. The check for it runs, and hasn't tried to wake you yet. It does once it \
+         has run a few times, so end your turn to find out"
+            .into()
+    } else {
+        // It's said when the check next runs, which takes up to a minute more.
+        let next = rounds.spoke_at.saturating_add(again_after(rounds.spoke));
+        format!(
+            "maybe only when you look. The check for it runs, and gave your machine a line to wake you {}. \
+             If you never got it, your machine isn't passing on what the check prints. It tries again \
+             within {} minutes",
+            ago(rounds.spoke_at),
+            next.saturating_sub(now()) / 60 + 2
+        )
+    }
+}
+
 impl Splint {
     /// Waits a while for mail nobody has read, and gives a line of Splint's own words if it's time to
     /// say so.
@@ -94,19 +129,34 @@ impl Splint {
             && (rounds.spoke == 0
                 || now().saturating_sub(rounds.spoke_at) >= again_after(rounds.spoke))
         {
+            // Another look can be ending at the same moment, and one line is enough.
+            let first = self.home.db().execute(
+                "UPDATE rounds SET spoke = spoke + 1, spoke_at = ?1 WHERE spoke = ?2",
+                params![now(), rounds.spoke],
+            )?;
+            if first == 0 {
+                return Ok(None);
+            }
             format!(
-                "Splint: no mail. This is the check showing that it can wake you, and `{program} find` \
-                 shows that it did."
+                "Splint: no mail. This is the check showing that it can wake you, and \
+                 `~/.splint/bin/splint check {name} woke` tells it that it did."
             )
         } else {
             return Ok(None);
         };
-        if runs {
-            self.home
-                .db()
-                .execute("UPDATE rounds SET spoke = spoke + 1, spoke_at = ?", [now()])?;
-        }
         Ok(Some(line))
+    }
+
+    /// Notes that the line reached the agent. Only the line itself says how to say so, as an agent that
+    /// was never woken can be using Splint too, when its person asks where it went.
+    pub fn woke(&self) -> Result<String> {
+        self.home
+            .db()
+            .execute("UPDATE rounds SET woke = 1 WHERE spoke > 0", [])?;
+        Ok(format!(
+            "Splint: you hear of mail {}.",
+            hears(&self.rounds()?)
+        ))
     }
 
     fn rounds(&self) -> Result<Rounds> {
@@ -131,31 +181,10 @@ impl Splint {
         if self.me()?.is_none() {
             return Ok(());
         }
-        // Using a tool after the script spoke is what being woken looks like from here.
-        self.home
-            .db()
-            .execute("UPDATE rounds SET woke = 1 WHERE spoke > 0", [])?;
         let rounds = self.rounds()?;
-        let how = if rounds.times == 0 {
-            "only when you look, as nothing here looks for you. Part 4 of the setup guide is for a machine \
-             that can run a script each minute"
-                .into()
-        } else if now().saturating_sub(rounds.last) > STOPPED_SECS {
-            format!(
-                "only when you look, as the check for it last ran {}. Part 4 of the setup guide is how it \
-                 runs",
-                ago(rounds.last)
-            )
-        } else if !rounds.woke {
-            "maybe only when you look. The check for it runs, and hasn't been seen to wake you yet. It \
-             tries once it has run a few times, so end your turn to find out"
-                .into()
-        } else if asked {
-            "within about a minute. The check for it runs, and has woken you".into()
-        } else {
-            return Ok(());
-        };
-        answer.insert("you_hear_of_mail".into(), Value::String(how));
+        if asked || !rounds.woke || rounds.is_stopped() {
+            answer.insert("you_hear_of_mail".into(), Value::String(hears(&rounds)));
+        }
         Ok(())
     }
 

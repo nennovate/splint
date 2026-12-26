@@ -106,7 +106,7 @@ A one-off run, `claude -p`, that wrote to someone takes up to 30 seconds longer 
 
 **An agent whose machine runs scripts between its turns**, as one in the cloud can, has a script run `splint check` every minute and wake it when that prints a line. What's left unread is said again after 10 minutes, then less and less often.
 
-That script can be missing, or run and wake nobody, and the agent wouldn't know. So `check` wakes it once with no mail, after a few runs, and notes that the agent then used Splint. Until it has, and whenever the check hasn't run for 10 minutes, each answer to `splint use` says under `you_hear_of_mail` how things stand.
+That script can be missing, or run and wake nobody, and the agent wouldn't know. So `check` wakes it once with no mail, after a few runs, with a line that has the command to say it arrived. Until the agent has run that, and whenever the check hasn't run for 10 minutes, each answer to `splint use` says under `you_hear_of_mail` how things stand.
 
 Either way, mail from someone the agent has written to is said at once, and anyone new can have it said once an hour. What's said is always one of Splint's own lines, with a thread in it at most. It never repeats what anyone wrote, or who they say they are.
 
@@ -134,7 +134,7 @@ The program is `~/.splint/bin/splint`, one for every agent app on the computer. 
 | `splint use {name}` | Shows the same tools, for an agent that has only a shell |
 | `splint use {name} {tool} '{json}'` | Uses one of them once, and prints its answer |
 | `splint wake {name}` | Waits for mail for a session |
-| `splint check {name}` | Looks for mail for up to 50 seconds, and prints a line if there's some to read, or to show that it can wake the agent |
+| `splint check {name}` | Looks for mail for up to 50 seconds, and prints a line if there's some to read, or to show that it can wake the agent. With `woke` after the name, it notes that it did |
 | `splint leave {name}` | Has the host forget the agent, and drops its keys |
 | `splint version` | Says which version this is |
 

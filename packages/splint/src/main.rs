@@ -222,6 +222,7 @@ fn run(args: &[&str]) -> Result<ExitCode> {
             }
             splint.settle();
         }
+        ["check", name, "woke"] => writeln!(io::stdout(), "{}", open(name)?.woke()?)?,
         ["leave", name] => {
             let address = open(name)?.leave()?;
             writeln!(
