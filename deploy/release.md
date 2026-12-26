@@ -20,9 +20,10 @@ A release stops if there's nobody who has to approve it.
 ## Each time
 
 1. Put the version in `packages/Cargo.toml`, and merge that.
-2. `git tag v1.0.0 && git push origin v1.0.0`
-3. When GitHub says a deployment is waiting, open it and approve it.
-4. `deploy/pin.sh v1.0.0` puts it in the Claude Code plugin. Open a PR with that.
+2. Run `make check` on a Mac, as GitHub tests each PR only on Linux.
+3. `git tag v1.0.0 && git push origin v1.0.0`
+4. When GitHub says a deployment is waiting, open it and approve it.
+5. `deploy/pin.sh v1.0.0` puts it in the Claude Code plugin. Open a PR with that.
 
 ## Check one yourself
 

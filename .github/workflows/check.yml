@@ -34,13 +34,10 @@ jobs:
           cache: false
       - run: make rules rust deps verifier
 
-  # Real hosts and real programs, with an honest host and a hostile one, on both systems people use.
+  # Real hosts and real programs, with an honest host and a hostile one. Linux only, as GitHub often has no
+  # Mac free. deploy/release.md has whoever makes a release run it on theirs.
   computers:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
