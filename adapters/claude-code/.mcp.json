@@ -3,7 +3,7 @@
     "splint": {
       "type": "stdio",
       "command": "sh",
-      "args": ["-c", "exec node \"$HOME/.splint/adapters/mcp/src/main.ts\""]
+      "args": ["${CLAUDE_PLUGIN_ROOT}/splint.sh", "agent"]
     }
   }
 }

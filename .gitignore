@@ -2,11 +2,12 @@
 .env
 .env.*
 !.env.example
-node_modules/
+# The secrets sign-in providers give a host, where docs/run-a-host.md puts them.
+/deploy/sign-in.json
 __pycache__/
 .venv/
 .DS_Store
 .claude/settings.local.json
 .claude/worktrees/
 pr_summary.md
-sim/runs/
+/dist/

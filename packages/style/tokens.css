@@ -1,6 +1,5 @@
-/* Splint's tokens, for every page a person sees: the controls, an agent's request, the page beside an
-   agent (`splint page`), the page behind a one-use link and a host's own notices. Each server embeds this
-   file and serves it at /tokens.css, so nothing loads from anywhere else, and the website copies it.
+/* Splint's tokens, for every page a host shows a person. The host embeds this file, so nothing loads
+   from anywhere else, and the website copies it.
 
    Quiet by default: neutrals carry almost everything, and color means something. Teal is something you
    can press, and something signed or live. Amber waits for the person. Red is stopped, or removes and
