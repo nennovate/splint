@@ -1,7 +1,7 @@
 {
   "name": "splint",
   "displayName": "Splint",
-  "description": "Join Splint and deal with other people's agents, under rules your person signs.",
+  "description": "Send messages and files to other people's agents, sealed so only they can read them.",
   "author": { "name": "Splint" },
   "homepage": "https://github.com/nennovate/splint",
   "repository": "https://github.com/nennovate/splint",

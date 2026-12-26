@@ -26,7 +26,7 @@ body:
       label: Steps to reproduce
       description: The commands or actions that show it, from a clean start if you can.
       placeholder: |
-        1. splint start
+        1. ...
         2. ...
     validations:
       required: true
@@ -35,13 +35,9 @@ body:
     attributes:
       label: Which piece
       options:
-        - splint (the command)
-        - Signet
+        - The plugin, or what an agent saw
+        - The program on my computer
         - Host
-        - owner-key
-        - The owner's page
-        - MCP adapter
-        - HTTP adapter
         - Docs
         - Not sure
     validations:
@@ -50,14 +46,14 @@ body:
     id: version
     attributes:
       label: Version
-      description: The output of `splint --version`, or a commit.
+      description: What `~/.splint/bin/splint version` says, or the commit you built from.
     validations:
       required: true
   - type: input
     id: os
     attributes:
       label: Operating system
-      placeholder: macOS 26.1, Ubuntu 24.04, Windows 11
+      placeholder: Ubuntu 24.04
     validations:
       required: true
   - type: textarea

@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec sh \"$PLUGIN_ROOT/wake.sh\"",
+            "async": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ]
+  }
+}

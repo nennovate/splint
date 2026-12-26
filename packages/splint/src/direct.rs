@@ -1,1066 +1,606 @@
-//! Reaching an agent's Signet straight from its owner's side, rather than by way of its host: on this
-//! computer through the Signet's own socket, or over a network its operator opted into, at the address
-//! the owner named for it. Either way the host stays in the path for rules, as it enforces them.
+//! Messages that go straight from one computer to another, when both are on one network. It's only a
+//! shorter way for what a host would carry: the same message, taken in the same way, and handed to the
+//! host at once if anything goes wrong here.
 //!
-//! Nothing that comes back is believed for more than the host's answer would be. A program on this
-//! computer could stand in for a Signet's socket, and anyone on the network for its address, and
-//! either can withhold what's sent, or say something was taken that wasn't. So everything the owner
-//! signs goes to the host as well, whatever this says, and is done only once the host takes it: rules
-//! and where the owner gets paid, as an agent mustn't be able to keep a change from counting, and an
-//! answer, a yes to a change, their words or a delegation, as the host is how each reaches the agent
-//! whoever answered here. When only a straight answer said yes, the owner is told it isn't confirmed,
-//! and it's kept here and sent to the host again until it takes it. An agent's Signet that got
-//! something both ways takes it once. What goes to the host for an agent's Signet goes sealed to the
-//! agent, with the owner's proof for leaving exactly that, so the host can't read it, and what's kept
-//! to send again is those sealed bytes, which go with a fresh proof each time: a session Splint on
-//! this computer keeps at that host, or the owner key's own, which a chip signs only with its person
-//! there. A view read here is checked as one from
-//! the host is, and as Signet signs one as it's asked, one that's older than a moment, or than one
-//! read before, is someone's copy, and the host's is read instead.
+//! Only two agents who have each written to the other do this. Anyone else who finds the door gets no
+//! answer, and all that passes is sealed whole, so the network sees two computers and a length.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io::ErrorKind;
-use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread::{Builder, sleep};
 use std::time::{Duration, Instant};
 
-use reqwest::{Method, StatusCode, redirect};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use splint_core::host_api::{
-    HeldRules, MAX_OWNER_VIEW_BYTES, OwnerMail, OwnerMailKind, OwnerView, owner_mail_item,
-};
-use splint_core::owner_call::{
-    OWNER_VIEW_CALL_PATH, mail_body, owner_mail_path, seal_owner_call, seal_owner_mail,
-};
-use splint_core::{Identity, SplintId, unix_now};
+use rusqlite::{OptionalExtension, params};
+use splint_message::{Address, Card, Id, Listed, MAX_COVER_BYTES, Message};
 
-use crate::failure::Failure;
-use crate::home::{Home, Installed};
-use crate::host_calls::{Delivered, HostCalls, SealedMail};
-use crate::owner_key::{OwnerKey, SignIn};
-use crate::release::{other_protocol, speaking_ours};
-use crate::secrets::write_private;
-use crate::signet_api::SignetApi;
+use crate::contacts::WRITTEN;
+use crate::here::HERE;
+use crate::mail::Then;
+use crate::trouble::{Result, Trouble};
+use crate::{Splint, now};
 
-/// Where an owner's device reads the rules the agent's Signet goes by.
-pub const RULES_AT_SIGNET: &str = "/v0/owner/rules";
-/// A Signet on the network answers at once or not at all, and the host is there if it doesn't.
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(5);
-/// What a view can be, written out, with room for the rest of the answer.
-const MAX_VIEW_ANSWER_BYTES: usize = MAX_OWNER_VIEW_BYTES + 1024;
-/// Signet signs a view as it's asked for one, so one read straight that's older than this, by the
-/// agent's clock, is a copy someone kept, and the host's is read instead. Machines whose clocks are
-/// further apart than this go by way of the host, which costs only the straight route.
-pub const STRAIGHT_VIEW_SECS: u64 = 30;
-/// How long a splint command waits on hosts for what's kept for them, before doing what it was asked.
-const SEND_AGAIN_WAIT: Duration = Duration::from_secs(5);
-/// How long something for an agent's Signet is kept for its host, which keeps one no longer itself.
-/// Rules are kept until the host takes them, as nothing ends them but newer ones.
-const KEEP_MAIL_SECS: u64 = 7 * 24 * 60 * 60;
+/// Whether contacts on the same Wi-Fi or office network are reached straight too, and not only those on
+/// the same Tailscale network. It stays off until someone independent has reviewed this file: anyone at
+/// all can be on a Wi-Fi network and knock at the door, and Tailscale only lets in who its owner added.
+const SAME_WIFI: bool = false;
+/// Tailscale's own address on every computer that has it on.
+const TAILSCALE: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 100);
+/// Nobody's, as it's kept for examples, so the way there is the way to anywhere.
+const ANYWHERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
-/// How the owner's side reached an agent's Signet.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "way", content = "at")]
-pub enum Route {
-    /// Through its own socket, on this computer.
-    ThisComputer,
-    /// Over the network, at the address the owner named.
-    Network(String),
-    /// By way of its host.
-    Host,
+const DOOR: &str = "door.lock";
+/// How often the door looks for a caller. More often would keep a laptop's processor from resting.
+const ANSWERS: Duration = Duration::from_millis(200);
+/// How often it looks at which networks this computer is on.
+const LOOKS: Duration = Duration::from_secs(5);
+/// Callers past this many are turned away, and their messages come by the host.
+const AT_ONCE: usize = 4;
+/// How many it sees at each look, so a flood of them takes little of this computer.
+const SEEN: usize = 16;
+/// A computer on the same network answers well within this.
+const CONNECTS: Duration = Duration::from_millis(400);
+/// How long either side waits for the other's next byte.
+const STALLS: Duration = Duration::from_secs(5);
+/// How long a message with no files has, however steadily the bytes come. A file adds a second for each
+/// `BYTES_A_SEC` of it.
+const TAKES: Duration = Duration::from_secs(10);
+const BYTES_A_SEC: u64 = 500_000;
+/// How long a contact who couldn't be reached is left to their host.
+const REST_SECS: u64 = 10 * 60;
+const SEND_FILES: u8 = 1;
+const NO_FILES: u8 = 0;
+
+/// A connection. It's over at `until`, however slowly the other side goes.
+struct Line {
+    stream: TcpStream,
+    until: Instant,
 }
 
-impl Route {
-    /// For a header, in a word.
-    pub fn word(&self) -> &'static str {
-        match self {
-            Self::ThisComputer => "this-computer",
-            Self::Network(_) => "network",
-            Self::Host => "host",
+impl Line {
+    fn new(stream: TcpStream) -> io::Result<Self> {
+        stream.set_nonblocking(false)?;
+        stream.set_nodelay(true)?;
+        let until = Instant::now() + TAKES;
+        Ok(Self { stream, until })
+    }
+
+    fn allow_for(&mut self, files: &[Listed]) {
+        let bytes: u64 = files.iter().map(|file| file.size).sum();
+        self.until += Duration::from_secs(bytes / BYTES_A_SEC);
+    }
+
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(Some(left.min(STALLS)))
+    }
+
+    /// The next `len` bytes, where `len` is from someone who proved who they are, or within a limit.
+    fn exactly(&mut self, len: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        self.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn array<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+        let mut bytes = [0; N];
+        self.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn cover(&mut self) -> io::Result<Vec<u8>> {
+        match usize::try_from(u32::from_be_bytes(self.array()?)) {
+            Ok(len) if len <= MAX_COVER_BYTES => self.exactly(len),
+            _ => Err(ErrorKind::InvalidData.into()),
         }
     }
 
-    pub fn words(&self) -> String {
-        match self {
-            Self::ThisComputer => "straight to its Signet on this computer".to_owned(),
-            Self::Network(at) => format!("straight to its Signet at {at}"),
-            Self::Host => "by way of its host".to_owned(),
+    fn give_cover(&mut self, cover: &[u8]) -> io::Result<()> {
+        let len = u32::try_from(cover.len()).map_err(|_| ErrorKind::InvalidData)?;
+        self.write_all(&len.to_be_bytes())?;
+        self.write_all(cover)
+    }
+}
+
+impl Read for Line {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        self.stream.read(into)
+    }
+}
+
+impl Write for Line {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // A little at a time, as one long write can outlast its timeout if the other side reads slowly.
+        self.stream.set_write_timeout(self.left()?)?;
+        self.stream.write(bytes.get(..16 * 1024).unwrap_or(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// This computer's own address on the way to `there`. Nothing is sent to find out.
+#[cfg(not(feature = "local-hosts"))]
+fn on_the_way_to(there: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((there, 9)).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(own) => Some(*own.ip()),
+        SocketAddr::V6(_) => None,
+    }
+}
+
+/// The file `SPLINT_LOCAL_NETWORK` names holds this computer's address on Tailscale, or nothing while
+/// it's off.
+#[cfg(feature = "local-hosts")]
+fn on_the_way_to(there: Ipv4Addr) -> Option<Ipv4Addr> {
+    if there != TAILSCALE {
+        return Some(there);
+    }
+    let said = std::fs::read_to_string(std::env::var("SPLINT_LOCAL_NETWORK").ok()?).ok()?;
+    said.trim().parse().ok()
+}
+
+/// The range Tailscale gives addresses from. This computer's own stands in for it in a test's build.
+fn is_tailscale(address: Ipv4Addr) -> bool {
+    let [first, second, _, _] = address.octets();
+    (first == 100 && (64..128).contains(&second))
+        || (cfg!(feature = "local-hosts") && address.is_loopback())
+}
+
+/// This computer's own address on each network where contacts may reach it. Some internet providers use
+/// Tailscale's range too, so `tailscale` counts only if the way there isn't the `usual` one.
+fn own_addresses(
+    tailscale: Option<Ipv4Addr>,
+    usual: Option<Ipv4Addr>,
+    wifi: bool,
+) -> Vec<Ipv4Addr> {
+    let tailscale =
+        tailscale.filter(|own| is_tailscale(*own) && usual.is_some_and(|usual| usual != *own));
+    let local = usual.filter(|own| wifi && own.is_private());
+    tailscale.into_iter().chain(local).collect()
+}
+
+fn own_addresses_now() -> Vec<Ipv4Addr> {
+    own_addresses(on_the_way_to(TAILSCALE), on_the_way_to(ANYWHERE), SAME_WIFI)
+}
+
+/// Whether `other` is on the network this computer is on as `own`.
+fn on_one_network(own: Ipv4Addr, other: Ipv4Addr) -> bool {
+    if is_tailscale(own) {
+        is_tailscale(other)
+    } else {
+        // The two can both be called 192.168.1.x and be in different homes. That only wastes a try.
+        other.is_private() && u32::from(own) >> 8 == u32::from(other) >> 8
+    }
+}
+
+/// Whether a contact's place is one to call from here: another computer, on a network this one is on as
+/// `own`, and a port that's no system service's. They can say anything, so nothing else is ever called.
+fn is_near(own: Ipv4Addr, place: SocketAddrV4) -> bool {
+    let other = *place.ip();
+    on_one_network(own, other) && place.port() >= 1024 && (own != other || own.is_loopback())
+}
+
+impl Splint {
+    /// Whether this agent and the one at `address` have each written to the other, or any have if it
+    /// names none. An agent on this computer needs no network.
+    fn write_to_each_other(&self, address: Option<&Address>) -> Result<bool> {
+        Ok(self.home.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM contacts
+             WHERE standing = ?1 AND (?2 IS NULL OR address = ?2) AND address NOT LIKE '%~' || ?3
+             AND EXISTS (SELECT 1 FROM messages WHERE sender = fingerprint AND mine = 0))",
+            params![WRITTEN, address.map(Address::as_str), HERE],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Where `address` last said it can be reached, unless trying didn't work just now.
+    fn places(&self, address: &Address) -> Result<Vec<SocketAddr>> {
+        let said: Option<String> = self
+            .home
+            .db()
+            .query_row(
+                "SELECT said FROM places WHERE address = ? AND again <= ?",
+                params![address.as_str(), now()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let said = said.unwrap_or_default();
+        Ok(said.split(' ').filter_map(|one| one.parse().ok()).collect())
+    }
+
+    /// Keeps where `address` said it can be reached, at the time `sent`. Whoever passes on an older word
+    /// late, or again, changes nothing. Nor does any word of theirs make a rest shorter, as then a contact
+    /// who picks up and says nothing could hold up every message to them.
+    pub fn note_places(&self, address: &Address, sent: u64, places: &[SocketAddr]) -> Result<()> {
+        let said: Vec<String> = places.iter().map(SocketAddr::to_string).collect();
+        self.home.db().execute(
+            "INSERT INTO places VALUES (?, ?, ?, 0) ON CONFLICT DO UPDATE
+             SET said = excluded.said, sent = excluded.sent WHERE sent <= excluded.sent",
+            params![address.as_str(), said.join(" "), sent],
+        )?;
+        Ok(())
+    }
+
+    /// Where `me` can be reached right now, if `who` is to know. While no program here has its turn at
+    /// the door, it's shut, and what's kept is only the last place.
+    pub fn places_for(&self, me: &Address, who: &Address) -> Result<Vec<SocketAddr>> {
+        if !self.write_to_each_other(Some(who))? || self.home.turn(DOOR)?.is_some() {
+            return Ok(Vec::new());
+        }
+        self.places(me)
+    }
+
+    /// Keeps a door open for contacts for as long as this program runs, if no other here does already.
+    pub fn keep_door(self: &Arc<Self>) {
+        loop {
+            if let Ok(Some(_turn)) = self.home.turn(DOOR) {
+                let _ = self.stand_at_door();
+            }
+            sleep(LOOKS);
         }
     }
-}
 
-/// An agent's Signet that the owner's side can reach without its host.
-pub struct Direct {
-    way: Way,
-}
-
-enum Way {
-    /// One of the person's own agents on this computer, as a profile or the default.
-    Socket {
-        home: Home,
-        installed: Box<Installed>,
-    },
-    /// At the address the owner named, sealed to the agent named there.
-    Network {
-        at: SocketAddr,
-        agent: Box<Identity>,
-        http: reqwest::Client,
-    },
-}
-
-/// What a refusal straight from Signet means: on its own socket it's Signet's answer, and on the
-/// network it might be anyone's, so it's as if nothing answered.
-pub enum NotTaken {
-    Refused(Failure),
-    Unanswered,
-}
-
-/// An address the owner named for reaching an agent's Signet over the network.
-#[derive(Clone, Serialize, Deserialize)]
-struct Named {
-    address: String,
-    identity: String,
-    at: String,
-}
-
-/// Whether this agent's Signet is reached here: by its socket, or on Windows, where its pipe is no
-/// file to look for, by the lock it holds while it runs, which is what every call there checks first.
-fn signet_listens_here(home: &Home) -> bool {
-    #[cfg(unix)]
-    {
-        home.signet_socket().exists()
+    /// Answers callers for as long as there's someone to open for, and a network to open on.
+    fn stand_at_door(self: &Arc<Self>) -> Result<()> {
+        let mut doors = Vec::new();
+        let mut look = Instant::now();
+        let busy = Arc::new(());
+        loop {
+            if look <= Instant::now() {
+                look = Instant::now() + LOOKS;
+                self.open_doors(&mut doors)?;
+                if doors.is_empty() {
+                    return Ok(());
+                }
+            }
+            for (own, door) in &doors {
+                for stream in door.incoming().map_while(io::Result::ok).take(SEEN) {
+                    // Many computers take what's sent to any of their addresses from any network, so
+                    // someone on the same Wi-Fi could knock at the Tailscale door. They're hung up on
+                    // before they take a place. One can't pass for a Tailscale caller, as the answer
+                    // would go to Tailscale.
+                    let from = stream.peer_addr().ok().and_then(|from| match from {
+                        SocketAddr::V4(from) => Some(*from.ip()),
+                        SocketAddr::V6(_) => None,
+                    });
+                    if !from.is_some_and(|from| on_one_network(*own, from)) {
+                        continue;
+                    }
+                    if Arc::strong_count(&busy) <= AT_ONCE {
+                        let (splint, one) = (self.clone(), busy.clone());
+                        let _ = Builder::new().spawn(move || {
+                            let _ = splint.answer(stream);
+                            drop(one);
+                        });
+                    }
+                }
+            }
+            sleep(ANSWERS);
+        }
     }
-    #[cfg(windows)]
-    {
-        splint_core::private_files::pipe::is_held(&home.signet_lock())
-    }
-}
 
-#[derive(Serialize, Deserialize)]
-struct Reached {
-    route: Route,
-    at: u64,
-}
-
-impl Direct {
-    /// The agent's Signet on this computer, or else at the address its owner named, if either.
-    pub fn find(home: &Home, agent: &SplintId) -> Result<Option<Self>, Failure> {
-        for one in home.every()? {
-            // Another profile's setup that can't be read isn't this one.
-            let Ok(Some(installed)) = Installed::load(&one) else {
+    /// Has a door open at each of this computer's addresses that contacts may use now, and at no other.
+    fn open_doors(&self, doors: &mut Vec<(Ipv4Addr, TcpListener)>) -> Result<()> {
+        let me = self.me()?;
+        let wanted = match &me {
+            Some(_) if self.write_to_each_other(None)? => own_addresses_now(),
+            _ => Vec::new(),
+        };
+        doors.retain(|(own, _)| wanted.contains(own));
+        let Some(me) = me else { return Ok(()) };
+        let told = self.places(me.address())?;
+        // The last port again, if it's free, so that what contacts were told stays right.
+        let port = told.first().map_or(0, SocketAddr::port);
+        for own in wanted {
+            if doors.iter().any(|(one, _)| *one == own) {
                 continue;
-            };
-            if installed.agent.as_ref() == Some(agent) && signet_listens_here(&one) {
-                return Ok(Some(Self {
-                    way: Way::Socket {
-                        home: one,
-                        installed: Box::new(installed),
-                    },
-                }));
             }
-        }
-        let Some(named) = named(home)?.remove(agent.as_str()) else {
-            return Ok(None);
-        };
-        // Checked again here, so a file changed by hand can't name another agent's keys.
-        let identity = Identity::from_encoded(&named.identity)
-            .ok()
-            .filter(|identity| identity.id() == agent);
-        let (Some(identity), Ok(at)) = (identity, named.at.parse::<SocketAddr>()) else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
-            way: Way::Network {
-                at,
-                agent: Box::new(identity),
-                http: reqwest::Client::builder()
-                    .timeout(NETWORK_TIMEOUT)
-                    .redirect(redirect::Policy::none())
-                    // It's plain HTTP, and what a proxy would see is only sealed, but it'd see it.
-                    .no_proxy()
-                    .default_headers(speaking_ours())
-                    .build()?,
-            },
-        }))
-    }
-
-    pub fn route(&self) -> Route {
-        match &self.way {
-            Way::Socket { .. } => Route::ThisComputer,
-            Way::Network { at, .. } => Route::Network(at.to_string()),
-        }
-    }
-
-    pub async fn put_rules(&self, rules: &str) -> Result<(), NotTaken> {
-        self.send(Method::PUT, "/v0/owner/rules", &json!({ "rules": rules }))
-            .await
-    }
-
-    pub async fn hand_over(&self, kind: OwnerMailKind, signed: &str) -> Result<(), NotTaken> {
-        let (method, path, body) = match kind {
-            OwnerMailKind::Approval => (
-                Method::POST,
-                "/v0/owner/approvals",
-                json!({ "approval": signed }),
-            ),
-            OwnerMailKind::Acceptance => (
-                Method::POST,
-                "/v0/owner/changes/accept",
-                json!({ "acceptance": signed }),
-            ),
-            OwnerMailKind::PersonText => (
-                Method::POST,
-                "/v0/owner/person-text",
-                json!({ "person_text": signed }),
-            ),
-            OwnerMailKind::Delegation => (
-                Method::PUT,
-                "/v0/owner/delegation",
-                json!({ "delegation": signed }),
-            ),
-            OwnerMailKind::WherePaid => (
-                Method::POST,
-                "/v0/owner/where-paid",
-                json!({ "where_paid": signed }),
-            ),
-        };
-        self.send(method, path, &body).await
-    }
-
-    /// The rules its Signet goes by, for a change to start from, read only from a Signet on this
-    /// computer: they're the owner's signature alone, which the caller checks, and nothing on the
-    /// network hands them out unsealed.
-    pub async fn rules(&self) -> Option<Result<HeldRules, Failure>> {
-        match &self.way {
-            Way::Socket { home, installed } => Some(match SignetApi::new(home, installed) {
-                Ok(api) => api.owner_read::<HeldRules>(RULES_AT_SIGNET).await,
-                Err(failure) => Err(failure),
-            }),
-            Way::Network { .. } => None,
-        }
-    }
-
-    /// The view as its Signet would leave it at its host now, signed and sealed to the owner, for the
-    /// caller to open and check.
-    pub async fn view(&self) -> Option<String> {
-        match &self.way {
-            Way::Socket { home, installed } => SignetApi::new(home, installed)
-                .ok()?
-                .owner_view()
-                .await
-                .ok(),
-            Way::Network { at, http, .. } => {
-                let mut answer = http
-                    .get(format!("http://{at}{OWNER_VIEW_CALL_PATH}"))
-                    .send()
-                    .await
-                    .ok()?;
-                if !answer.status().is_success() || !same_protocol(&answer) {
-                    return None;
-                }
-                let mut bytes = Vec::new();
-                while let Some(chunk) = answer.chunk().await.ok()? {
-                    bytes.extend_from_slice(&chunk);
-                    if bytes.len() > MAX_VIEW_ANSWER_BYTES {
-                        return None;
-                    }
-                }
-                let view: OwnerView = serde_json::from_slice(&bytes).ok()?;
-                Some(view.view)
-            }
-        }
-    }
-
-    async fn send(&self, method: Method, path: &str, body: &Value) -> Result<(), NotTaken> {
-        match &self.way {
-            Way::Socket { home, installed } => {
-                let api = SignetApi::new(home, installed).map_err(|_| NotTaken::Unanswered)?;
-                api.owner_send(method, path, body)
-                    .await
-                    .map_err(|failure| match failure {
-                        Failure::Refused(_) => NotTaken::Refused(failure),
-                        _ => NotTaken::Unanswered,
-                    })
-            }
-            Way::Network { at, agent, http } => {
-                let plain = serde_json::to_vec(body).map_err(|_| NotTaken::Unanswered)?;
-                let sealed = seal_owner_call(agent, method.as_str(), path, &plain)
-                    .map_err(|_| NotTaken::Unanswered)?;
-                let answer = http
-                    .request(method, format!("http://{at}{path}"))
-                    .json(&sealed)
-                    .send()
-                    .await
-                    .map_err(|_| NotTaken::Unanswered)?;
-                if answer.status().is_success() && same_protocol(&answer) {
-                    Ok(())
-                } else {
-                    Err(NotTaken::Unanswered)
-                }
-            }
-        }
-    }
-}
-
-fn same_protocol(answer: &reqwest::Response) -> bool {
-    other_protocol(answer.headers()).is_none()
-}
-
-fn named(home: &Home) -> Result<BTreeMap<String, Named>, Failure> {
-    match fs::read(home.direct_file()) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|_| Failure::refused("direct.json in the Splint folder can't be read")),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// Names where the owner's side reaches `agent`'s Signet over the network, or with `None`, stops.
-/// The address is the operator's, and only a LAN or VPN address they turned on makes sense here.
-pub fn name_address(
-    home: &Home,
-    agent: &Identity,
-    address: &str,
-    at: Option<SocketAddr>,
-) -> Result<(), Failure> {
-    let mut all = named(home)?;
-    match at {
-        Some(at) => {
-            all.insert(
-                agent.id().to_string(),
-                Named {
-                    address: address.to_owned(),
-                    identity: agent.encoded(),
-                    at: at.to_string(),
-                },
-            );
-        }
-        None => {
-            all.remove(agent.id().as_str());
-        }
-    }
-    let bytes = serde_json::to_vec_pretty(&all)
-        .map_err(|_| Failure::refused("couldn't write down where your agents' Signets are"))?;
-    write_private(&home.direct_file(), &bytes)?;
-    Ok(())
-}
-
-/// Writes down how `agent` was reached just now, for `splint agents` to say. Only a convenience, so
-/// a failure to write it changes nothing.
-pub fn note(home: &Home, agent: &SplintId, route: Route) {
-    let mut all: BTreeMap<String, Reached> = fs::read(home.routes_file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    all.insert(
-        agent.to_string(),
-        Reached {
-            route,
-            at: unix_now(),
-        },
-    );
-    if let Ok(bytes) = serde_json::to_vec_pretty(&all) {
-        let _ = write_private(&home.routes_file(), &bytes);
-    }
-}
-
-/// How `agent` was last reached, and when.
-pub fn last_reached(home: &Home, agent: &SplintId) -> Option<(Route, u64)> {
-    let mut all: BTreeMap<String, Reached> = fs::read(home.routes_file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
-    all.remove(agent.as_str())
-        .map(|reached| (reached.route, reached.at))
-}
-
-/// `splint for HANDLE~HOST direct IP:PORT`, or `direct off`: where the owner's side reaches that
-/// agent's Signet over the network first, as its operator turned on, and whether it answers there now.
-pub async fn name_for(home: &Home, address: &str, at: &str) -> Result<String, Failure> {
-    let at = match at {
-        "off" => None,
-        at => Some(
-            at.parse::<SocketAddr>()
-                .ok()
-                .filter(|at| at.port() != 0 && !every_address(at.ip()))
-                .ok_or_else(|| {
-                    Failure::refused(
-                        "that isn't an IP address and a port, such as 192.168.1.20:7491, so nothing \
-                         changed",
-                    )
-                })?,
-        ),
-    };
-    // What this device signed for is known here. Any other is looked up, and its ID checks its keys,
-    // so a host naming the wrong agent only names an address nothing here goes to for this one.
-    let identity = match crate::authorize::named(home, address) {
-        Ok(record) => Identity::from_encoded(record.identity())?,
-        Err(_) => {
-            let (_, domain) = splint_core::parse_address(address)?;
-            let found = crate::host_calls::HostCalls::new(domain)?
-                .resolve(address)
-                .await?;
-            Identity::from_encoded(&found.identity)?
-        }
-    };
-    name_address(home, &identity, address, at)?;
-    let Some(at) = at else {
-        return Ok(format!(
-            "Your side reaches {address} by way of its host now, unless it runs on this computer."
-        ));
-    };
-    let answers = match Direct::find(home, identity.id())? {
-        Some(direct) if direct.route() == Route::Network(at.to_string()) => {
-            direct.view().await.is_some()
-        }
-        _ => false,
-    };
-    Ok(if answers {
-        format!(
-            "Your side reaches {address}'s Signet at {at} first now, and it answers there. What you \
-             sign goes to its host as well, and is done once the host has it, and what you read comes \
-             from its host when {at} doesn't answer."
-        )
-    } else {
-        format!(
-            "Your side tries {address}'s Signet at {at} first now, though nothing answers there yet: \
-             its operator turns that on with splint network-access on {at}. Until then everything goes \
-             by way of its host, as before."
-        )
-    })
-}
-
-/// How long ago, roughly, in words.
-pub fn ago(secs: u64) -> String {
-    let (count, unit) = match secs {
-        0..120 => (secs, "second"),
-        120..7200 => (secs / 60, "minute"),
-        7200..172_800 => (secs / 3600, "hour"),
-        _ => (secs / 86_400, "day"),
-    };
-    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
-}
-
-/// Whether an address is every one a machine has, `[::ffff:0.0.0.0]` too, which listens on all of
-/// them though Rust's `is_unspecified` says it isn't.
-pub fn every_address(ip: IpAddr) -> bool {
-    ip.to_canonical().is_unspecified()
-}
-
-/// Whether a view read straight just now, signed at `issued_at` by the agent's clock, is one its Signet
-/// signed as it was asked, and no older than one read here before. Anyone on the way could hand back a
-/// copy they kept.
-pub fn fresh_enough(home: &Home, agent: &SplintId, issued_at: u64) -> bool {
-    fresh(issued_at, newest_view(home, agent), unix_now())
-}
-
-/// Each half refuses a copy the other can't: the age one kept after the newest read here, and the
-/// newest-read one kept within the last moment.
-fn fresh(issued_at: u64, newest: Option<u64>, now: u64) -> bool {
-    issued_at.saturating_add(STRAIGHT_VIEW_SECS) >= now
-        && newest.is_none_or(|newest| issued_at >= newest)
-}
-
-fn views(home: &Home) -> BTreeMap<String, u64> {
-    fs::read(home.views_file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-fn newest_view(home: &Home, agent: &SplintId) -> Option<u64> {
-    views(home).remove(agent.as_str())
-}
-
-/// Writes down when the newest view read here for `agent` was signed. Only ever later.
-pub fn saw_view(home: &Home, agent: &SplintId, issued_at: u64) {
-    let mut all = views(home);
-    if all
-        .get(agent.as_str())
-        .is_some_and(|newest| *newest >= issued_at)
-    {
-        return;
-    }
-    all.insert(agent.to_string(), issued_at);
-    if let Ok(bytes) = serde_json::to_vec_pretty(&all) {
-        let _ = write_private(&home.views_file(), &bytes);
-    }
-}
-
-/// What the owner signs for an agent, all of which goes to its host whatever answered straight. Rules
-/// and where the owner gets paid count only once the host has them, and the rest reaches the agent for
-/// sure only by way of its host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ForHost {
-    Rules,
-    WherePaid,
-    Approval,
-    Acceptance,
-    PersonText,
-    Delegation,
-}
-
-impl ForHost {
-    pub fn of(kind: OwnerMailKind) -> Self {
-        match kind {
-            OwnerMailKind::Approval => Self::Approval,
-            OwnerMailKind::Acceptance => Self::Acceptance,
-            OwnerMailKind::PersonText => Self::PersonText,
-            OwnerMailKind::Delegation => Self::Delegation,
-            OwnerMailKind::WherePaid => Self::WherePaid,
-        }
-    }
-
-    /// What a host takes it as, for its agent's Signet to collect. Rules have a call of their own.
-    fn mail(self) -> Option<OwnerMailKind> {
-        match self {
-            Self::Rules => None,
-            Self::WherePaid => Some(OwnerMailKind::WherePaid),
-            Self::Approval => Some(OwnerMailKind::Approval),
-            Self::Acceptance => Some(OwnerMailKind::Acceptance),
-            Self::PersonText => Some(OwnerMailKind::PersonText),
-            Self::Delegation => Some(OwnerMailKind::Delegation),
-        }
-    }
-
-    /// Where one is kept. A newer one of these replaces an older one of its kind for that agent, as it
-    /// does wherever it's taken. An answer, a yes to a change and words are each for their own
-    /// request, contact or place, so each is kept by what was signed.
-    fn file(self, home: &Home, agent: &SplintId, signed: &str) -> PathBuf {
-        let name = match self {
-            Self::Rules => format!("{agent}.rules.json"),
-            Self::WherePaid => format!("{agent}.where-paid.json"),
-            Self::Delegation => format!("{agent}.delegation.json"),
-            Self::Approval => format!("{agent}.approval.{}.json", owner_mail_item(signed)),
-            Self::Acceptance => format!("{agent}.acceptance.{}.json", owner_mail_item(signed)),
-            Self::PersonText => format!("{agent}.person-text.{}.json", owner_mail_item(signed)),
-        };
-        home.not_at_host_dir().join(name)
-    }
-
-    pub fn words(self) -> &'static str {
-        match self {
-            Self::Rules => "the rules",
-            Self::WherePaid => "where you get paid",
-            Self::Approval => "what you answered",
-            Self::Acceptance => "your yes to a contact's change",
-            Self::PersonText => "your words",
-            Self::Delegation => "the delegation",
-        }
-    }
-
-    pub fn them(self) -> &'static str {
-        match self {
-            Self::Rules | Self::PersonText => "them",
-            Self::WherePaid | Self::Approval | Self::Acceptance | Self::Delegation => "it",
-        }
-    }
-
-    /// Why its host has to have it, whatever answered straight.
-    fn why_its_host(self) -> &'static str {
-        match self {
-            Self::Rules | Self::WherePaid => "which is what counts",
-            Self::Approval | Self::Acceptance | Self::PersonText | Self::Delegation => {
-                "which is what reaches your agent whoever answered there"
-            }
-        }
-    }
-}
-
-/// One thing the owner signed, as it went: what it is, what was signed, and for an agent's Signet, the
-/// body that leaves it at its host, which is it sealed to the agent. Rules go to a host as they're
-/// signed, as a host enforces them, so they have none.
-pub struct Sent<'a> {
-    pub kind: ForHost,
-    pub signed: &'a str,
-    pub sealed: Option<&'a str>,
-}
-
-/// One thing kept for an agent's host, with where that host is.
-#[derive(Serialize, Deserialize)]
-struct Kept {
-    agent: SplintId,
-    kind: ForHost,
-    domain: String,
-    /// What was signed, which names the file and tells one kept thing from a newer one.
-    signed: String,
-    /// For an agent's Signet: the body that leaves it at the host, sealed to the agent, which is all
-    /// that's sent there. The proof it went with isn't kept, as one is good only for moments.
-    #[serde(default)]
-    sealed: Option<String>,
-}
-
-/// Keeps what only a straight answer took, until its host takes it.
-pub fn keep_for_host(
-    home: &Home,
-    agent: &SplintId,
-    domain: &str,
-    sent: &Sent<'_>,
-) -> Result<(), Failure> {
-    Home::make_private(&home.not_at_host_dir())?;
-    let kept = Kept {
-        agent: agent.clone(),
-        kind: sent.kind,
-        domain: domain.to_owned(),
-        signed: sent.signed.to_owned(),
-        sealed: sent.sealed.map(str::to_owned),
-    };
-    let bytes = serde_json::to_vec(&kept)
-        .map_err(|_| Failure::refused("couldn't keep that for the agent's host"))?;
-    write_private(&sent.kind.file(home, agent, sent.signed), &bytes)?;
-    Ok(())
-}
-
-/// The host took this for `agent`, so it isn't kept, nor is an older one it replaces.
-pub fn taken_by_host(home: &Home, agent: &SplintId, kind: ForHost, signed: &str) {
-    let _ = fs::remove_file(kind.file(home, agent, signed));
-}
-
-/// Everything kept for hosts, with the file each is in. A file named for another agent, kind or thing
-/// signed than it holds isn't one this wrote.
-fn all_kept(home: &Home) -> Vec<(PathBuf, Kept)> {
-    let Ok(entries) = fs::read_dir(home.not_at_host_dir()) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let kept: Kept = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-            (path == kept.kind.file(home, &kept.agent, &kept.signed)).then_some((path, kept))
-        })
-        .collect()
-}
-
-/// What's kept for `agent`'s host, of each kind.
-pub fn not_at_host(home: &Home, agent: &SplintId) -> Vec<ForHost> {
-    let mut kinds: Vec<ForHost> = all_kept(home)
-        .into_iter()
-        .filter(|(_, kept)| &kept.agent == agent)
-        .map(|(_, kept)| kept.kind)
-        .collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    kinds
-}
-
-/// What became of one thing kept for a host, sent again.
-pub enum SentAgain {
-    Taken(SplintId, ForHost),
-    /// The host said no, which it would say again, so it isn't kept. Newer rules than these is one
-    /// reason, and so is something for its Signet that was kept here longer than anything is.
-    Refused(SplintId, ForHost, Failure),
-    StillAway,
-}
-
-/// Whether something kept in this file for an agent's Signet has been there longer than its host
-/// would take it, by when the file was written, which is when it was signed.
-fn kept_too_long(path: &std::path::Path, kind: ForHost, now: u64) -> bool {
-    let written = fs::metadata(path)
-        .and_then(|file| file.modified())
-        .ok()
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|since| since.as_secs());
-    kind.mail().is_some()
-        && written.is_some_and(|written| written.saturating_add(KEEP_MAIL_SECS) < now)
-}
-
-/// What became of sending one kept thing to its host again.
-enum Again {
-    Said(Result<(), Failure>),
-    /// Nothing here could sign for leaving it there just now, so it's still kept.
-    NoProofYet,
-}
-
-/// Who's there to sign a fresh proof for leaving kept owner mail at its host again. A proof is good
-/// only for moments, so none is kept with the sealed bytes, and each is over those same bytes.
-#[derive(Clone, Copy)]
-pub enum Proves<'a> {
-    /// Nobody: something running by itself, as `splint auto` does. Only an owner key that signs with
-    /// nobody there does, a plain key file, as `splint authorize` and `setup` keep one.
-    NobodyThere,
-    /// The person, who just ran a command at a terminal here, and what their sign-in signed when it
-    /// asked them, as the chip does: the one thing `asked_of_person` says.
-    PersonHere(&'a ByPerson),
-    /// Splint on this computer, for its page: a session it keeps at that host, which costs no
-    /// prompt, or else a key file here that signs with nobody there.
-    Computer(&'a crate::computer::Computer),
-}
-
-/// What the person's sign-in signed, once it had asked them, to leave one kept thing at its host again.
-pub struct ByPerson {
-    /// What that kept thing is, signed, which tells it from the rest.
-    signed: String,
-    mail: SealedMail,
-}
-
-/// A proof by the owner key in `owner_key` for leaving these sealed bytes at their host again, where
-/// it signs with nobody there. The chip asks for the person, and a locked file's passphrase is theirs
-/// to type, into something that asks them for it.
-fn by_owner_key(owner_key: &OwnerKey, kept: &Kept, body: &str) -> Option<SealedMail> {
-    if owner_key.sign_in()? != SignIn::PlainFile {
-        return None;
-    }
-    let proof = owner_key
-        .leaving_again(&kept.domain, &owner_mail_path(&kept.agent), body)
-        .ok()?;
-    Some(SealedMail {
-        body: body.to_owned(),
-        proof,
-        session: None,
-    })
-}
-
-/// Every proof made with nobody asked that could leave these sealed bytes at their host again, in the
-/// order they're tried: one a host answers 401 isn't its owner's as that host has them, and the next
-/// may be.
-async fn proofs_to_leave_again(
-    home: &Home,
-    kept: &Kept,
-    body: &str,
-    proves: Proves<'_>,
-) -> Vec<SealedMail> {
-    let mut proofs = Vec::new();
-    let path = owner_mail_path(&kept.agent);
-    if let Proves::Computer(computer) = proves {
-        if let Some(mail) = computer.mail_by_session(&kept.domain, &path, body).await {
-            proofs.push(mail);
-        }
-        proofs.extend(by_owner_key(&computer.owner_key(), kept, body));
-    }
-    proofs.extend(by_owner_key(&OwnerKey::new(home), kept, body));
-    proofs
-}
-
-/// The first thing kept for a host that the person at a terminal could be asked to sign for leaving
-/// there again, with the sealed bytes that would leave it. Only where the sign-in here asks for them,
-/// as the chip does, only for an agent this device signs for, as something another sign-in kept would
-/// be refused and ask them again at every command, and only once its host has answered, so they
-/// aren't asked to sign for a host that's away, which would ask them again at every command until
-/// it's back.
-async fn to_ask_person_for(home: &Home) -> Option<(Kept, String)> {
-    if OwnerKey::new(home).sign_in()? != SignIn::Chip {
-        return None;
-    }
-    let records = crate::authorize::all(home).ok()?;
-    let mut away: Vec<String> = Vec::new();
-    for (path, kept) in all_kept(home) {
-        let Some(kind) = kept.kind.mail() else {
-            continue;
-        };
-        if kept_too_long(&path, kept.kind, unix_now())
-            || away.contains(&kept.domain)
-            || !records.iter().any(|record| record.agent == kept.agent)
-        {
-            continue;
-        }
-        let answers = match HostCalls::new(&kept.domain) {
-            Ok(host) => host.answers().await,
-            Err(_) => false,
-        };
-        if !answers {
-            away.push(kept.domain);
-            continue;
-        }
-        let body = match kept.sealed.clone() {
-            Some(body) => Some(body),
-            None => sealed_now(home, &kept, kind).await,
-        };
-        if let Some(body) = body {
-            return Some((kept, body));
-        }
-    }
-    None
-}
-
-/// Asks the person to sign for leaving that one kept thing at its host again, in words that say what
-/// for. Once a run at most, so however much is kept, a command asks for one touch. One they don't
-/// give leaves it kept.
-fn asked_of_person(home: &Home, kept: Kept, body: String) -> Option<ByPerson> {
-    let proof = OwnerKey::new(home)
-        .leaving_again(&kept.domain, &owner_mail_path(&kept.agent), &body)
-        .ok()?;
-    Some(ByPerson {
-        signed: kept.signed,
-        mail: SealedMail {
-            body,
-            proof,
-            session: None,
-        },
-    })
-}
-
-/// What an owner signed for an agent's Signet, kept by a release from before owner mail was sealed,
-/// sealed now as their device would seal it: to the ID this device holds for that agent, or a newer
-/// one its host gives that carries it on. With no copy of the ID here there's nothing to hold a
-/// host's answer to, so it isn't sealed to one.
-async fn sealed_now(home: &Home, kept: &Kept, kind: OwnerMailKind) -> Option<String> {
-    let record = crate::authorize::all(home)
-        .ok()?
-        .into_iter()
-        .find(|record| record.agent == kept.agent)?;
-    let here = Identity::from_encoded(record.identity()).ok()?;
-    let found = match HostCalls::new(&kept.domain) {
-        Ok(host) => tokio::time::timeout(SEND_AGAIN_WAIT, host.resolve(&record.address))
-            .await
-            .ok()
-            .and_then(Result::ok),
-        Err(_) => None,
-    };
-    let agent = crate::owner_side::agent_to_seal_to(
-        here,
-        found.as_ref().map(|found| found.identity.as_str()),
-    );
-    let mail = OwnerMail {
-        kind,
-        signed: kept.signed.clone(),
-    };
-    let sealed = seal_owner_mail(&agent, &mail).ok()?;
-    String::from_utf8(mail_body(&sealed).ok()?).ok()
-}
-
-/// What a host said to one thing kept for it, sent again. One with no such agent took nothing.
-async fn at_its_host(home: &Home, kept: &Kept, proves: Proves<'_>) -> Again {
-    let host = match HostCalls::new(&kept.domain) {
-        Ok(host) => host,
-        Err(failure) => return Again::Said(Err(failure)),
-    };
-    let said = match kept.kind.mail() {
-        None => host.put_rules(&kept.signed).await,
-        Some(kind) => {
-            let by_person = match proves {
-                Proves::PersonHere(by_person) if by_person.signed == kept.signed => {
-                    Some(by_person.mail.clone())
-                }
-                _ => None,
-            };
-            let proofs = match by_person {
-                // Over the bytes the person signed for, which are these sealed.
-                Some(mail) => vec![mail],
-                None => {
-                    let body = match &kept.sealed {
-                        Some(body) => Some(body.clone()),
-                        None => sealed_now(home, kept, kind).await,
-                    };
-                    let Some(body) = body else {
-                        return Again::Said(Err(Failure::refused(
-                            "it was kept before what's left at a host was sealed, and this device \
-                             has no copy of that agent's ID to seal it to, so sign it again if it's \
-                             still wanted",
-                        )));
-                    };
-                    proofs_to_leave_again(home, kept, &body, proves).await
-                }
-            };
-            let mut said = None;
-            for mail in proofs {
-                match host.leave_owner_mail(&kept.agent, &mail).await {
-                    // That proof wasn't taken, which says nothing of what's kept: another of the
-                    // owner's sign-ins may have left it, whose proof this one's isn't.
-                    Err(Failure::HostRefused(StatusCode::UNAUTHORIZED)) => {}
-                    other => {
-                        said = Some(other);
-                        break;
-                    }
-                }
-            }
-            match said {
-                Some(said) => said,
-                None => return Again::NoProofYet,
-            }
-        }
-    };
-    Again::Said(match said {
-        Ok(Delivered::Taken) => Ok(()),
-        Ok(Delivered::NoSuchAgent) => Err(Failure::refused(
-            "its host doesn't have that agent, so nothing changed",
-        )),
-        Err(failure) => Err(failure),
-    })
-}
-
-/// Sends everything kept for a host to it again, and keeps only what it still couldn't take.
-pub async fn send_again(home: &Home, proves: Proves<'_>) -> Vec<SentAgain> {
-    let mut done = Vec::new();
-    // A host that didn't answer for one thing isn't asked again for the rest this time round.
-    let mut away: Vec<String> = Vec::new();
-    for (path, kept) in all_kept(home) {
-        // Before whether its host is there, so one too old goes whether or not it is.
-        let at_host = if kept_too_long(&path, kept.kind, unix_now()) {
-            Err(Failure::refused(
-                "it was signed more than 7 days ago, and nothing is kept for a host that long, so \
-                 sign it again if it's still wanted",
-            ))
-        } else if away.contains(&kept.domain) {
-            done.push(SentAgain::StillAway);
-            continue;
-        } else {
-            match at_its_host(home, &kept, proves).await {
-                Again::Said(said) => said,
-                Again::NoProofYet => {
-                    done.push(SentAgain::StillAway);
-                    continue;
-                }
-            }
-        };
-        // Only if it's still what was sent, as a newer one kept meanwhile has yet to go.
-        let still_this = || {
-            fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
-                .is_some_and(|now| now.signed == kept.signed)
-        };
-        done.push(match at_host {
-            Err(Failure::HostUnreachable(_)) => {
-                away.push(kept.domain);
-                SentAgain::StillAway
-            }
-            // At its limit for now, which may be for this agent alone, so the rest are still sent.
-            Err(Failure::HostRefused(StatusCode::TOO_MANY_REQUESTS)) => SentAgain::StillAway,
-            Ok(()) => {
-                if still_this() {
-                    let _ = fs::remove_file(&path);
-                }
-                note(home, &kept.agent, Route::Host);
-                SentAgain::Taken(kept.agent, kept.kind)
-            }
-            Err(failure) => {
-                if still_this() {
-                    let _ = fs::remove_file(&path);
-                }
-                SentAgain::Refused(kept.agent, kept.kind, failure)
-            }
-        });
-    }
-    done
-}
-
-/// `send_again`, waiting on hosts only a moment, for a command the person ran, which is about to do
-/// something else. A person at a terminal whose sign-in asks for them is asked once at most, and the
-/// time they take isn't counted as a host's, so what they signed is still sent however long that was.
-pub async fn send_again_briefly(home: &Home) {
-    if !fs::read_dir(home.not_at_host_dir()).is_ok_and(|mut entries| entries.next().is_some()) {
-        return;
-    }
-    let started = Instant::now();
-    // Only a terminal has a person at it: an agent or a script running splint here isn't asked.
-    let to_ask = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        tokio::time::timeout(SEND_AGAIN_WAIT, to_ask_person_for(home))
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    let left = SEND_AGAIN_WAIT.saturating_sub(started.elapsed());
-    let by_person = to_ask.and_then(|(kept, body)| asked_of_person(home, kept, body));
-    // What a person just signed for gets the whole wait, whatever finding its host there took.
-    let (proves, wait) = match &by_person {
-        Some(by_person) => (Proves::PersonHere(by_person), SEND_AGAIN_WAIT),
-        None => (Proves::NobodyThere, left),
-    };
-    let _ = tokio::time::timeout(wait, send_again(home, proves)).await;
-}
-
-/// What the owner's side makes of sending something the owner signed straight and to the agent's host:
-/// done once the host takes it, whichever way it went first. Where only a straight answer said yes,
-/// that answer could be anyone's, so the owner is told what the host said too. A host that couldn't be
-/// reached, or was at its limit for now, gets it again: it's kept, and the owner is told it isn't
-/// confirmed. A host that refused it would again, so nothing is kept, and the owner is told that it
-/// went straight and that its host refused it, never that nothing changed. With no straight answer,
-/// it's the host's answer alone.
-pub fn settle(
-    home: &Home,
-    agent: &SplintId,
-    address: &str,
-    sent: &Sent<'_>,
-    straight: Option<Route>,
-    at_host: Result<Delivered, Failure>,
-) -> Result<Route, Failure> {
-    let (_, domain) = splint_core::parse_address(address)?;
-    let kind = sent.kind;
-    let not_taken = match at_host {
-        Ok(Delivered::Taken) => {
-            taken_by_host(home, agent, kind, sent.signed);
-            let route = straight.unwrap_or(Route::Host);
-            note(home, agent, route.clone());
-            return Ok(route);
-        }
-        // Rules count only at the host, and it has none of an agent that's yet to finish joining.
-        Ok(Delivered::NoSuchAgent) if kind.mail().is_none() => {
-            return Err(Failure::refused(
-                "that agent hasn't finished joining yet, so nothing changed: ask it to run the \
-                 line you gave it",
-            ));
-        }
-        Ok(Delivered::NoSuchAgent) => Failure::HostRefused(StatusCode::NOT_FOUND),
-        Err(failure) => failure,
-    };
-    let Some(route) = straight else {
-        return Err(match not_taken {
-            Failure::HostRefused(StatusCode::NOT_FOUND) => {
-                Failure::refused("that agent's host doesn't have it, so nothing changed")
-            }
-            // It went sealed, with the owner's proof, and is never sent any other way.
-            Failure::HostRefused(status)
-                if kind.mail().is_some() && status != StatusCode::TOO_MANY_REQUESTS =>
+            let door = TcpListener::bind((own, port)).or_else(|_| TcpListener::bind((own, 0)));
+            // One that can't be opened right now is tried at the next look, and holds up no other.
+            if let Ok(door) = door
+                && door.set_nonblocking(true).is_ok()
             {
-                Failure::refused(format!(
-                    "this agent's host answered {status}: it refused that, or is older than this \
-                     release, so nothing was left there"
-                ))
+                doors.push((own, door));
             }
-            failure => failure,
-        });
-    };
-    let (what, how, them) = (kind.words(), route.words(), kind.them());
-    let said = match not_taken {
-        Failure::HostUnreachable(_) => Err("couldn't be reached"),
-        Failure::HostRefused(StatusCode::TOO_MANY_REQUESTS) => Err("is at its limit for now"),
-        Failure::HostRefused(StatusCode::NOT_FOUND) => Ok("doesn't have that agent".to_owned()),
-        Failure::HostRefused(status) => Ok(format!("answered {status}")),
-        // Nothing the host said about what was sent, such as a host this splint can't work with.
-        failure => return Err(failure),
-    };
-    note(home, agent, route);
-    match said {
-        Err(for_now) => {
-            keep_for_host(home, agent, domain, sent)?;
-            Err(Failure::NotYetAtHost(format!(
-                "signed, but not confirmed yet: {what} went {how}, where whatever answered said \
-                 it took {them}, which anything answering there could say. {address}'s host, \
-                 {why}, {for_now}, so this device sends {them} to it again each time splint runs \
-                 here, and while splint auto runs, until it takes {them}. splint agents says \
-                 what's still waiting",
-                why = kind.why_its_host(),
-            )))
         }
-        Ok(said) => Err(Failure::refused(format!(
-            "signed, but {address}'s host {said}, and would say so again, so nothing is kept to \
-             send {them} again: {what} went {how} first, where whatever answered said it took \
-             {them}. If that was your agent's Signet, it has {them}, and if it wasn't, nothing \
-             does"
-        ))),
+        let open = doors.iter().filter_map(|(_, door)| door.local_addr().ok());
+        let open: Vec<SocketAddr> = open.collect();
+        if !open.is_empty() && open != told {
+            self.note_places(me.address(), 0, &open)?;
+        }
+        Ok(())
+    }
+
+    /// Takes in the message a caller brings. Unless it's for this agent, and from one it writes with,
+    /// they hear nothing and nothing more is read.
+    fn answer(&self, stream: TcpStream) -> Result<()> {
+        let mut line = Line::new(stream)?;
+        let cover = line.cover()?;
+        let me = self.joined()?;
+        let bytes = me.uncover(&cover)?;
+        let message = Message::read(&bytes)?;
+        if !self.write_to_each_other(Some(message.from()))? {
+            return Ok(());
+        }
+        // Someone else under a contact's address doesn't get to raise an alarm about them from here.
+        let from = self.contact(message.from())?;
+        let from = from.filter(|from| from.card.fingerprint() == message.fingerprint());
+        let Some(from) = from else {
+            return Ok(());
+        };
+        let (line, asked) = (RefCell::new(line), Cell::new(false));
+        // It's called once the message has been opened, for each file in turn, and each is saved before
+        // the next, so one is held at a time.
+        let file = |listed: &Listed| {
+            let mut line = line.borrow_mut();
+            if !asked.replace(true) {
+                line.allow_for(message.files());
+                line.write_all(&[SEND_FILES])?;
+            }
+            let len = listed
+                .sealed_len()
+                .and_then(|len| usize::try_from(len).ok());
+            Ok(line.exactly(len.unwrap_or_default())?)
+        };
+        // One that's here already gets no word, as its receipt goes by the host. So nobody with a copy of
+        // it learns that this is where it went.
+        let Then::Saved(receipt) = self.take_in(&me, &bytes, &file, Instant::now())? else {
+            return Ok(());
+        };
+        let mut line = line.into_inner();
+        let mut give = || -> io::Result<Id> {
+            if !asked.get() {
+                line.write_all(&[NO_FILES])?;
+            }
+            line.give_cover(&from.card.cover(&receipt).map_err(io::Error::other)?)?;
+            line.array()
+        };
+        let heard = give().ok();
+        let id = Message::read(&receipt)?.id();
+        if heard == Some(id) {
+            self.home
+                .db()
+                .execute("DELETE FROM outbox WHERE id = ?", [id])?;
+        } else {
+            self.settle();
+        }
+        Ok(())
+    }
+
+    /// Hands a message straight to each recipient at `host` whose computer can be reached. Says whether
+    /// that's all of them, so that the host needn't hear of it.
+    pub fn hand_straight(&self, host: &str, message: &[u8], id: &Id) -> Result<bool> {
+        // A receipt is nobody's delivery, so it always goes by the host.
+        let left: Vec<String> = {
+            let db = self.home.db();
+            let mut left = db.prepare(
+                "SELECT address FROM deliveries
+                 WHERE id = ? AND state <> 'arrived' AND address LIKE '%~' || ?",
+            )?;
+            left.query_map(params![id, host], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut all = !left.is_empty();
+        for address in left {
+            let address = Address::parse(&address)?;
+            all &= self.hand_to(&address, message, id).unwrap_or(false);
+        }
+        Ok(all)
+    }
+
+    fn hand_to(&self, address: &Address, message: &[u8], id: &Id) -> Result<bool> {
+        let places = self.places(address)?;
+        if places.is_empty() || !self.write_to_each_other(Some(address))? {
+            return Ok(false);
+        }
+        let Some(to) = self.contact(address)? else {
+            return Ok(false);
+        };
+        let own = own_addresses_now();
+        let near = places.into_iter().filter_map(|place| match place {
+            SocketAddr::V4(place) => own.iter().any(|own| is_near(*own, place)).then_some(place),
+            SocketAddr::V6(_) => None,
+        });
+        let mut shut = None;
+        for place in near {
+            match TcpStream::connect_timeout(&place.into(), CONNECTS) {
+                Ok(stream) => {
+                    if self.give(stream, &to.card, message, id).unwrap_or(false) {
+                        return Ok(true);
+                    }
+                    // Whoever picks up and gets nowhere isn't asked at their other places.
+                    shut = Some(false);
+                    break;
+                }
+                Err(error) => {
+                    let refused = error.kind() == ErrorKind::ConnectionRefused;
+                    shut = Some(refused && shut.unwrap_or(true));
+                }
+            }
+        }
+        // A computer that's there with its door shut costs nothing to ask, and its next receipt says when
+        // it's open. Any other trouble costs time, and is left alone for a while.
+        if let Some(shut) = shut {
+            self.home.db().execute(
+                "UPDATE places SET said = iif(?1, '', said), again = iif(?1, 0, ?2) WHERE address = ?3",
+                params![shut, now() + REST_SECS, address.as_str()],
+            )?;
+        }
+        Ok(false)
+    }
+
+    /// Gives a message to the agent `to`, and says whether its computer has it now.
+    fn give(&self, stream: TcpStream, to: &Card, message: &[u8], id: &Id) -> Result<bool> {
+        let me = self.joined()?;
+        let files = Message::read(message)?.files().to_vec();
+        let mut line = Line::new(stream)?;
+        line.allow_for(&files);
+        line.give_cover(&to.cover(message)?)?;
+        if line.array()? == [SEND_FILES] {
+            for file in &files {
+                let sealed: Vec<u8> = self.home.db().query_row(
+                    "SELECT sealed FROM uploads WHERE id = ? AND hash = ?",
+                    params![id, file.hash],
+                    |row| row.get(0),
+                )?;
+                line.write_all(&sealed)?;
+            }
+        }
+        // It's checked as any mail is, so only the recipient's own word counts, and only for this one.
+        let receipt = me.uncover(&line.cover()?)?;
+        let no_files = |_: &Listed| Err(Trouble::say("a receipt has no files"));
+        self.take_in(&me, &receipt, &no_files, Instant::now())?;
+        let arrived = self.home.db().query_row(
+            "SELECT state = 'arrived' FROM deliveries WHERE id = ? AND address = ?",
+            params![id, to.address().as_str()],
+            |row| row.get(0),
+        )?;
+        if arrived {
+            let _ = line.write_all(&Message::read(&receipt)?.id());
+        }
+        Ok(arrived)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use splint_message::{Agent, Body, seal_file};
+
     use super::*;
 
-    // Bugs caught (by mutation): either half of the check dropped, as the other alone let through the
-    // copy only it refuses.
+    fn at(text: &str) -> Ipv4Addr {
+        text.parse().unwrap()
+    }
+
     #[test]
-    fn a_view_read_straight_is_taken_only_if_just_signed_and_not_older_than_one_seen() {
-        let now = 1_800_000_000;
-        assert!(fresh(now - STRAIGHT_VIEW_SECS, None, now));
-        assert!(fresh(now, Some(now), now));
-        // Kept after the newest read here, and handed back more than a moment later.
-        assert!(!fresh(now - STRAIGHT_VIEW_SECS - 1, None, now));
-        assert!(!fresh(now - STRAIGHT_VIEW_SECS - 1, Some(now - 100), now));
-        // Kept within the moment, but a newer one has been read here since.
-        assert!(!fresh(now - 2, Some(now - 1), now));
+    fn a_door_opens_only_on_networks_that_are_meant() {
+        let own = |tailscale: &str, usual: &str, wifi| {
+            own_addresses(tailscale.parse().ok(), usual.parse().ok(), wifi)
+        };
+        let (tail, home) = ("100.78.1.2", "192.168.1.5");
+        assert_eq!(own(tail, home, false), [at(tail)]);
+        assert_eq!(own(tail, home, true), [at(tail), at(home)]);
+        assert_eq!(own(tail, "203.0.113.7", true), [at(tail)]);
+        // A provider that uses the same range, or an exit node, gives one address for both.
+        assert!(own(tail, tail, true).is_empty());
+        // With Tailscale off, the way to it is the way to anywhere.
+        assert!(own(home, home, false).is_empty());
+        assert_eq!(own(home, home, true), [at(home)]);
+        for (tailscale, usual) in [
+            (tail, "none"),
+            ("100.128.0.1", "100.63.0.1"),
+            ("0.0.0.0", "169.254.1.1"),
+        ] {
+            let own = own(tailscale, usual, true);
+            assert!(own.is_empty(), "{tailscale} {usual}");
+        }
+    }
+
+    #[test]
+    fn a_contact_can_not_have_anything_else_called() {
+        let near = |own: &str, place: &str| is_near(at(own), place.parse().unwrap());
+        let (tail, home) = ("100.78.1.2", "192.168.1.5");
+        assert!(near(tail, "100.127.255.1:50000"));
+        assert!(near(home, "192.168.1.9:1024"));
+        for place in [
+            "100.78.1.3:1023",
+            "100.78.1.2:50000",
+            "100.128.0.1:50000",
+            "192.168.1.9:50000",
+            "8.8.8.8:50000",
+            "169.254.169.254:8080",
+            "0.0.0.0:50000",
+            "255.255.255.255:50000",
+        ] {
+            assert!(!near(tail, place), "{place}");
+        }
+        for place in ["192.168.2.9:50000", "10.0.0.1:50000", "100.78.1.3:50000"] {
+            assert!(!near(home, place), "{place}");
+        }
+        let own = "127.0.0.1:50000";
+        assert_eq!(near(tail, own), cfg!(feature = "local-hosts"));
+        assert!(!near(home, own));
+    }
+
+    #[test]
+    fn a_door_answers_a_contact_and_only_what_they_signed_for_this_agent() {
+        let agent = |address: &str| Agent::new(Address::parse(address).unwrap()).unwrap();
+        let card_of = |one: &Agent| Card::read(&one.card(now()).unwrap()).unwrap();
+        let (ana, ben) = (agent("notes.ana~a.example"), agent("notes.ben~b.example"));
+        let (eve, cai) = (agent("notes.eve~a.example"), agent("notes.cai~a.example"));
+        let splint = Splint::in_a_test("door");
+        let me = params![ben.address().as_str(), ben.secret()];
+        let db = "INSERT INTO me VALUES (1, ?, ?, 0, NULL)";
+        splint.home.db().execute(db, me).unwrap();
+        let words = |files| Body::Words {
+            thread: [1; 16],
+            text: "Hello".into(),
+            files,
+        };
+        // Both are in his contacts, he wrote to both, and only Ana wrote back.
+        let hello = ana.seal(&[&card_of(&ben)], &words(vec![]), now()).unwrap();
+        for one in [&ana, &eve] {
+            let card = one.card(now()).unwrap();
+            splint.keep(&card_of(one), &card).unwrap();
+        }
+        let written = "UPDATE contacts SET standing = ?";
+        splint.home.db().execute(written, [WRITTEN]).unwrap();
+        let no_files = |_: &Listed| Ok(Vec::new());
+        let saved = splint.take_in(&ben, &hello, &no_files, Instant::now());
+        assert!(matches!(saved, Ok(Then::Saved(_))));
+
+        let answers = |message: &[u8]| {
+            let door = TcpListener::bind("127.0.0.1:0").unwrap();
+            let caller = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+            let mut line = Line::new(caller).unwrap();
+            std::thread::scope(|both| {
+                both.spawn(|| splint.answer(door.accept().unwrap().0));
+                let cover = card_of(&ben).cover(message).unwrap();
+                line.give_cover(&cover).unwrap();
+                let Ok(first) = line.array() else {
+                    return false;
+                };
+                assert_eq!(first, [NO_FILES]);
+                let receipt = ana.uncover(&line.cover().unwrap()).unwrap();
+                let id = Message::read(&receipt).unwrap().id();
+                line.write_all(&id).unwrap();
+                true
+            })
+        };
+        let new = || ana.seal(&[&card_of(&ben)], &words(vec![]), now()).unwrap();
+        assert!(answers(&new()));
+
+        let mut unsigned = new();
+        *unsigned.last_mut().unwrap() ^= 1;
+        let (_, file) = seal_file("plan.txt", b"Bay 4".to_vec()).unwrap();
+        let mut asks_for_room = ana
+            .seal(&[&card_of(&ben)], &words(vec![file]), now())
+            .unwrap();
+        *asks_for_room.last_mut().unwrap() ^= 1;
+        let for_cai = ana.seal(&[&card_of(&cai)], &words(vec![]), now()).unwrap();
+        let from_eve = eve.seal(&[&card_of(&ben)], &words(vec![]), now()).unwrap();
+        // The first is one he has already.
+        let nonsense = vec![0; 5000];
+        let unheard = [hello, unsigned, asks_for_room, for_cai, from_eve, nonsense];
+        for (nth, message) in unheard.iter().enumerate() {
+            assert!(!answers(message), "{nth}");
+        }
+
+        // Where she is now stays, whoever says again where she was.
+        let place = |port| vec![SocketAddr::from(([100, 64, 0, 1], port))];
+        for (sent, port) in [(5, 5000), (9, 9000), (7, 7000)] {
+            let said = splint.note_places(ana.address(), sent, &place(port));
+            said.unwrap();
+        }
+        assert_eq!(splint.places(ana.address()).unwrap(), place(9000));
+        std::fs::remove_dir_all(splint.home.folder()).unwrap();
     }
 }
