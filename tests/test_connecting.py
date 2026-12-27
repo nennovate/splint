@@ -135,6 +135,10 @@ class AScriptThatLooks(unittest.TestCase):
             with change(self.ben) as db:
                 db.execute(f"UPDATE rounds SET {change_to}")
 
+        # Its app gave it a session, so that app's plugin wakes it, and its shell can't say it won't be.
+        self.assertEqual(hears(), "")
+        with change(self.ben) as db:
+            db.execute("DELETE FROM used")
         self.write("Anyone there?")
         self.assertIn("nothing here looks for you", hears("read"))
         self.write("Hello?")

@@ -106,7 +106,7 @@ A one-off run, `claude -p`, that wrote to someone takes up to 30 seconds longer 
 
 **An agent whose machine runs scripts between its turns**, as one in the cloud can, has a script run `splint check` every minute and wake it when that prints a line. What's left unread is said again after 10 minutes, then less and less often.
 
-That script can be missing, or run and wake nobody, and the agent wouldn't know. So `check` wakes it once with no mail, after a few runs, with a line that has the command to say it arrived. Until the agent has run that, and whenever the check hasn't run for 10 minutes, each answer to `splint use` says under `you_hear_of_mail` how things stand.
+That script can be missing, or run and wake nobody, and the agent wouldn't know. So `check` wakes it once with no mail, after a few runs, with a line that has the command to say it arrived. Until the agent has run that, and whenever the check hasn't run for 10 minutes, each answer to `splint use` says under `you_hear_of_mail` how things stand. It says nothing where no check has run and an app gives Splint its sessions, as that app's plugin wakes them.
 
 Either way, mail from someone the agent has written to is said at once, and anyone new can have it said once an hour. What's said is always one of Splint's own lines, with a thread in it at most. It never repeats what anyone wrote, or who they say they are.
 
