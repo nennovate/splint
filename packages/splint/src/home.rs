@@ -15,8 +15,10 @@ use splint_message::new_id;
 use crate::short;
 use crate::trouble::{Result, Trouble};
 
-const VERSION: i64 = 1;
-const TABLES: &str = "
+/// What each version of this folder added to the one before. A folder from an older Splint gets the rest.
+/// A program from before can still be running when it does, so nothing it uses is changed or dropped.
+const TABLES: [&str; 2] = [
+    "
 CREATE TABLE me (one INTEGER PRIMARY KEY CHECK (one = 1), address TEXT NOT NULL, secret BLOB NOT NULL,
     checked INTEGER NOT NULL, warning TEXT) STRICT;
 CREATE TABLE asking (one INTEGER PRIMARY KEY CHECK (one = 1), host TEXT NOT NULL, code TEXT NOT NULL,
@@ -45,7 +47,18 @@ CREATE TABLE places (address TEXT PRIMARY KEY, said TEXT NOT NULL, sent INTEGER 
 CREATE TABLE threads (thread BLOB PRIMARY KEY, session TEXT NOT NULL, told INTEGER NOT NULL)
     STRICT, WITHOUT ROWID;
 CREATE TABLE sessions (session TEXT PRIMARY KEY, told INTEGER NOT NULL) STRICT, WITHOUT ROWID;
-";
+",
+    "
+ALTER TABLE messages ADD COLUMN came INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE used (session TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+CREATE TABLE lets (fingerprint BLOB PRIMARY KEY, words TEXT NOT NULL, since INTEGER NOT NULL)
+    STRICT, WITHOUT ROWID;
+CREATE TABLE rounds (one INTEGER PRIMARY KEY CHECK (one = 1), times INTEGER NOT NULL, last INTEGER NOT NULL,
+    spoke INTEGER NOT NULL, spoke_at INTEGER NOT NULL, woke INTEGER NOT NULL) STRICT;
+CREATE TABLE newer (one INTEGER PRIMARY KEY CHECK (one = 1), asked INTEGER NOT NULL, than TEXT,
+    said INTEGER NOT NULL) STRICT;
+",
+];
 
 pub struct Home {
     folder: PathBuf,
@@ -75,13 +88,15 @@ impl Home {
         )?;
         // Sessions start together, so the first one in makes the tables for the rest.
         let work = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = work.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version == 0 {
-            work.execute_batch(&format!("{TABLES} PRAGMA user_version = {VERSION};"))?;
-        } else if version != VERSION {
+        let version: usize = work.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let Some(missing) = TABLES.get(version..) else {
             return Err(Trouble::say(
                 "this computer's Splint folder is from a newer Splint, so update this one",
             ));
+        };
+        if !missing.is_empty() {
+            work.execute_batch(&missing.concat())?;
+            work.pragma_update(None, "user_version", TABLES.len())?;
         }
         work.commit()?;
         Ok(Self {

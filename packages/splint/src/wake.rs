@@ -1,4 +1,4 @@
-//! Bringing an answer back to the session that asked.
+//! Bringing an answer back to the session that asked, and anything else to the one that used Splint last.
 //!
 //! What's said here goes straight into a session, so it's only ever this program's own words and a
 //! thread, never what anyone wrote, or an address, which can be made to read like an order.
@@ -10,17 +10,19 @@ use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
+use serde_json::{Map, Value};
 use splint_message::Id;
 
 use crate::kin::NEWS;
 use crate::trouble::Result;
-use crate::{Splint, short};
+use crate::{Splint, now, short};
 
 /// Just under the day the plugin's hook can run for.
 const WAITS: Duration = Duration::from_secs(24 * 60 * 60 - 5 * 60);
 const LOOK_FOR_SESSION: Duration = Duration::from_secs(2);
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 const SETTLES: Duration = Duration::from_secs(60);
+const DAY_SECS: u64 = 24 * 60 * 60;
 const NEWER: &str = "Splint: a newer version is out. Whether to update is your person's to say. The setup \
     guide does it, https://github.com/nennovate/splint/releases/latest/download/agents.md.";
 
@@ -47,10 +49,11 @@ impl Splint {
         Ok(lines.concat())
     }
 
-    /// Waits for something `session` should hear of: an answer on a thread it wrote on last, or, if it
-    /// used `wait`, anything. Nothing if there's nothing to wait for, or it's being waited for already.
+    /// Waits for something `session` should hear of: an answer on a thread it wrote on last, or what else
+    /// comes, if it's the one here that used Splint last. Nothing if it never used it, or it's being
+    /// waited for already.
     pub fn wake(self: &Arc<Self>, session: &str) -> Result<Option<String>> {
-        if !is_file_name(session) || !self.expects(session)? {
+        if !is_file_name(session) || !self.has_used(session)? {
             return Ok(None);
         }
         let Some(_turn) = self.home.turn(&format!("wake-{session}.lock"))? else {
@@ -70,18 +73,27 @@ impl Splint {
         Ok(None)
     }
 
-    fn expects(&self, session: &str) -> Result<bool> {
+    fn has_used(&self, session: &str) -> Result<bool> {
         Ok(self.home.db().query_row(
-            "SELECT EXISTS (SELECT 1 FROM threads WHERE session = ?1)
-             OR EXISTS (SELECT 1 FROM sessions WHERE session = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM used WHERE session = ?1)
+             OR EXISTS (SELECT 1 FROM threads WHERE session = ?1)",
             [session],
             |row| row.get(0),
         )?)
     }
 
+    /// Notes that `session` is using Splint now.
+    pub fn note_use(&self, session: &str) -> Result<()> {
+        self.home.db().execute(
+            "INSERT INTO used VALUES (?, ?) ON CONFLICT DO UPDATE SET at = excluded.at",
+            params![session, now()],
+        )?;
+        Ok(())
+    }
+
     /// Each message is said once, as it's marked in the same step.
     fn heard(&self, session: &str) -> Result<Option<String>> {
-        self.home.change(|work| {
+        let answer = self.home.change(|work| {
             let answer: Option<(u64, Id)> = work
                 .query_row(
                     "SELECT m.number, m.thread FROM messages m JOIN threads t USING (thread)
@@ -90,37 +102,54 @@ impl Splint {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if let Some((number, thread)) = answer {
-                mark(work, Some(&thread), session, number)?;
-                return Ok(Some(format!(
-                    "Splint: an answer came. The `read` tool shows it, with thread {}.",
-                    short(&thread)
-                )));
+            if let Some((number, thread)) = &answer {
+                mark(work, thread, session, *number)?;
             }
-            let any: Option<u64> = work
-                .query_row(
-                    "SELECT m.number FROM messages m JOIN sessions s ON s.session = ?
-                     WHERE m.unread = 1 AND m.number > s.told ORDER BY m.number DESC LIMIT 1",
-                    [session],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(number) = any else {
-                let new = work.execute("UPDATE kin SET said = 1 WHERE said = 0", [])?;
-                return Ok((new > 0).then(|| NEWS.into()));
-            };
-            mark(work, None, session, number)?;
-            Ok(Some("Splint: a new message came. The `read` tool shows it.".into()))
-        })
+            Ok(answer)
+        })?;
+        if let Some((_, thread)) = answer {
+            return Ok(Some(format!(
+                "Splint: an answer came. The `read` tool shows it, with thread {}.",
+                short(&thread)
+            )));
+        }
+        if self.due(Some(session))?.is_some() {
+            return Ok(Some(
+                "Splint: a new message came. The `read` tool shows it.".into(),
+            ));
+        }
+        let kin = self
+            .home
+            .db()
+            .execute("UPDATE kin SET said = 1 WHERE said = 0", [])?;
+        Ok((kin > 0).then(|| NEWS.into()))
     }
 
-    /// From now on `session` hears of every new message.
-    pub fn listen(&self, session: &str) -> Result<()> {
-        self.home.db().execute(
-            "INSERT INTO sessions SELECT ?, coalesce(max(number), 0) FROM messages WHERE true
-             ON CONFLICT DO NOTHING",
-            [session],
+    /// Tells an agent that has only a shell, once a day, that a newer Splint is out. One with sessions
+    /// hears it as each starts.
+    pub fn show_newer(&self, answer: &mut Map<String, Value>) -> Result<()> {
+        let news = self.home.db().execute(
+            "UPDATE newer SET said = ?1 WHERE than = ?2 AND said <= ?1 - ?3",
+            params![now(), env!("CARGO_PKG_VERSION"), DAY_SECS],
         )?;
+        if news > 0 {
+            answer.insert("newer_version".into(), NEWER.into());
+        }
+        Ok(())
+    }
+
+    /// Finds that out for the next answer, so that none waits for it.
+    pub fn look_for_newer(&self) -> Result<()> {
+        let due = self.home.db().execute(
+            "INSERT INTO newer VALUES (1, ?1, NULL, 0) ON CONFLICT DO UPDATE SET asked = ?1
+             WHERE asked <= ?1 - ?2",
+            params![now(), DAY_SECS],
+        )?;
+        if due > 0 && self.web.has_newer_release() {
+            self.home
+                .db()
+                .execute("UPDATE newer SET than = ?", [env!("CARGO_PKG_VERSION")])?;
+        }
         Ok(())
     }
 }
@@ -145,20 +174,16 @@ fn is_file_name(session: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// Notes that `session` knows of everything up to `number`.
+/// Notes that `session` knows of everything on `thread` up to `number`.
 pub fn mark(
     work: &rusqlite::Transaction<'_>,
-    thread: Option<&Id>,
+    thread: &Id,
     session: &str,
     number: u64,
 ) -> Result<()> {
     work.execute(
         "UPDATE threads SET told = max(told, ?1) WHERE session = ?2 AND thread = ?3",
         params![number, session, thread],
-    )?;
-    work.execute(
-        "UPDATE sessions SET told = max(told, ?1) WHERE session = ?2",
-        params![number, session],
     )?;
     Ok(())
 }

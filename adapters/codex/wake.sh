@@ -1,5 +1,5 @@
 #!/bin/sh
-# Waits for an answer to this session, then has Codex say in it that one came.
+# Waits for mail for this session, then has Codex say in it that some came.
 #
 # Codex asks its person before it runs this, and again if this file changes, so all it does is here.
 given=$(cat)

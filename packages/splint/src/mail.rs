@@ -335,8 +335,8 @@ impl Splint {
         let new = self.home.change(|work| {
             let new = work.execute(
                 "INSERT OR IGNORE INTO messages
-                 (sender, id, mine, author, others, thread, at, text, files, unread)
-                 VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 1)",
+                 (sender, id, mine, author, others, thread, at, text, files, unread, came)
+                 VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?)",
                 params![
                     card.fingerprint().to_bytes(),
                     opened.id,
@@ -345,7 +345,8 @@ impl Splint {
                     thread,
                     opened.sent,
                     text,
-                    Value::from(kept).to_string()
+                    Value::from(kept).to_string(),
+                    now()
                 ],
             )?;
             if new > 0 {

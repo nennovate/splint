@@ -2,10 +2,12 @@
 
 import http.client
 import json
+import subprocess
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
-from computers import Computers, build, change
+from computers import BUILT, Computers, build, change
 
 NEW = "2026-07-28"
 VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -85,8 +87,11 @@ class AScriptThatLooks(unittest.TestCase):
         self.all.host("a.example")
         self.ana, self.ben = (self.all.joined(one, "a.example") for one in ("ana", "ben"))
 
-    def look(self) -> str:
-        done = self.ben.hook("check", seconds=70)
+    def look(self, *more: str) -> str:
+        done = subprocess.run(
+            [BUILT / "splint", "check", "notes", *more], cwd=self.ben.project, env=self.ben.settings,
+            text=True, capture_output=True, timeout=70,
+        )
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         return done.stdout
 
@@ -121,6 +126,36 @@ class AScriptThatLooks(unittest.TestCase):
         # In case the first was lost.
         self.later(11 * 60)
         self.assertIn("1 unread", self.look())
+
+    def test_an_agent_knows_whether_it_would_hear_of_mail(self) -> None:
+        def hears(tool: str = "find") -> str:
+            return json.loads(self.ben.use(tool).stdout).get("you_hear_of_mail", "")
+
+        def rounds(change_to: str) -> None:
+            with change(self.ben) as db:
+                db.execute(f"UPDATE rounds SET {change_to}")
+
+        self.write("Anyone there?")
+        self.assertIn("nothing here looks for you", hears("read"))
+        self.write("Hello?")
+        self.assertIn("1 unread", self.look())
+        # It ran, but by hand as far as anyone can tell, so that proves nothing.
+        self.assertIn("hasn't tried to wake you", hears("read"))
+        self.assertIn("hasn't tried", self.look("woke"))
+        # Once something runs it over and over, it wakes the agent with no mail there.
+        rounds("times = 5")
+        with ThreadPoolExecutor() as at_once:
+            looks = [at_once.submit(self.look) for _ in range(2)]
+        nothing, line = sorted(look.result() for look in looks)
+        self.assertEqual(nothing, "")
+        self.assertRegex(line, r"^Splint: no mail\. [^\n]*splint check notes woke` [^\n]*\n$")
+        # That line may have reached nobody, and the agent only looked as its person asked where it was.
+        self.assertRegex(hears(), "to wake you just now.* tries again within 12 minutes")
+        self.assertIn("has woken you", self.look("woke"))
+        self.assertIn("has woken you", hears())
+        self.assertEqual(hears("read"), "")
+        rounds("last = last - 3 * 3600")
+        self.assertIn("last ran 3 hours ago", hears("read"))
 
 
 if __name__ == "__main__":

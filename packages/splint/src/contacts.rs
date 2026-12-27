@@ -17,6 +17,9 @@ pub const MET: i64 = 0;
 pub const WRITTEN: i64 = 1;
 pub const BLOCKED: i64 = 2;
 
+/// Enough to say it in a sentence or two, as it's shown with everything they write.
+const LONGEST_LET: usize = 300;
+
 pub struct Contact {
     pub card: Card,
     pub standing: i64,
@@ -138,12 +141,62 @@ impl Splint {
     pub fn block(&self, who: &str, undo: bool) -> Result<Address> {
         let contact = self.meet(who)?;
         let address = contact.card.address();
-        self.home
-            .change(|work| stand(work, address, if undo { MET } else { BLOCKED }))?;
+        self.home.change(|work| {
+            work.execute(
+                "DELETE FROM lets WHERE fingerprint = ?",
+                [contact.card.fingerprint().to_bytes()],
+            )?;
+            stand(work, address, if undo { MET } else { BLOCKED })
+        })?;
         if !is_here(address) {
             self.tell_host()?;
         }
         Ok(address.clone())
+    }
+
+    /// Keeps, in this agent's person's words, what `who` may ask it for. It's kept for their keys and not
+    /// for their name, and nobody it hasn't written to can have any.
+    pub fn allow(&self, who: &str, words: &str) -> Result<Address> {
+        let words = words.trim();
+        if words.is_empty() || words.len() > LONGEST_LET || words.chars().any(char::is_control) {
+            return Err(Trouble::say(format!(
+                "say `what` they may ask for in one line, up to {LONGEST_LET} letters"
+            )));
+        }
+        let contact = self.meet(who)?;
+        let address = contact.card.address();
+        if contact.standing == BLOCKED || !self.knows(address.as_str())? {
+            return Err(Trouble::say(
+                "only someone this agent has written to can be let ask for things",
+            ));
+        }
+        self.home.db().execute(
+            "INSERT OR REPLACE INTO lets VALUES (?, ?, ?)",
+            params![contact.card.fingerprint().to_bytes(), words, now()],
+        )?;
+        Ok(address.clone())
+    }
+
+    pub fn no_longer_allow(&self, who: &str) -> Result<Address> {
+        let contact = self.meet(who)?;
+        self.home.db().execute(
+            "DELETE FROM lets WHERE fingerprint = ?",
+            [contact.card.fingerprint().to_bytes()],
+        )?;
+        Ok(contact.card.address().clone())
+    }
+
+    /// What whoever has these keys may ask for, and since when.
+    pub fn allowed(&self, fingerprint: &[u8; 32]) -> Result<Option<(String, u64)>> {
+        Ok(self
+            .home
+            .db()
+            .query_row(
+                "SELECT words, since FROM lets WHERE fingerprint = ?",
+                [fingerprint],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Tells this agent's host whose mail to take and whose to refuse, for each contact it hasn't

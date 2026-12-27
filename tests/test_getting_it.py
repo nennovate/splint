@@ -173,6 +173,11 @@ class GettingIt(unittest.TestCase):
             GitHub.page = page
             self.assertEqual("newer version" in ana.news(), newer, page)
             self.assertNotIn("Ignore", ana.news())
+        # An agent with only a shell never starts a session, so an answer says it, once a day.
+        GitHub.page = "/tag/v99.0.0"
+        self.assertNotIn("newer version", ana.use("find").stdout)
+        self.assertIn("newer version", ana.use("find").stdout)
+        self.assertNotIn("newer version", ana.use("find").stdout)
 
 
 if __name__ == "__main__":
