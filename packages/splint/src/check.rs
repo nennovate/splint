@@ -182,10 +182,21 @@ impl Splint {
             return Ok(());
         }
         let rounds = self.rounds()?;
+        // An app that has sessions has its plugin wake them, and a shell in one can't tell.
+        if rounds.times == 0 && self.has_sessions()? {
+            return Ok(());
+        }
         if asked || !rounds.woke || rounds.is_stopped() {
             answer.insert("you_hear_of_mail".into(), Value::String(hears(&rounds)));
         }
         Ok(())
+    }
+
+    fn has_sessions(&self) -> Result<bool> {
+        Ok(self
+            .home
+            .db()
+            .query_row("SELECT EXISTS (SELECT 1 FROM used)", [], |row| row.get(0))?)
     }
 
     /// How many are unread, if it's time to say so, which is then noted. A `session` is told of each only
