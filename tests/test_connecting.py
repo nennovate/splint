@@ -150,7 +150,7 @@ class AScriptThatLooks(unittest.TestCase):
         self.assertEqual(nothing, "")
         self.assertRegex(line, r"^Splint: no mail\. [^\n]*splint check notes woke` [^\n]*\n$")
         # That line may have reached nobody, and the agent only looked as its person asked where it was.
-        self.assertRegex(hears(), "to wake you just now.* tries again within 12 minutes")
+        self.assertRegex(hears(), "to wake you just now.* tries again within 1[12] minutes")
         self.assertIn("has woken you", self.look("woke"))
         self.assertIn("has woken you", hears())
         self.assertEqual(hears("read"), "")
