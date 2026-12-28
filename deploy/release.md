@@ -27,7 +27,7 @@ A release stops if there's nobody who has to approve it.
 
 ## Check one yourself
 
-Anyone who builds a release's commit gets the same bytes. These two lines match:
+Anyone who builds a release's commit gets the same bytes. For the Mac program that takes the same version of Xcode too, and `otool -l ~/.splint/bin/splint | grep sdk` says which one GitHub had. These two lines then match:
 
 ```sh
 git checkout v1.0.0 && deploy/build.sh macos

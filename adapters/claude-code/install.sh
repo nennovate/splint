@@ -5,10 +5,10 @@
 # carries a release's own copy of this file, so someone who can change a download still can't change what
 # the plugin runs.
 set -eu
-version=v1.1.0
-macos=877e10e8fe956af5d8615cd43cd7c5b31113e7bf8dd31248662ce46b36bff362
-linux_arm64=0341d6bbfb6b73654d5f81f31c8db89e56be29a1fc3d4b8bf6a4b4ce8b982b96
-linux_amd64=89b2a93c25bb01cea2263bf733ca3f5f8250ad11a18c371f7f45c6b43bc15256
+version=v1.1.1
+macos=ade01348213cc76528c495397913002b1e7375ef6a6896578b3423bc37d6d819
+linux_arm64=10488e166967a32b605c058a40643008d81b0eb03c4121e51dfd96c450129dc9
+linux_amd64=7d3ca62bc58d78eb74f951ab3048d6742216e07ba477c39918c3c3c85b4c25f2
 
 stop() {
     printf 'splint: %s\n' "$*" >&2
