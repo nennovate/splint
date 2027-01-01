@@ -44,7 +44,7 @@ jobs:
         with:
           version: 0.14.1
       - if: runner.os == 'Linux'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-zigbuild@0.23.4
       - run: ${{ matrix.folder }}/deploy/build.sh ${{ matrix.platform }}
